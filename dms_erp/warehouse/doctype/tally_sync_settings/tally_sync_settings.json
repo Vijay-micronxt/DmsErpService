@@ -1,0 +1,324 @@
+{
+ "creation": "2026-11-27 00:00:00.000000",
+ "modified": "2026-11-27 00:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "module": "Warehouse",
+ "engine": "InnoDB",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "index_web_pages_for_search": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "issingle": 1,
+ "track_changes": 1,
+ "fields": [
+  {
+   "fieldname": "agent_section",
+   "fieldtype": "Section Break",
+   "label": "Tally PC agent"
+  },
+  {
+   "fieldname": "agent_last_seen",
+   "fieldtype": "Datetime",
+   "label": "Agent last seen",
+   "read_only": 1,
+   "description": "The program on the Tally PC checks in about once a minute. If this is old, it is not running."
+  },
+  {
+   "fieldname": "agent_version",
+   "fieldtype": "Data",
+   "label": "Agent",
+   "read_only": 1
+  },
+  {
+   "fieldname": "import_section",
+   "fieldtype": "Section Break",
+   "label": "Tally to ERP"
+  },
+  {
+   "fieldname": "tally_to_erp_enabled",
+   "fieldtype": "Check",
+   "label": "Pull vouchers from Tally into the ERP",
+   "default": "1",
+   "description": "Makes DRAFT documents (delivery notes, invoices, receipts, payments, notes) for you to check and submit. Nothing is submitted for you."
+  },
+  {
+   "fieldname": "import_from_days_back",
+   "fieldtype": "Int",
+   "label": "Look back (days)",
+   "default": "7",
+   "depends_on": "tally_to_erp_enabled",
+   "description": "Each run reads vouchers dated this many days back to today. Keep it longer than your longest normal backdating."
+  },
+  {
+   "fieldname": "import_types",
+   "fieldtype": "Table",
+   "label": "Voucher types to pull",
+   "options": "Tally Sync Import Type",
+   "depends_on": "tally_to_erp_enabled"
+  },
+  {
+   "fieldname": "import_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "import_schedule_style",
+   "fieldtype": "Select",
+   "label": "Run",
+   "options": "Daily\nWeekly\nEvery few minutes",
+   "default": "Daily",
+   "depends_on": "tally_to_erp_enabled"
+  },
+  {
+   "fieldname": "import_daily_time",
+   "fieldtype": "Time",
+   "label": "At",
+   "default": "22:00:00",
+   "depends_on": "eval:doc.tally_to_erp_enabled && doc.import_schedule_style!='Every few minutes'"
+  },
+  {
+   "fieldname": "import_weekly_day",
+   "fieldtype": "Select",
+   "label": "On",
+   "options": "Monday\nTuesday\nWednesday\nThursday\nFriday\nSaturday\nSunday",
+   "default": "Sunday",
+   "depends_on": "eval:doc.tally_to_erp_enabled && doc.import_schedule_style=='Weekly'"
+  },
+  {
+   "fieldname": "import_every_minutes",
+   "fieldtype": "Int",
+   "label": "Every (minutes)",
+   "default": "30",
+   "depends_on": "eval:doc.tally_to_erp_enabled && doc.import_schedule_style=='Every few minutes'"
+  },
+  {
+   "fieldname": "import_between_from",
+   "fieldtype": "Time",
+   "label": "Only from",
+   "default": "07:00:00",
+   "depends_on": "eval:doc.tally_to_erp_enabled && doc.import_schedule_style=='Every few minutes'"
+  },
+  {
+   "fieldname": "import_between_to",
+   "fieldtype": "Time",
+   "label": "Until",
+   "default": "22:00:00",
+   "depends_on": "eval:doc.tally_to_erp_enabled && doc.import_schedule_style=='Every few minutes'"
+  },
+  {
+   "fieldname": "import_status_section",
+   "fieldtype": "Section Break",
+   "label": "Tally to ERP: last run"
+  },
+  {
+   "fieldname": "import_last_run",
+   "fieldtype": "Datetime",
+   "label": "Last run",
+   "read_only": 1
+  },
+  {
+   "fieldname": "import_last_result",
+   "fieldtype": "Small Text",
+   "label": "What it did",
+   "read_only": 1
+  },
+  {
+   "fieldname": "import_run_requested_on",
+   "fieldtype": "Datetime",
+   "label": "Run requested",
+   "read_only": 1,
+   "description": "Set by the Run now button; the agent picks it up within a minute."
+  },
+  {
+   "fieldname": "import_live_html",
+   "fieldtype": "HTML",
+   "label": "Live progress"
+  },
+  {
+   "fieldname": "import_run_state",
+   "fieldtype": "Data",
+   "label": "Run state",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "import_progress_done",
+   "fieldtype": "Int",
+   "label": "Done",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "import_progress_total",
+   "fieldtype": "Int",
+   "label": "Of",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "import_run_log",
+   "fieldtype": "Long Text",
+   "label": "Run log",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "import_log_html",
+   "fieldtype": "HTML",
+   "label": "Recent results"
+  },
+  {
+   "fieldname": "push_section",
+   "fieldtype": "Section Break",
+   "label": "ERP to Tally"
+  },
+  {
+   "fieldname": "erp_to_tally_enabled",
+   "fieldtype": "Check",
+   "label": "Send ERP documents to Tally",
+   "default": "0",
+   "description": "Off by default. When on, every submitted document of the ticked types below goes to Tally automatically."
+  },
+  {
+   "fieldname": "push_from_date",
+   "fieldtype": "Date",
+   "label": "Only documents dated from",
+   "depends_on": "erp_to_tally_enabled",
+   "description": "Set to today when you first switch this on, so older documents are never sent. Change it only if you mean to."
+  },
+  {
+   "fieldname": "push_types",
+   "fieldtype": "Table",
+   "label": "Documents to send",
+   "options": "Tally Sync Push Type",
+   "depends_on": "erp_to_tally_enabled"
+  },
+  {
+   "fieldname": "push_status_section",
+   "fieldtype": "Section Break",
+   "label": "ERP to Tally: last run"
+  },
+  {
+   "fieldname": "push_last_run",
+   "fieldtype": "Datetime",
+   "label": "Last run",
+   "read_only": 1
+  },
+  {
+   "fieldname": "push_last_result",
+   "fieldtype": "Small Text",
+   "label": "What it did",
+   "read_only": 1
+  },
+  {
+   "fieldname": "push_run_requested_on",
+   "fieldtype": "Datetime",
+   "label": "Run requested",
+   "read_only": 1
+  },
+  {
+   "fieldname": "push_live_html",
+   "fieldtype": "HTML",
+   "label": "Live progress"
+  },
+  {
+   "fieldname": "push_run_state",
+   "fieldtype": "Data",
+   "label": "Run state",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "push_progress_done",
+   "fieldtype": "Int",
+   "label": "Done",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "push_progress_total",
+   "fieldtype": "Int",
+   "label": "Of",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "push_run_log",
+   "fieldtype": "Long Text",
+   "label": "Run log",
+   "read_only": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "push_log_html",
+   "fieldtype": "HTML",
+   "label": "Recent results"
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1
+  },
+  {
+   "role": "DMS Management",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "share": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1
+  }
+ ],
+ "name": "Tally Sync Settings",
+ "doctype": "DocType",
+ "field_order": [
+  "agent_section",
+  "agent_last_seen",
+  "agent_version",
+  "import_section",
+  "tally_to_erp_enabled",
+  "import_from_days_back",
+  "import_types",
+  "import_column",
+  "import_schedule_style",
+  "import_daily_time",
+  "import_weekly_day",
+  "import_every_minutes",
+  "import_between_from",
+  "import_between_to",
+  "import_status_section",
+  "import_last_run",
+  "import_last_result",
+  "import_run_requested_on",
+  "import_live_html",
+  "import_run_state",
+  "import_progress_done",
+  "import_progress_total",
+  "import_run_log",
+  "import_log_html",
+  "push_section",
+  "erp_to_tally_enabled",
+  "push_from_date",
+  "push_types",
+  "push_status_section",
+  "push_last_run",
+  "push_last_result",
+  "push_run_requested_on",
+  "push_live_html",
+  "push_run_state",
+  "push_progress_done",
+  "push_progress_total",
+  "push_run_log",
+  "push_log_html"
+ ]
+}

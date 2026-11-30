@@ -1,0 +1,173 @@
+import uuid
+from unittest.mock import patch
+
+import frappe
+from frappe.tests.utils import FrappeTestCase
+
+from dms_erp.warehouse import tally_settings as S
+from dms_erp.warehouse import tally_vouchers as V
+from dms_erp.warehouse.test_fixtures import ensure_company, make_dealer, make_supplier
+from dms_erp.warehouse.test_tally_money import _line
+from dms_erp.warehouse.test_tally_money import _voucher as _money_voucher
+from dms_erp.warehouse.test_tally_vouchers import ITEM, _account, _item, _row, _voucher
+
+CUSTOMER = "TV Test Customer"
+SUPPLIER = "TV Test Supplier"
+OTHER_SUPPLIER = "TD Other Supplier"
+DAY = "20260825"
+
+
+class TestAlreadyInTheErp(FrappeTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.company = ensure_company()
+		_item(ITEM, 1)
+		make_dealer(CUSTOMER)
+		make_supplier(SUPPLIER)
+		make_supplier(OTHER_SUPPLIER)
+		_account(cls.company, "TV Sales", "Income")
+		_account(cls.company, "TV Purchase", "Expense")
+		_account(cls.company, "TD Bank", "Asset", "Bank")
+		_account(cls.company, "TD Cash", "Asset", "Cash")
+		from dms_erp.warehouse.tally_settings import ensure_state_fields
+
+		ensure_state_fields("Sales Invoice")
+		cls.wh = frappe.db.get_value("Warehouse", {"warehouse_name": "TV Godown", "company": cls.company}) or (
+			frappe.get_doc({"doctype": "Warehouse", "warehouse_name": "TV Godown", "company": cls.company}).insert(ignore_permissions=True).name
+		)
+		if not frappe.db.exists("Batch", "TV-B1"):
+			frappe.get_doc({"doctype": "Batch", "batch_id": "TV-B1", "item": ITEM}).insert(ignore_permissions=True)
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.delete("Tally Sync Log")
+		# its own cheque / transfer number, so nothing an earlier test made can match this test's receipts
+		self.inst = f"CMS{uuid.uuid4().hex[:8]}"
+
+	def _run(self, vouchers):
+		with patch.object(V, "TALLY_VOUCHERS_ENABLED", True), patch.object(V, "piece_unit", return_value=("peices", 9)):
+			return V.receive_tally_vouchers(vouchers, company=self.company)
+
+	def _erp_typed(self, out, **values):
+		"""Turn the first draft the import made into one 'typed in the ERP': no Tally id, as a person would have made it."""
+		made = out["created"][0]
+		frappe.db.set_value(made["doctype"], made["name"], {"tally_guid": None, **values}, update_modified=False)
+		return made["doctype"], made["name"]
+
+	def _log(self, **filters):
+		return frappe.db.get_value("Tally Sync Log", filters, ["status", "message", "reference_name"], as_dict=True)
+
+	# ---------------------------------------------------------------- a sale the ERP sent to Tally
+	def test_a_sales_voucher_the_erp_sent_is_not_pulled_back_as_a_second_invoice(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-1")])
+		dt, name = self._erp_typed(first, tally_synced_voucher_no="TS-100", tally_sync_status="Synced", posting_date="2026-08-25")
+		again = self._run([_voucher("Sales", [_row()], number="TS-100", date=DAY)])
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+		self.assertEqual((again["matchedExisting"][0]["doctype"], again["matchedExisting"][0]["name"]), (dt, name))
+		self.assertEqual(self._log(reference_name=name)["status"], "Skipped")
+		self.assertIn("not made again", self._log(reference_name=name)["message"])
+
+	def test_the_same_number_in_another_month_or_a_different_number_is_a_different_voucher(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-2")])
+		self._erp_typed(first, tally_synced_voucher_no="TS-200", tally_sync_status="Synced", posting_date="2026-08-25")
+		other_month = self._run([_voucher("Sales", [_row()], number="TS-200", date="20260915")])
+		other_number = self._run([_voucher("Sales", [_row()], number="TS-201", date=DAY)])
+		self.assertEqual((len(other_month["created"]), len(other_number["created"])), (1, 1))
+
+	def test_an_unlicensed_tally_that_moves_a_voucher_to_the_1st_still_matches_the_erp_document_of_that_month(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-5")])
+		self._erp_typed(first, tally_synced_voucher_no="TS-500", tally_sync_status="Synced", posting_date="2026-08-25")
+		moved = self._run([_voucher("Sales", [_row()], number="TS-500", date="20260801")])
+		self.assertEqual((moved["created"], moved["alreadyInErp"]), ([], 1))
+
+	def test_a_voucher_of_an_erp_document_that_was_cancelled_is_not_made_again_and_says_to_cancel_it_in_tally(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-6")])
+		dt, name = self._erp_typed(first, tally_synced_voucher_no="TS-600", tally_sync_status="Synced", posting_date="2026-08-25")
+		frappe.db.set_value(dt, name, "docstatus", 2, update_modified=False)  # cancelled in the ERP after it was sent
+		again = self._run([_voucher("Sales", [_row()], number="TS-600", date=DAY)])
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+		self.assertIn("cancel this voucher in Tally by hand", again["matchedExisting"][0]["why"])
+		self.assertIn("cancel this voucher in Tally by hand", self._log(reference_name=name)["message"])
+
+	def test_a_reference_that_is_an_erp_document_sent_to_tally_matches_but_a_credit_notes_does_not(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-3")])
+		_dt, name = self._erp_typed(first, tally_sync_status="Synced")
+		sale = self._run([_voucher("Sales", [_row()], number="TS-300", reference=name)])
+		self.assertEqual((sale["created"], sale["alreadyInErp"]), ([], 1))
+		# a credit note's Reference is the invoice it reverses -- never a sign that the note itself exists
+		note = self._run([_voucher("Credit Note", [_row(amount=-5000)], number="CN-300", reference=name)])
+		self.assertEqual(len(note["created"]), 1, note["unplaced"])
+
+	def test_a_matched_document_remembers_the_tally_id_so_the_next_run_finds_it_by_id(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-4")])
+		dt, name = self._erp_typed(first, tally_synced_voucher_no="TS-400", tally_sync_status="Synced", posting_date="2026-08-25")
+		v = _voucher("Sales", [_row()], number="TS-400", date=DAY)
+		self._run([v])
+		self.assertEqual(frappe.db.get_value(dt, name, "tally_guid"), v["guid"])
+		third = self._run([v])
+		self.assertEqual((third["created"], third["alreadyInErp"], third["matchedExisting"]), ([], 1, []))  # by id now, not by a match
+
+	# ---------------------------------------------------------------- a purchase
+	def test_a_purchase_with_the_same_supplier_and_bill_number_is_not_made_twice(self):
+		first = self._run([_voucher("Purchase", [_row(account="TV Purchase")], reference="BILL-77")])
+		self._erp_typed(first)
+		again = self._run([_voucher("Purchase", [_row(account="TV Purchase")], reference="BILL-77")])
+		self.assertEqual((again["created"], again["alreadyInErp"], again["unplacedTotal"]), ([], 1, 0))  # a clean skip, not ERPNext's refusal
+		self.assertIn("bill number BILL-77", again["matchedExisting"][0]["why"])
+
+	def test_the_same_bill_number_from_another_supplier_is_a_different_invoice(self):
+		first = self._run([_voucher("Purchase", [_row(account="TV Purchase")], reference="BILL-88")])
+		self._erp_typed(first)
+		other = self._run([_voucher("Purchase", [_row(account="TV Purchase")], party=OTHER_SUPPLIER, reference="BILL-88")])
+		self.assertEqual(len(other["created"]), 1, other["unplaced"])
+
+	# ---------------------------------------------------------------- receipts and payments
+	def _receipt(self, amount=5000, instrument=None, party=CUSTOMER, day=DAY, vtype="Bank Receipt"):
+		instrument = self.inst if instrument is None else instrument
+		bank = "TD Bank" if vtype.startswith("Bank") else "TD Cash"
+		return _money_voucher(vtype, [_line(party, amount), _line(bank, -amount, instrument=instrument)], party=party, date=day)
+
+	def test_a_receipt_typed_in_both_places_is_made_once(self):
+		first = self._run([self._receipt()])
+		dt, name = self._erp_typed(first)
+		again = self._run([self._receipt()])
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+		self.assertEqual(again["matchedExisting"][0]["name"], name)
+		self.assertTrue(frappe.db.get_value(dt, name, "tally_guid"))  # and it now remembers the Tally voucher
+
+	def test_a_receipt_that_differs_in_amount_reference_date_or_dealer_is_a_different_receipt(self):
+		first = self._run([self._receipt()])
+		self._erp_typed(first)
+		for other in (self._receipt(amount=5001), self._receipt(instrument=self.inst + "X"), self._receipt(day="20260826")):
+			out = self._run([other])
+			self.assertEqual(len(out["created"]), 1, out["unplaced"])
+
+	def test_two_real_receipts_that_both_came_from_tally_are_never_mistaken_for_each_other(self):
+		first = self._run([self._receipt()])
+		self.assertEqual(len(first["created"]), 1)
+		second = self._run([self._receipt()])  # a new Tally voucher id; the first kept its own id
+		self.assertEqual(len(second["created"]), 1, second["unplaced"])
+
+	def test_a_cash_receipt_matches_on_its_voucher_number(self):
+		v = self._receipt(vtype="Cash Receipt", instrument="")
+		first = self._run([v])
+		self._erp_typed(first)
+		again = self._run([{**v, "guid": "other-guid"}])  # the same Tally voucher number, arriving with another id
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+
+	def test_a_contra_is_never_matched(self):
+		contra = _money_voucher("Contra", [_line("TD Bank", 100, instrument="C1"), _line("TD Cash", -100)])
+		first = self._run([contra])
+		self._erp_typed(first)
+		again = self._run([{**contra, "guid": "contra-2"}])
+		self.assertEqual(len(again["created"]), 1, again["unplaced"])
+
+	def test_the_skip_is_logged_with_where_it_already_is(self):
+		first = self._run([self._receipt()])
+		_dt, name = self._erp_typed(first)
+		self._run([self._receipt()])
+		row = frappe.db.get_value("Tally Sync Log", {"status": "Skipped", "reference_name": name}, ["direction", "message"], as_dict=True)
+		self.assertEqual(row.direction, "Tally to ERP")
+		self.assertIn(f"Payment Entry {name}", row.message)
+		self.assertEqual(S.IMPORT, "import")

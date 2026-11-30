@@ -183,3 +183,20 @@ class TestTallyMoney(FrappeTestCase):
 		with patch.object(M, "_find_bill", return_value=("Journal Entry", "ACC-JV-X", 5000)):
 			refs, _ = M._open_invoices("Supplier", SUPPLIER, bills, self.company)
 		self.assertEqual(refs, [{"reference_doctype": "Journal Entry", "reference_name": "ACC-JV-X", "allocated_amount": 5000}])
+
+
+class TestFindBill(FrappeTestCase):
+	def test_a_receipt_quoting_the_number_tally_gave_an_invoice_the_erp_sent_finds_that_invoice(self):
+		seen = {}
+
+		def get_all(doctype, **kw):
+			seen["or_filters"] = kw.get("or_filters")
+			return [frappe._dict(name="SINV-SENT-1", outstanding_amount=531.0)]
+
+		with (
+			patch.object(frappe, "get_all", side_effect=get_all),
+			patch.object(frappe, "get_meta", return_value=frappe._dict(has_field=lambda f: f == "tally_synced_voucher_no")),
+		):
+			found = M._find_bill("Customer", "Krupa Tiles Links", "PI/04191/26-27", "Pacific Inc")
+		self.assertEqual(found, ("Sales Invoice", "SINV-SENT-1", 531.0))
+		self.assertIn(["tally_synced_voucher_no", "=", "PI/04191/26-27"], seen["or_filters"])

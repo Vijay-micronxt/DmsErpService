@@ -30,17 +30,23 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, now_datetime
 
+from dms_erp.warehouse import tally_settings
+
 SYNC_ROLES = ("System Manager", "Accounts Manager")
 
-# Off until the sync is fully completed and signed off: the Sales Invoice hooks are
-# commented out in hooks.py and the custom fields aren't created on migrate, and the
-# two agent endpoints below refuse while this is False.
+# Code-level override (tests). Whether the sync runs on a site is decided in Tally Sync Settings:
+# "Send ERP documents to Tally" (off by default) and the Sales Invoice tick under it. While that is
+# off the hooks below return at once and the agent endpoints refuse.
 TALLY_SYNC_ENABLED = False
 
 
+def _on() -> bool:
+	return TALLY_SYNC_ENABLED or tally_settings.push_enabled("Sales Invoice")
+
+
 def _assert_enabled():
-	if not TALLY_SYNC_ENABLED:
-		frappe.throw(_("ERP -> Tally sync is not enabled on this site yet."), frappe.ValidationError)
+	if not _on():
+		frappe.throw(_("Sending Sales Invoices to Tally is switched off (Tally Sync Settings)."), frappe.ValidationError)
 
 STATUS_PENDING = "Pending"
 STATUS_SYNCED = "Synced"
@@ -63,17 +69,41 @@ class TallyMappingError(frappe.ValidationError):
 SYNC_FIELDS = ("tally_sync_status", "tally_synced_voucher_no", "tally_synced_on", "tally_sync_error")
 
 
-def on_submit(doc, method=None):
-	_queue_if_requested(doc, _sync_state(doc))
+def _never_block(fn):
+	"""A problem with the Tally housekeeping is logged and the save goes on: an invoice must never fail to
+	submit, update or cancel because of the sync."""
+
+	def run(doc, method=None):
+		try:
+			fn(doc)
+		except Exception:  # noqa: BLE001 -- by design, see the docstring
+			frappe.log_error(title=f"Tally sync hook failed ({doc.doctype} {doc.name})")
+
+	return run
 
 
-def on_update_after_submit(doc, method=None):
+@_never_block
+def on_submit(doc):
+	if _on():  # off (the default): nothing else is even looked at
+		_queue_if_requested(doc, _sync_state(doc))
+
+
+@_never_block
+def on_update_after_submit(doc):
 	"""Ticking "Sync to Tally" on an already-submitted invoice queues it too, and so
-	does re-ticking a Failed one -- that's the retry path, no Desk button needed."""
-	_queue_if_requested(doc, _sync_state(doc))
+	does re-ticking a Failed one -- that's the retry path, no Desk button needed.
+
+	The state is put back first whatever the switch says: a stale copy of the invoice must never undo a
+	Synced mark, even after the sync has been switched off. That reads only the copy Frappe loaded before
+	saving (memory, no query), and writes only when the save really overwrote a state."""
+	state = _sync_state(doc)
+	if _on():
+		_queue_if_requested(doc, state)
 
 
-def on_cancel(doc, method=None):
+@_never_block
+def on_cancel(doc):
+	# Acts only on an invoice that was queued or synced (an invoice without sync fields has no state at all).
 	state = _sync_state(doc)
 	if state.get("tally_sync_status") == STATUS_PENDING:
 		_set(doc.name, tally_sync_status=STATUS_SKIPPED, tally_sync_error=_("Cancelled in the ERP before it reached Tally."))
@@ -105,17 +135,26 @@ def _sync_state(doc) -> dict:
 
 
 def _queue_if_requested(doc, state):
-	if doc.docstatus != 1 or not cint(doc.get("sync_to_tally")):
+	"""Queue the invoice for the agent when the switch is on and either it is dated on or after the "only
+	documents dated from" day (the automatic path) or somebody ticked "Sync to Tally" on it."""
+	if doc.docstatus != 1:
+		return
+	if not (cint(doc.get("sync_to_tally")) or tally_settings.auto_push_applies("Sales Invoice", doc.posting_date)):
 		return
 	if state.get("tally_sync_status") in (STATUS_PENDING, STATUS_SYNCED):
 		return
 	if _came_from_tally(doc):
-		_set(doc.name, tally_sync_status=STATUS_SKIPPED, tally_sync_error=_("This invoice came from Tally, so it is not sent back."))
+		_skip(doc, _("This invoice came from Tally, so it is not sent back."))
 		return
 	if cint(doc.get("is_return")):
-		_set(doc.name, tally_sync_status=STATUS_SKIPPED, tally_sync_error=_("Credit notes are not synced to Tally yet."))
+		_skip(doc, _("Credit notes are not synced to Tally yet."))
 		return
-	_set(doc.name, tally_sync_status=STATUS_PENDING, tally_sync_error=None)
+	_set(doc.name, sync_to_tally=1, tally_sync_status=STATUS_PENDING, tally_sync_error=None)
+
+
+def _skip(doc, why):
+	_set(doc.name, tally_sync_status=STATUS_SKIPPED, tally_sync_error=why)
+	tally_settings.write_log(tally_settings.PUSH, "Skipped", "Sales Invoice", doc.name, message=why)
 
 
 def _came_from_tally(doc) -> bool:
@@ -160,8 +199,11 @@ def get_pending_invoices(limit: int = 20):
 					"voucher_xml": build_voucher_xml(doc),
 				}
 			)
+		except TallyWaiting as e:
+			_set(name, tally_sync_error=str(e))  # stays Pending; the next pass tries again
 		except TallyMappingError as e:
 			_set(name, tally_sync_status=STATUS_FAILED, tally_sync_error=str(e))
+			tally_settings.write_log(tally_settings.PUSH, "Failed", "Sales Invoice", name, _sales_voucher_type(), message=str(e))
 	return out
 
 
@@ -180,8 +222,11 @@ def report_sync_result(invoice: str, ok, tally_voucher_no: str | None = None, er
 			tally_synced_voucher_no=tally_voucher_no or invoice,
 			tally_synced_on=now_datetime(),
 		)
+		tally_settings.write_log(tally_settings.PUSH, "Success", "Sales Invoice", invoice, _sales_voucher_type(), tally_voucher_no or invoice, message="Sent to Tally.")
 	else:
-		_set(invoice, tally_sync_status=STATUS_FAILED, tally_sync_error=(error or _("Tally rejected the voucher."))[:1000])
+		why = (error or _("Tally rejected the voucher."))[:1000]
+		_set(invoice, tally_sync_status=STATUS_FAILED, tally_sync_error=why)
+		tally_settings.write_log(tally_settings.PUSH, "Failed", "Sales Invoice", invoice, _sales_voucher_type(), message=why)
 	return {"updated": True}
 
 
@@ -297,11 +342,58 @@ def _row_allocations(row):
 	return []
 
 
+class TallyWaiting(Exception):
+	"""Not an error: this document cannot go yet because another must reach Tally first (an invoice built from a
+	Delivery Note waits for the note). It stays Pending and is tried again on the next pass."""
+
+
+def dn_tracking(row):
+	"""The tracking number Tally knows a Sales Invoice line's Delivery Note by, or None when the sale should move
+	the stock itself.
+
+	In Pacific's Tally stock leaves at the Delivery Note and a Sales voucher raised against it carries the note's
+	tracking number and moves nothing. So a line billed from a Delivery Note that Tally has gets that number: a note
+	that came from Tally has its own voucher number, a note this ERP sent has its ERP name (that is the tracking
+	number it was sent with). A note that is queued or failed makes the invoice wait (TallyWaiting) -- sent first,
+	the sale would take the stock out a second time. A note that never went to Tally (made before sending was
+	switched on, or skipped) leaves the sale moving the stock, as before."""
+	if not row.get("dn_detail"):
+		return None
+	dn = frappe.db.get_value("Delivery Note Item", row.dn_detail, "parent")
+	if not dn:
+		return None
+	meta = frappe.get_meta("Delivery Note")
+	fields = [f for f in ("tally_voucher_no", "tally_sync_status") if meta.has_field(f)]
+	note = frappe.db.get_value("Delivery Note", dn, fields, as_dict=True) if fields else frappe._dict()
+	if note.get("tally_voucher_no"):
+		return note.tally_voucher_no
+	status = note.get("tally_sync_status")
+	if status == STATUS_SYNCED:
+		return dn
+	if status in (STATUS_PENDING, STATUS_FAILED):
+		raise TallyWaiting(_("Waiting for Delivery Note {0} to reach Tally first.").format(dn))
+	return None
+
+
 def build_voucher_xml(doc) -> str:
 	"""One Tally Sales voucher (Invoice view, items with godown/batch, ledgers) for a
 	submitted ERP Sales Invoice -- the same shape Tally itself exports for Pacific's own
 	sales vouchers. Amount signs follow Tally's import convention: debit negative,
 	credit positive."""
+	return build_stock_voucher_xml(
+		doc,
+		voucher_type=_sales_voucher_type(),
+		invoice=True,
+		account_for_row=lambda row: row.income_account,
+		tracking_for_row=dn_tracking,
+		narration=_("ERP Sales Invoice {0}").format(doc.name),
+	)
+
+
+def build_stock_voucher_xml(doc, *, voucher_type, invoice, account_for_row, tracking_for_row, narration) -> str:
+	"""The voucher both a Sales Invoice and a Delivery Note are sent as. They differ only in the voucher type,
+	whether it is marked an invoice, which ledger each line is booked to, and the tracking number (a note
+	carries one on each batch; an invoice built from a note names the note's)."""
 	x = escape
 	lines = []
 	items_total = 0.0
@@ -337,6 +429,7 @@ def build_voucher_xml(doc) -> str:
 			)
 		allocations = []
 		remaining = amount
+		tracking = tracking_for_row(row)
 		for i, (warehouse, batch, bqty) in enumerate(allocs):
 			if not warehouse:
 				raise TallyMappingError(_("Row {0} ({1}) has no warehouse.").format(row.idx, row.item_code))
@@ -347,6 +440,7 @@ def build_voucher_xml(doc) -> str:
 				"<BATCHALLOCATIONS.LIST>"
 				f"<GODOWNNAME>{x(tally_godown_name(warehouse))}</GODOWNNAME>"
 				+ (f"<BATCHNAME>{x(tally_batch_name(batch, row.item_code))}</BATCHNAME>" if batch else "")
+				+ (f"<TRACKINGNUMBER>{x(tracking)}</TRACKINGNUMBER>" if tracking else "")
 				+ f"<AMOUNT>{bamount:.2f}</AMOUNT>"
 				f"<ACTUALQTY>{x(tally_qty(bqty, stock_uom, pieces))}</ACTUALQTY>"
 				f"<BILLEDQTY>{x(tally_qty(bqty, stock_uom, pieces))}</BILLEDQTY>"
@@ -362,7 +456,7 @@ def build_voucher_xml(doc) -> str:
 			f"<BILLEDQTY>{x(tally_qty(stock_qty, stock_uom, pieces))}</BILLEDQTY>"
 			+ "".join(allocations)
 			+ "<ACCOUNTINGALLOCATIONS.LIST>"
-			f"<LEDGERNAME>{x(tally_ledger_name(row.income_account, doc.company))}</LEDGERNAME>"
+			f"<LEDGERNAME>{x(tally_ledger_name(account_for_row(row), doc.company))}</LEDGERNAME>"
 			"<ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>"
 			f"<AMOUNT>{amount:.2f}</AMOUNT>"
 			"</ACCOUNTINGALLOCATIONS.LIST>"
@@ -403,7 +497,12 @@ def build_voucher_xml(doc) -> str:
 			f"<LEDGERNAME>{x(party)}</LEDGERNAME>"
 			"<ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><ISPARTYLEDGER>Yes</ISPARTYLEDGER>"
 			f"<AMOUNT>{-total:.2f}</AMOUNT>"
-			"</LEDGERENTRIES.LIST>"
+			# An invoice is an open BILL on the dealer in Tally (what a receipt later settles "Against Reference"):
+			# Pacific's own sales vouchers carry one named after the voucher. Tally numbers this voucher itself, so the
+			# bill is named after the ERP invoice. Without it a receipt typed against the invoice in Tally becomes an
+			# advance on account. A delivery note is not an invoice and has no bill.
+			+ (f"<BILLALLOCATIONS.LIST><NAME>{x(doc.name)}</NAME><BILLTYPE>New Ref</BILLTYPE><AMOUNT>{-total:.2f}</AMOUNT></BILLALLOCATIONS.LIST>" if invoice else "")
+			+ "</LEDGERENTRIES.LIST>"
 		)
 	]
 	for ledger, amt in credits:
@@ -416,7 +515,7 @@ def build_voucher_xml(doc) -> str:
 		)
 
 	date = getdate(doc.posting_date).strftime("%Y%m%d")
-	vtype = _sales_voucher_type()
+	vtype = voucher_type
 	return (
 		f'<VOUCHER VCHTYPE="{x(vtype)}" ACTION="Create" OBJVIEW="Invoice Voucher View">'
 		f"<DATE>{date}</DATE><EFFECTIVEDATE>{date}</EFFECTIVEDATE>"
@@ -426,8 +525,8 @@ def build_voucher_xml(doc) -> str:
 		f"<PARTYLEDGERNAME>{x(party)}</PARTYLEDGERNAME>"
 		f"<BASICBUYERNAME>{x(party)}</BASICBUYERNAME>"
 		"<PERSISTEDVIEW>Invoice Voucher View</PERSISTEDVIEW>"
-		"<ISINVOICE>Yes</ISINVOICE>"
-		f"<NARRATION>{x(_('ERP Sales Invoice {0}').format(doc.name))}</NARRATION>"
+		f"<ISINVOICE>{'Yes' if invoice else 'No'}</ISINVOICE>"
+		f"<NARRATION>{x(narration)}</NARRATION>"
 		+ "".join(lines)
 		+ "".join(ledger_entries)
 		+ "</VOUCHER>"

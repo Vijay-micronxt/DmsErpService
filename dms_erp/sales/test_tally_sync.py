@@ -59,7 +59,9 @@ class TestQueueRules(FrappeTestCase):
 	back to Tally what came from Tally (the loop guard), never twice."""
 
 	def _queue(self, doc):
-		with patch.object(T, "_set") as setter:
+		# These rules are about the per-invoice tick; the automatic path (Tally Sync Settings) is covered in
+		# warehouse/test_tally_settings.py, so it is held off here whatever the site's settings happen to be.
+		with patch.object(T, "_set") as setter, patch.object(T.tally_settings, "auto_push_applies", return_value=False):
 			T._queue_if_requested(doc, {"tally_sync_status": doc.get("tally_sync_status")})
 		return setter.call_args.kwargs if setter.called else None
 

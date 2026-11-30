@@ -9,14 +9,16 @@ through Tally's XML port, and report each outcome back to the ERP.
 
 Standard library only, so the Tally PC needs nothing but Python 3.10+.
 
-    python agent.py --config config.ini          # keep running
-    python agent.py --config config.ini --once   # one pass, then exit
+    python agent.py --config config.ini          # keep running, doing what Tally Sync Settings in the ERP say
+    python agent.py --config config.ini --once   # look at the settings once, do what they call for, exit
     python agent.py --config config.ini --vouchers [--dry-run]   # import the configured window of Tally vouchers, once
     python agent.py --config config.ini --schedule               # ... and again at the times in [schedule]
+    python agent.py --config config.ini --check-masters          # before the first import: what Tally has that the ERP lacks
 """
 
 import argparse
 import configparser
+import csv
 import datetime
 import html
 import json
@@ -158,12 +160,18 @@ def _first_of_month(voucher_xml, date):
 	)
 
 
-def sync_once(cfg):
+def sync_once(cfg, progress=None):
+	"""One pass over what the ERP has queued for Tally. Returns {"sent": n, "failed": n, "waiting": bool}
+	(waiting: Tally was not reachable, so the rest stay Pending for the next pass)."""
+	done = {"sent": 0, "failed": 0, "waiting": False}
+	# Everything queued for Tally, Delivery Notes first (an invoice built from one names it).
 	pending = erp_call(
-		cfg, "dms_erp.sales.tally_sync.get_pending_invoices", http="POST", data={"limit": cfg.batch_size}
+		cfg, "dms_erp.warehouse.tally_push.get_pending_documents", http="POST", data={"limit": cfg.batch_size}
 	) or []
+	say = progress or (lambda *a, **k: None)
 	for inv in pending:
-		name = inv["invoice"]
+		name = inv["name"]
+		say(f"Sending {inv['doctype']} {name} to Tally...")
 		voucher_xml = inv["voucher_xml"]
 		if cfg.educational_mode:
 			voucher_xml = _first_of_month(voucher_xml, inv["date"])
@@ -181,15 +189,19 @@ def sync_once(cfg):
 		except (urllib.error.URLError, OSError) as e:
 			# Tally closed / company not open: leave it Pending, try again next pass.
 			log.warning("Tally not reachable for %s: %s -- will retry", name, e)
-			return
+			done["waiting"] = True
+			return done
+		done["sent" if ok else "failed"] += 1
+		say(f"  {name}: created in Tally as {(existing or ('',))[0] or 'a new voucher'}" if ok else f"  {name}: FAILED -- {err}")
 		erp_call(
 			cfg,
-			"dms_erp.sales.tally_sync.report_sync_result",
+			"dms_erp.warehouse.tally_push.report_result",
 			http="POST",
-			data={"invoice": name, "ok": 1 if ok else 0, "tally_voucher_no": (existing or ("", ""))[0], "error": err or ""},
+			data={"doctype": inv["doctype"], "name": name, "ok": 1 if ok else 0, "tally_voucher_no": (existing or ("", ""))[0], "error": err or ""},
 		)
 	if pending:
-		log.info("pass done: %d invoice(s)", len(pending))
+		log.info("pass done: %d document(s)", len(pending))
+	return done
 
 
 def _tag(block, *names):
@@ -554,7 +566,9 @@ def tally_item_groups(cfg):
 	return groups
 
 
-def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
+def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progress=None):
+	say = progress or (lambda *a, **k: None)
+	say(f"Reading the voucher list from Tally (dated {since or 'the start of the year'} or later)...")
 	index = tally_voucher_index(cfg, since)
 	by_type = {}
 	for v in index:
@@ -571,8 +585,10 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
 	# they are not read in full (they are never in the ERP, so they would be read again on every run).
 	wanted = [v for v in of_kind if not (v["cancelled"] or v["optional"])]
 	log.info("%d of them are %s; %d cancelled or optional left alone", len(wanted), "/".join(kinds), len(of_kind) - len(wanted))
+	left_alone = len(of_kind) - len(wanted)
+	say(f"Tally has {len(index)} voucher(s) in the window: {len(wanted)} of the chosen types, {left_alone} cancelled or optional left alone.")
 	if not wanted:
-		return
+		return f"Nothing to pull: no voucher of the ticked types in the window ({left_alone} cancelled left alone)."
 	guids = [v["guid"] for v in wanted]
 	new = set()
 	for start in range(0, len(guids), 3000):
@@ -580,10 +596,11 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
 		new.update(erp_call(cfg, "dms_erp.warehouse.tally_vouchers.filter_new_tally_vouchers", http="POST", data={"guids": json.dumps(chunk)}) or [])
 	fresh = sorted((v for v in wanted if v["guid"] in new), key=lambda v: (v["date"], v["number"]))
 	log.info("%d are not in the ERP yet", len(fresh))
+	say(f"{len(fresh)} of them are not in the ERP yet.")
 	if limit:
 		fresh = fresh[:limit]
 	if not fresh:
-		return
+		return f"Nothing new: {len(wanted)} voucher(s) checked, all already in the ERP ({left_alone} cancelled left alone)."
 	if dry_run:
 		for v in fresh[:20]:
 			log.info("  new: %s | %s | %s", v["date"], v["type"], v["number"])
@@ -592,7 +609,7 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
 			d = details.get(v["guid"])
 			log.info("  %s %s: %d stock line(s), e.g. %s", v["type"], v["number"], len(d["rows"]) if d else 0, d["rows"][0] if d and d["rows"] else "-")
 		log.info("dry run: nothing sent to the ERP")
-		return
+		return f"Dry run: {len(fresh)} new voucher(s), nothing sent."
 	made, unplaced, ignored, already = 0, [], {}, 0
 	new_items, new_batches = [], []
 	# Only a purchase can bring an item the ERP lacks, and only then is the stock group needed.
@@ -600,6 +617,7 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
 	done = 0
 	for start in range(0, len(fresh), cfg.read_batch):
 		chunk = fresh[start : start + cfg.read_batch]
+		say(f"Reading vouchers {start + 1} to {start + len(chunk)} of {len(fresh)} from Tally...", done=start, total=len(fresh))
 		details = tally_voucher_details(cfg, [v["guid"] for v in chunk])
 		batch = []
 		for v in chunk:
@@ -622,6 +640,14 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
 		for why, count in (res.get("ignored") or {}).items():
 			ignored[why] = ignored.get(why, 0) + count
 		log.info("  %d/%d vouchers read and sent", done, len(fresh))
+		say(
+			f"Sent {len(batch)}: {len(res.get('created') or [])} draft(s) made, {len(res.get('unplaced') or [])} could not be placed, "
+			f"{res.get('alreadyInErp') or 0} already in the ERP.",
+			done=done,
+			total=len(fresh),
+		)
+		for u in (res.get("unplaced") or [])[:10]:
+			say(f"  not placed: {u['type']} {u['voucher']} -- {u['reason']}")
 	log.info("draft documents made: %d (already in the ERP %d, not placed %d)", made, already, len(unplaced))
 	if new_items or new_batches:
 		log.info("  created for review: %d new item(s), %d new batch(es)", len(new_items), len(new_batches))
@@ -631,6 +657,247 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None):
 		log.info("  left alone x%s: %s", count, why)
 	for u in unplaced[:20]:
 		log.warning("  not placed: %s %s -- %s", u["type"], u["voucher"], u["reason"])
+	return (
+		f"{made} draft(s) made from {len(fresh)} new voucher(s); {len(unplaced)} could not be placed (see the log); "
+		f"{len(wanted) - len(fresh)} already in the ERP; {left_alone} cancelled left alone."
+	)
+
+
+# ------------------------------------------------------------ masters check
+
+# A ledger's kind decides how the ERP looks for it: a debtor / creditor is a Customer / Supplier, anything
+# else is an Account (and a bank, cash, tax or round-off one must also be of that Account type).
+ROOT_KIND = {
+	"sundry debtors": "customer",
+	"sundry creditors": "supplier",
+	"bank accounts": "bank",
+	"bank od a/c": "bank",
+	"cash-in-hand": "cash",
+	"duty & taxes": "tax",
+	"duties & taxes": "tax",
+}
+RESERVED_LEDGERS = {"Profit & Loss A/c"}  # Tally's own, never on a voucher
+
+
+def _tally_names(cfg, obj, tag):
+	"""[(name, parent)] for every Tally master of one kind (Group, Ledger, StockItem, Godown): names and
+	parents only, one small read, no vouchers and no batches (asking for those stalls Tally)."""
+	xml = _tally_export(
+		cfg,
+		"Collection",
+		f"Masters{obj}",
+		tdl=f'<TDL><TDLMESSAGE><COLLECTION NAME="Masters{obj}" ISMODIFY="No"><TYPE>{obj}</TYPE><FETCH>NAME,PARENT</FETCH></COLLECTION></TDLMESSAGE></TDL>',
+	)
+	out = []
+	for block in re.findall(rf"<{tag}\b.*?</{tag}>", xml, re.DOTALL):
+		m = re.search(r'NAME="([^"]*)"', block)
+		name = html.unescape(m.group(1)).strip() if m else _tag(block, "NAME").strip()
+		if name:
+			out.append((name, _control_free(_tag(block, "PARENT"))))
+	return out
+
+
+def ledger_kind(name, parent, group_parent):
+	"""customer / supplier / bank / cash / tax / roundoff / account. The ledger's group and then each group
+	above it are looked at, and the first one that is Sundry Debtors, Sundry Creditors, Bank Accounts, Cash-in-
+	Hand or Duties & Taxes decides (a debtor's group may be nested several deep). Those are not top-level
+	groups in Tally -- Sundry Debtors sits under Current Assets -- so the walk must not go up to the top
+	first; it stops at the first match, and ends at a group with no parent or one already seen."""
+	group, seen = parent, set()
+	kind = "account"
+	while group and group not in seen:
+		if group.strip().lower() in ROOT_KIND:
+			kind = ROOT_KIND[group.strip().lower()]
+			break
+		seen.add(group)
+		group = group_parent.get(group, "")
+	if kind == "account" and "round off" in name.lower():
+		kind = "roundoff"
+	return kind
+
+
+def tally_masters(cfg):
+	groups = dict(_tally_names(cfg, "Group", "GROUP"))
+	ledgers = [{"name": n, "kind": ledger_kind(n, p, groups)} for n, p in _tally_names(cfg, "Ledger", "LEDGER") if n not in RESERVED_LEDGERS]
+	return {
+		"ledgers": ledgers,
+		"stock_items": [n for n, _ in _tally_names(cfg, "StockItem", "STOCKITEM")],
+		"godowns": [n for n, _ in _tally_names(cfg, "Godown", "GODOWN")],
+	}
+
+
+def check_masters(cfg, out_path=None):
+	"""Which of Tally's customers, suppliers, ledgers, stock items and godowns the ERP does not have, which
+	ledgers are of the wrong Account type, and the settings the import relies on. Prints a summary, writes
+	every finding to a CSV (opens in Excel) and returns True when nothing needs fixing."""
+	masters = tally_masters(cfg)
+	by_kind = {}
+	for x in masters["ledgers"]:
+		by_kind[x["kind"]] = by_kind.get(x["kind"], 0) + 1
+	log.info(
+		"Tally has %d ledger(s) (%s), %d stock item(s), %d godown(s)",
+		len(masters["ledgers"]),
+		", ".join(f"{k} {n}" for k, n in sorted(by_kind.items(), key=lambda x: -x[1])),
+		len(masters["stock_items"]),
+		len(masters["godowns"]),
+	)
+	res = erp_call(
+		cfg,
+		"dms_erp.warehouse.tally_masters.check_tally_masters",
+		http="POST",
+		data={k: json.dumps(v) for k, v in masters.items()},
+	)
+	print(f"\nERP company: {res['company']['name']} (abbreviation {res['company']['abbr']})  --  Tally company in config: {cfg.company}")
+	print("\nSETTINGS THE IMPORT RELIES ON")
+	for row in res["setup"]:
+		print(f"   {'OK     ' if row['ok'] else 'FIX    '} {row['check']}" + (f"  [{row['detail']}]" if row["detail"] and not row["ok"] else ""))
+	labels = {"customers": "Customers (debtor ledgers)", "suppliers": "Suppliers (creditor ledgers)", "accounts": "Accounts (other ledgers)", "stockItems": "Items (stock items)", "godowns": "Warehouses (godowns)"}
+	print("\nTALLY MASTERS THE ERP DOES NOT HAVE")
+	rows = []
+	for key, label in labels.items():
+		c = res["counts"].get(key, {"inTally": 0, "missing": 0})
+		print(f"   {label:32} in Tally {c['inTally']:6}   missing in the ERP {c['missing']:6}")
+		for name in res["missing"].get(key, []):
+			rows.append((label, name, "not in the ERP"))
+	for key, names in res["missing"].items():
+		for name in names[:10]:
+			print(f"        - {key}: {name}")
+		if len(names) > 10:
+			print(f"        ... and {res['missingTotal'][key] - 10} more (all in the CSV)")
+	if res["wrong"]:
+		print("\nIN THE ERP BUT SET UP WRONG")
+		for problem, names in res["wrong"].items():
+			print(f"   {problem}: {len(names)}")
+			for name in names[:10]:
+				print(f"        - {name}")
+			rows += [("Account", name, problem) for name in names]
+	out_path = out_path or "masters_report.csv"
+	with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
+		w = csv.writer(f)
+		w.writerow(["What", "Name", "Problem"])
+		w.writerows(rows)
+		for row in res["setup"]:
+			if not row["ok"]:
+				w.writerow(["Setting", row["check"], row["detail"]])
+	problems = len(rows) + sum(1 for r in res["setup"] if not r["ok"])
+	print(f"\n{'Nothing to fix.' if not problems else str(problems) + ' thing(s) to fix'} -- full list written to {out_path}")
+	return not problems
+
+
+# ------------------------------------------------------------- the service
+
+AGENT_VERSION = "dms tally agent 2026-11-27"
+
+
+def fetch_settings(cfg):
+	"""What the ERP's Tally Sync Settings say to do now, or None (ERP unreachable, or an ERP without the
+	settings yet). Asking is also how the agent tells the ERP it is alive."""
+	try:
+		return erp_call(cfg, "dms_erp.warehouse.tally_settings.get_agent_settings", http="POST", data={"agent_version": AGENT_VERSION})
+	except urllib.error.HTTPError as e:
+		hint = " -- the API key/secret in config.ini isn't valid on this ERP site" if e.code in (401, 403) else " -- is the ERP up to date (Tally Sync Settings)?"
+		log.error("ERP answered %s when asked for the Tally Sync Settings%s", e.code, hint)
+	except (urllib.error.URLError, OSError) as e:
+		log.warning("ERP not reachable: %s", e)
+	return None
+
+
+def report_progress(cfg, direction, message, done=None, total=None, start=False):
+	"""Tell the ERP what the agent is doing this moment: the settings page shows it live. Best effort -- a failure
+	to report must never stop the work it is reporting on."""
+	try:
+		data = {"direction": direction, "message": message, "start": 1 if start else 0}
+		if done is not None:
+			data["done"] = done
+		if total is not None:
+			data["total"] = total
+		erp_call(cfg, "dms_erp.warehouse.tally_settings.report_progress", http="POST", data=data)
+	except Exception as e:  # noqa: BLE001 -- by design, see the docstring
+		log.debug("could not report progress: %s", e)
+
+
+def report_run(cfg, direction, summary):
+	try:
+		erp_call(cfg, "dms_erp.warehouse.tally_settings.report_agent_run", http="POST", data={"direction": direction, "summary": summary})
+	except (urllib.error.URLError, OSError) as e:
+		log.warning("could not tell the ERP how the %s run went: %s", direction, e)
+
+
+def service_tick(cfg, state, clock=datetime.datetime.now):
+	"""One look at the ERP's settings and the work they call for. ERP -> Tally: when it is switched on,
+	whatever the ERP has queued is sent (every look; a "Sync now" just makes sure a pass happens at once).
+	Tally -> ERP: when its time comes (or "Run now" was pressed) the window of vouchers is pulled."""
+	settings = fetch_settings(cfg)
+	if settings is None:
+		return
+	# ---- ERP -> Tally
+	if settings.get("pushEnabled") and settings.get("pushTypes"):
+		try:
+			started = []
+
+			def say_push(message, done=None, total=None):
+				report_progress(cfg, "push", message, done, total, start=not started)
+				started.append(1)
+
+			done = sync_once(cfg, say_push)
+			if settings.get("pushRunRequestedOn") or done["sent"] or done["failed"]:
+				report_run(cfg, "push", f"{done['sent']} sent to Tally, {done['failed']} failed" + (" (Tally not reachable; will retry)" if done["waiting"] else ""))
+		except urllib.error.HTTPError as e:
+			log.error("ERP returned %s while sending to Tally: %s", e.code, e.read()[:300])
+		except (urllib.error.URLError, OSError) as e:
+			log.warning("could not send to Tally: %s", e)
+	elif settings.get("pushRunRequestedOn"):
+		report_run(cfg, "push", "ERP to Tally is switched off, so nothing was sent.")
+	# ---- Tally -> ERP
+	imp = settings.get("import") or {}
+	if not settings.get("importEnabled"):
+		state["next_import"] = None
+		if imp.get("runRequestedOn"):
+			report_run(cfg, "import", "Tally to ERP is switched off, so nothing was pulled.")
+		return
+	schedule = parse_schedule(imp.get("schedule") or {})
+	key = json.dumps(imp.get("schedule") or {}, sort_keys=True)
+	if state.get("schedule_key") != key:  # first look, or staff changed the timetable
+		state["schedule_key"], state["next_import"] = key, next_run(schedule, clock()) if schedule else None
+		if schedule:
+			log.info("Tally -> ERP: %s; next run at %s", describe_schedule(schedule), state["next_import"].strftime("%Y-%m-%d %H:%M"))
+	due = bool(imp.get("runRequestedOn")) or bool(state.get("next_import") and clock() >= state["next_import"])
+	if not due:
+		return
+	since = (datetime.date.today() - datetime.timedelta(days=max(0, int(imp.get("daysBack") or 0)))).strftime("%Y%m%d")
+	types = imp.get("types") or []
+	if not types:
+		summary = "No voucher types are ticked, so nothing was pulled."
+	else:
+		log.info("Tally -> ERP run: vouchers dated %s or later", since)
+		report_progress(cfg, "import", f"Run started on the Tally PC: vouchers dated {since} or later.", start=True)
+		try:
+			summary = send_vouchers(cfg, False, since, None, types, progress=lambda m, done=None, total=None: report_progress(cfg, "import", m, done, total))
+		except urllib.error.HTTPError as e:
+			summary = f"The ERP refused ({e.code}): {e.read()[:200].decode('utf-8', 'replace')}"
+			log.error(summary)
+		except (urllib.error.URLError, OSError) as e:
+			summary = f"Could not reach Tally or the ERP: {e}"
+			log.warning(summary)
+		except Exception as e:  # by design: one bad run must not end the service
+			summary = f"The run failed: {e}"
+			log.exception("this run failed; the service carries on")
+	report_run(cfg, "import", summary)
+	state["next_import"] = next_run(schedule, clock()) if schedule else None
+
+
+def run_service(cfg, sleep=time.sleep, clock=datetime.datetime.now, max_ticks=None):
+	"""The normal way to run the agent: forever, looking at the ERP's settings every `interval_seconds`."""
+	log.info("agent running for %s -> Tally %s (company %r); looking at the ERP's Tally Sync Settings every %ss", cfg.erp_url, cfg.tally_url, cfg.company, cfg.interval)
+	state, ticks = {}, 0
+	while max_ticks is None or ticks < max_ticks:
+		try:
+			service_tick(cfg, state, clock)
+		except Exception:  # by design: the service must outlive any one failure
+			log.exception("this look at the ERP failed; trying again next time")
+		ticks += 1
+		if max_ticks is None or ticks < max_ticks:
+			sleep(cfg.interval)
 
 
 # ---------------------------------------------------------------- the schedule
@@ -736,16 +1003,27 @@ def run_scheduled(cfg, sleep=time.sleep, clock=datetime.datetime.now, max_runs=N
 def main():
 	ap = argparse.ArgumentParser(description="DMS -> Tally sales invoice sync agent")
 	ap.add_argument("--config", default="config.ini")
-	ap.add_argument("--once", action="store_true", help="run one pass and exit")
+	ap.add_argument("--service", action="store_true", help="the normal way to run: keep running, doing what the ERP's Tally Sync Settings say (this is also what running with no option does)")
+	ap.add_argument("--once", action="store_true", help="with --service (or no option): look at the settings once, do what they call for, and exit")
 	ap.add_argument("--dry-run", action="store_true", help="with --vouchers: show what is new, send nothing")
 	ap.add_argument("--limit", type=int, help="with --vouchers: only the first N new vouchers (a quick trial)")
 	ap.add_argument("--vouchers", action="store_true", help="read new Sales / Delivery Note / Purchase / receipt / payment / contra / credit and debit note vouchers from Tally and send them to the ERP as drafts (Delivery Note, Sales / Purchase Invoice and their returns, Payment Entry, Journal Entry), exit")
 	ap.add_argument("--since", metavar="YYYYMMDD", help="with --vouchers: only vouchers dated this day or later (default: config.ini [vouchers] from_date / from_days_back)")
+	ap.add_argument("--check-masters", action="store_true", help="list the Tally customers, suppliers, ledgers, stock items and godowns the ERP lacks, wrong account types and missing settings (read-only; run before the first --vouchers)")
+	ap.add_argument("--out", metavar="FILE", help="with --check-masters: the CSV to write (default masters_report.csv)")
 	ap.add_argument("--schedule", action="store_true", help="keep running and import vouchers at the times in config.ini [schedule]")
 	ap.add_argument("--types", metavar="TYPE[,TYPE]", help="with --vouchers: only these Tally voucher types, e.g. 'Sales,Delivery Note' (default: all of them); a payment can only be allocated to an invoice that is already submitted, so importing invoices first, submitting them, then the receipts gives allocated receipts")
 	args = ap.parse_args()
 	logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 	cfg = Config(args.config)
+	if args.check_masters:
+		try:
+			sys.exit(0 if check_masters(cfg, args.out) else 1)
+		except urllib.error.HTTPError as e:
+			hint = " -- the API key/secret in config.ini isn't valid on this ERP site" if e.code in (401, 403) else ""
+			sys.exit(f"ERP {cfg.erp_url} answered {e.code}{hint}: {e.read()[:300].decode('utf-8', 'replace')}")
+		except (urllib.error.URLError, OSError) as e:
+			sys.exit(f"Could not reach the ERP or Tally: {e}")
 	if args.schedule:
 		run_scheduled(cfg)
 		return
@@ -760,17 +1038,10 @@ def main():
 		except (urllib.error.URLError, OSError) as e:
 			sys.exit(f"Could not reach the ERP or Tally: {e}")
 		return
-	log.info("syncing %s -> Tally %s (company %r), every %ss", cfg.erp_url, cfg.tally_url, cfg.company, cfg.interval)
-	while True:
-		try:
-			sync_once(cfg)
-		except urllib.error.HTTPError as e:
-			log.error("ERP returned %s: %s", e.code, e.read()[:300])
-		except (urllib.error.URLError, OSError) as e:
-			log.warning("ERP not reachable: %s", e)
-		if args.once:
-			break
-		time.sleep(cfg.interval)
+	if args.once:
+		service_tick(cfg, {})
+		return
+	run_service(cfg)
 
 
 if __name__ == "__main__":
