@@ -127,6 +127,108 @@ customers named "Cash" and the bank names), and where the chart has a group of t
 paid (Tally netted an earlier receipt in it), nothing is allocated and the Remarks say so. An unknown
 ledger stops that voucher and is named; no account is ever invented.
 
+### Run it as a service; staff control it in the ERP (Tally Sync Settings)
+
+```
+python agent.py --config config.ini            # the normal way: keep running (same as --service)
+python agent.py --config config.ini --once     # look at the settings once, do what they call for, exit
+```
+
+About once a minute (`[agent] interval_seconds`) the agent asks the ERP for **Tally Sync Settings** and does
+what they say, so what moves, when and in which direction is changed in the ERP, not in a file on this PC.
+`config.ini` keeps only the connection (ERP address and API key, Tally address and company); its `[vouchers]` and
+`[schedule]` sections are used only when you run `--vouchers` or `--schedule` by hand.
+
+| In the ERP (Tally Sync Settings) | Default | What it does |
+|---|---|---|
+| Pull vouchers from Tally into the ERP | **on** | Makes drafts; nothing is submitted for anyone. Look back N days, which voucher types, and when (daily, weekly or every few minutes between hours). |
+| Send ERP documents to Tally | **off** | When on, every submitted document of the ticked types goes to Tally by itself, from "only documents dated from" (set to the day you switch it on, so history is never sent). Only types that are built can be ticked; the rest are listed as "Not built yet". |
+| Run now / Sync now buttons | | The ERP cannot call Tally, so a button leaves a request the agent finds on its next look (within about a minute). |
+| Agent last seen | | The agent's heartbeat: red when it has not checked in for 5 minutes. |
+| Two result sections + Tally Sync Log | | Every voucher / document: Success, Failed, Not placed or Skipped, with the reason, the ERP document and the Tally voucher. One row per voucher, updated on each try, so a voucher that cannot be placed does not bury the log; a later success replaces the failure. Successes and skips are cleared after 90 days, failures stay until fixed. |
+
+**Already there? Then it is not made or sent again.** The same transaction must never exist twice, whichever
+road it takes:
+
+- *ERP to Tally:* before creating a voucher the agent looks in Tally for one with the ERP document's name as its
+  Reference, and reports the existing one instead of making a second.
+- *Tally to ERP:* a voucher is skipped when the ERP already has it: first by Tally's voucher id; then, for the same
+  transaction arriving another way, by a strong match only -- a Sales voucher or Delivery Note **the ERP itself sent**
+  (Tally's number for it is stored on the ERP document, same day; or the voucher's Reference is an ERP document with a Tally
+  sync state); a **purchase** with the same supplier and supplier bill number; a **receipt or payment typed in both
+  places** (same dealer or supplier, amount, date and cheque / transfer number, or the voucher number when it has none).
+  A credit or debit note is never matched on its Reference (that is the invoice it reverses), and a contra is never
+  matched. A voucher that came from Tally keeps its own id, so two real receipts with the same details are not confused.
+- A match is logged as Skipped ("Already in the ERP as Payment Entry ACC-PAY-...; not made again") and the Tally voucher
+  id is remembered on that document, so the next run finds it by id.
+- Not matched on purpose: invoices typed separately in both places with nothing in common but the amount. A guess would
+  swallow a real second invoice; those need a person (the reply and the log show nothing for them, so keep to one place
+  per document type where you can).
+
+**What can be sent today (ERP to Tally):** Sales Invoice and Delivery Note. Every other type is listed on the form as
+"Not built yet" and cannot be ticked.
+
+- **Delivery Note** goes to Tally as the same item voucher as a sale (items with godown and batch, the sales ledger,
+  tax and party lines) but marked *not an invoice*, with a **tracking number** on every batch. Tally numbers the voucher
+  itself, so the tracking number sent is the ERP note's name. Returns and notes that came from Tally are never sent.
+  A line is booked to the item's default sales ledger (then its group's, then the company's): a note has no ledger of its
+  own, and in Tally a Delivery Note posts no accounts, so this is informational (it matched Tally's own on 69 of 80 real
+  notes; the rest were a ledger somebody picked by hand).
+- **Stock leaves Tally at the Delivery Note**, and a Sales voucher raised against it carries the note's tracking number and
+  moves nothing. So a Sales Invoice built from a Delivery Note that Tally has is sent **with that tracking number** (a note
+  that came from Tally: its voucher number; a note this ERP sent: its ERP name). If that note is still Pending or Failed
+  the invoice **waits** (stays Pending, with "Waiting for Delivery Note X to reach Tally first." on it): sent first, the sale
+  would take the stock out a second time. A note that never went to Tally leaves the sale moving the stock itself, as before.
+- Delivery Notes are always sent before invoices in a pass.
+
+Verified in Tally ("Sync Test Co", a sandbox): the note moved the stock (-1 to -3 for 2 units), the Sales voucher with its
+tracking number was created and the stock stayed at -3.
+
+**Watching a run live.** Each direction has a "Live progress" box on the settings page. The agent reports every step
+to the ERP as it works (reading the voucher list, how many are new, "reading vouchers 26 to 50 of 120", how many drafts
+were made and which could not be placed and why; for sending: each document and how it went), and the page asks for the
+latest every 2 seconds while a run is Requested or Running, with a progress bar and a time-stamped, scrolling log. States:
+**Requested** (button pressed, waiting for the agent to pick it up, up to about a minute), **Running**, **Finished**. The
+last run's log stays on the page. The ERP cannot reach the Tally PC, so this is the agent reporting in, not the ERP
+watching; if the agent is stopped nothing moves. Reporting is best effort: a failure to report never stops the work. The
+log keeps the latest 200 lines per direction.
+
+Safety: with ERP to Tally off, the document hooks return at once; with it on they only mark a document Pending,
+and a problem inside them is logged and never stops an invoice being saved. An explicit
+`"dms_erp_tally_vouchers_enabled": 0` in the ERP's site_config.json still forces Tally to ERP off whatever the
+settings say (the operator's kill switch). The Tally fields on a document type (the Sync to Tally tick, status,
+voucher no., message) are created the first time that type is ticked, not on migrate: a site that never switches
+sending on gets none of them.
+
+Start it on the Tally PC with Windows Task Scheduler "At startup" (steps below), restart on failure.
+
+### Before the first import: check the masters
+
+```
+python agent.py --config config.ini --check-masters [--out masters_report.csv]
+```
+
+Read-only, works with the import still switched off, takes a few seconds. It reads the names of Tally's
+groups, ledgers, stock items and godowns (no vouchers, no batches -- asking Tally for every batch stalls it)
+and asks the ERP, by the same matching rules the import uses and ignoring case as the ERP's database does,
+for everything it lacks:
+
+| Tally | Must exist in the ERP as | Also checked |
+|---|---|---|
+| Ledger under Sundry Debtors / Sundry Creditors (at any depth) | Customer / Supplier of the same name | |
+| Any other ledger | Account "<name> - <abbr>" (or its account name). Where the chart has a *group* of that name, its "<name> (Ledger)" leaf. | Bank / cash / Duties & Taxes / Round Off ledgers must be Accounts of type Bank / Cash / Tax / Round Off |
+| Stock item | Item with the same code | |
+| Godown | Warehouse of that name (or "<name> (Main)") | |
+
+It also lists the settings the import relies on (site key on, the `tally_guid` field on the six document types,
+default receivable / payable accounts, the "Standard Selling" price list, the "peices" UOM, a Fiscal Year that
+covers today). Every finding is printed and written to a CSV that opens in Excel; the exit code is 1 when
+anything needs fixing, so it can gate a script. Fix the list, run it again until it says "Nothing to fix",
+then start importing. Run it again whenever Tally gets new customers, suppliers or ledgers: a voucher that names
+a master the ERP lacks is not made and waits as "not placed".
+
+On Pacific's migrated data (1,123 ledgers, 4,337 stock items, 229 godowns) it reports nothing missing.
+
 ### What window to import, and when (config.ini)
 
 ```

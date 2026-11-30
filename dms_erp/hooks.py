@@ -43,18 +43,9 @@ override_whitelisted_methods = {
 after_install = "dms_erp.setup.install.after_install"
 after_migrate = "dms_erp.setup.install.after_migrate"
 
-# ERP -> Tally sync: DISABLED until it's fully completed and signed off (Pacific's call,
-# Oct 2026) -- nothing Tally-related may run on a live site before then, not even the
-# cheap per-invoice check. To enable: uncomment this, add sales.setup.
-# TALLY_SYNC_CUSTOM_FIELDS back into create_custom_fields, set
-# sales.tally_sync.TALLY_SYNC_ENABLED = True, then bench migrate.
-# doc_events = {
-# 	"Sales Invoice": {
-# 		"on_submit": "dms_erp.sales.tally_sync.on_submit",
-# 		"on_update_after_submit": "dms_erp.sales.tally_sync.on_update_after_submit",
-# 		"on_cancel": "dms_erp.sales.tally_sync.on_cancel",
-# 	},
-# }
+# ERP -> Tally sync (Sales Invoice here; sales/tally_sync.py): the hooks below are registered on every site but
+# do nothing until a manager ticks "Send ERP documents to Tally" and Sales Invoice in Tally Sync Settings (off by
+# default) -- each returns before looking at anything else, and a failure in one is logged, never raised.
 
 # Quotation before_submit -- the one gate every Quotation passes through
 # regardless of how it was created, needed because the native "Create >
@@ -63,6 +54,16 @@ after_migrate = "dms_erp.setup.install.after_migrate"
 # See quotation_api.guard_native_submit's own docstring for the full picture,
 # including why it deliberately skips already-validated documents.
 doc_events = {
+	"Sales Invoice": {
+		"on_submit": "dms_erp.sales.tally_sync.on_submit",
+		"on_update_after_submit": "dms_erp.sales.tally_sync.on_update_after_submit",
+		"on_cancel": "dms_erp.sales.tally_sync.on_cancel",
+	},
+	"Delivery Note": {
+		"on_submit": "dms_erp.warehouse.tally_push.on_submit",
+		"on_update_after_submit": "dms_erp.warehouse.tally_push.on_update_after_submit",
+		"on_cancel": "dms_erp.warehouse.tally_push.on_cancel",
+	},
 	"Quotation": {
 		"before_submit": "dms_erp.sales.quotation_api.guard_native_submit",
 		# A quotation made from an inquiry that has a Dealer Purchase Order belongs to it.
@@ -101,6 +102,10 @@ doc_events = {
 # Management of claims still pending year-end reconciliation (see
 # finance/claims_api.py's module docstring for why this stops short of posting
 # an actual journal).
+# Frappe's Log Settings clears these on a schedule: successes and skipped rows after 90 days; a failure or
+# an unplaced voucher stays until it is fixed (see TallySyncLog.clear_old_logs).
+default_log_clearing_doctypes = {"Tally Sync Log": 90}
+
 scheduler_events = {
 	"daily": [
 		"dms_erp.purchase.reorder_api.notify_reorder_review",

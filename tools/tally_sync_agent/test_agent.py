@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 import urllib.error
+from typing import ClassVar
 from unittest import mock
 
 import agent
@@ -260,6 +261,323 @@ class TestRunScheduled(unittest.TestCase):
 	def test_without_a_schedule_it_stops_with_a_message(self):
 		with self.assertRaises(SystemExit):
 			agent.run_scheduled(make_config())
+
+
+# the shape of Pacific's Tally: the groups the import cares about sit UNDER Current Assets / Current Liabilities
+GROUPS = {
+	"Current Assets": "Primary",
+	"Current Liabilities": "Primary",
+	"Sundry Debtors": "Current Assets",
+	"Sundry Debtors (Parties)": "Sundry Debtors",
+	"Dealers North": "Sundry Debtors (Parties)",
+	"Sundry Creditors": "Current Liabilities",
+	"Bank Accounts": "Current Assets",
+	"Cash-in-Hand": "Current Assets",
+	"Duties & Taxes": "Current Liabilities",
+	"TDS Account": "Duties & Taxes",
+	"Indirect Expenses": "Primary",
+	"Sales Accounts": "Primary",
+}
+
+
+class TestLedgerKind(unittest.TestCase):
+	def kind(self, name, parent):
+		return agent.ledger_kind(name, parent, GROUPS)
+
+	def test_a_debtor_is_a_customer_even_though_sundry_debtors_is_not_a_top_level_group(self):
+		self.assertEqual(self.kind("Krupa Tiles", "Sundry Debtors"), "customer")  # parent is Current Assets, not Primary
+		self.assertEqual(self.kind("Krupa Tiles", "Dealers North"), "customer")  # three groups below Sundry Debtors
+
+	def test_the_other_kinds_follow_their_top_level_group(self):
+		self.assertEqual(self.kind("BEJ Ceramic", "Sundry Creditors"), "supplier")
+		self.assertEqual(self.kind("HDFC Current", "Bank Accounts"), "bank")
+		self.assertEqual(self.kind("Cash", "Cash-in-Hand"), "cash")
+		self.assertEqual(self.kind("09% Output CGST", "Duties & Taxes"), "tax")
+		self.assertEqual(self.kind("TDS on Freight", "TDS Account"), "tax")  # a group nested under Duties & Taxes
+		self.assertEqual(self.kind("Old Spelling", "Duty & Taxes"), "tax")
+		self.assertEqual(self.kind("Loading Charges", "Indirect Expenses"), "account")
+		self.assertEqual(self.kind("Sales Local", "Sales Accounts"), "account")
+
+	def test_round_off_is_its_own_kind_and_an_unknown_group_is_a_plain_account(self):
+		self.assertEqual(self.kind("Round Off", "Indirect Expenses"), "roundoff")
+		self.assertEqual(self.kind("Something", "A Group Nobody Listed"), "account")
+		self.assertEqual(self.kind("Something", ""), "account")
+
+	def test_a_loop_in_the_groups_does_not_hang(self):
+		self.assertEqual(agent.ledger_kind("X", "A", {"A": "B", "B": "A"}), "account")
+		self.assertEqual(agent.ledger_kind("Loose Asset", "Current Assets", GROUPS), "account")
+
+
+class TestMastersCheck(unittest.TestCase):
+	def xml(self, tag, rows):
+		return "".join(f'<{tag} NAME="{n}" RESERVEDNAME=""><PARENT>{p}</PARENT></{tag}>' for n, p in rows)
+
+	def test_names_and_parents_are_read_unescaped_with_tallys_primary_marker_cleaned(self):
+		with mock.patch.object(agent, "_tally_export", return_value=self.xml("GROUP", [("Sundry Debtors", "&#4; Primary"), ("Dealers &amp; Co", "Sundry Debtors")])):
+			got = agent._tally_names(make_config(), "Group", "GROUP")
+		self.assertEqual(got, [("Sundry Debtors", "Primary"), ("Dealers & Co", "Sundry Debtors")])
+
+	def test_a_tag_that_merely_starts_with_the_same_letters_is_not_a_master(self):
+		xml = self.xml("LEDGER", [("Real Ledger", "Indirect Expenses")]) + '<LEDGERENTRIES NAME="not one"></LEDGERENTRIES>'
+		with mock.patch.object(agent, "_tally_export", return_value=xml):
+			self.assertEqual([n for n, _ in agent._tally_names(make_config(), "Ledger", "LEDGER")], ["Real Ledger"])
+
+	def test_the_masters_are_assembled_with_a_kind_per_ledger_and_tallys_own_ledger_left_out(self):
+		answers = {
+			"Group": self.xml("GROUP", list(GROUPS.items())),
+			"Ledger": self.xml("LEDGER", [("Krupa Tiles", "Dealers North"), ("HDFC Current", "Bank Accounts"), ("Profit &amp; Loss A/c", "")]),
+			"StockItem": self.xml("STOCKITEM", [("Tile A", "Vitrified")]),
+			"Godown": self.xml("GODOWN", [("Bay 1", "")]),
+		}
+		with mock.patch.object(agent, "_tally_export", side_effect=lambda cfg, kind, rid, static="", tdl="": next(v for k, v in answers.items() if f"<TYPE>{k}</TYPE>" in tdl)):
+			masters = agent.tally_masters(make_config())
+		self.assertEqual(masters["ledgers"], [{"name": "Krupa Tiles", "kind": "customer"}, {"name": "HDFC Current", "kind": "bank"}])
+		self.assertEqual((masters["stock_items"], masters["godowns"]), (["Tile A"], ["Bay 1"]))
+
+	def _run(self, result):
+		import csv
+
+		fd, path = tempfile.mkstemp(suffix=".csv")
+		os.close(fd)
+		masters = {"ledgers": [{"name": "x", "kind": "account"}], "stock_items": ["Tile A"], "godowns": ["Bay 1"]}
+		with mock.patch.object(agent, "tally_masters", return_value=masters), mock.patch.object(agent, "erp_call", return_value=result):
+			ok = agent.check_masters(make_config(), path)
+		with open(path, encoding="utf-8-sig", newline="") as f:
+			rows = list(csv.reader(f))
+		os.remove(path)
+		return ok, rows
+
+	RESULT: ClassVar[dict] = {
+		"company": {"name": "Pacific Inc", "abbr": "PI"},
+		"setup": [{"check": "Import switched on", "ok": False, "detail": "off"}, {"check": "Fiscal Year", "ok": True, "detail": ""}],
+		"counts": {"customers": {"inTally": 3, "missing": 1}, "suppliers": {"inTally": 0, "missing": 0}, "accounts": {"inTally": 1, "missing": 0}, "stockItems": {"inTally": 1, "missing": 0}, "godowns": {"inTally": 1, "missing": 0}},
+		"missing": {"customers": ["New Dealer"], "suppliers": [], "accounts": [], "stockItems": [], "godowns": []},
+		"missingTotal": {"customers": 1, "suppliers": 0, "accounts": 0, "stockItems": 0, "godowns": 0},
+		"wrong": {"bank ledger whose account is not of type Bank": ["HDFC (HDFC - PI: no type)"]},
+	}
+
+	def test_findings_are_printed_and_written_to_a_csv_and_the_answer_is_not_ok(self):
+		ok, rows = self._run(self.RESULT)
+		self.assertFalse(ok)
+		self.assertEqual(rows[0], ["What", "Name", "Problem"])
+		self.assertIn(["Customers (debtor ledgers)", "New Dealer", "not in the ERP"], rows)
+		self.assertIn(["Account", "HDFC (HDFC - PI: no type)", "bank ledger whose account is not of type Bank"], rows)
+		self.assertIn(["Setting", "Import switched on", "off"], rows)
+		self.assertEqual(len(rows), 4)  # header, the customer, the wrong account, the failed setting
+
+	def test_when_everything_matches_it_says_so_and_the_csv_has_only_its_header(self):
+		clean = {**self.RESULT, "setup": [{"check": "x", "ok": True, "detail": ""}], "missing": {k: [] for k in self.RESULT["missing"]}, "missingTotal": {k: 0 for k in self.RESULT["missing"]}, "wrong": {}}
+		ok, rows = self._run(clean)
+		self.assertTrue(ok)
+		self.assertEqual(rows, [["What", "Name", "Problem"]])
+
+
+def _settings(**over):
+	base = {
+		"importEnabled": True,
+		"import": {"daysBack": 7, "types": ["Sales", "Contra"], "schedule": {"run_daily_at": "22:00"}, "runRequestedOn": None},
+		"pushEnabled": False,
+		"pushTypes": [],
+		"pushRunRequestedOn": None,
+	}
+	for k, v in over.items():
+		if k == "import":
+			base["import"] = {**base["import"], **v}
+		else:
+			base[k] = v
+	return base
+
+
+class TestService(unittest.TestCase):
+	NOW = DT(2026, 8, 20, 21, 0, 0)
+
+	def tick(self, settings, state=None, now=None, sent=None):
+		"""One look at the settings with every outside call faked; returns what was done."""
+		state = {} if state is None else state
+		cfg = make_config()
+		with (
+			mock.patch.object(agent, "fetch_settings", return_value=settings),
+			mock.patch.object(agent, "sync_once", return_value=sent or {"sent": 0, "failed": 0, "waiting": False}) as push,
+			mock.patch.object(agent, "send_vouchers", return_value="7 draft(s) made") as pull,
+			mock.patch.object(agent, "report_run") as report,
+			mock.patch.object(agent, "report_progress"),
+		):
+			agent.service_tick(cfg, state, clock=lambda: now or self.NOW)
+		return push, pull, report, state
+
+	def test_when_the_erp_cannot_be_reached_nothing_happens(self):
+		push, pull, report, _ = self.tick(None)
+		for call in (push, pull, report):
+			call.assert_not_called()
+
+	def test_sending_on_makes_a_pass_and_reports_only_when_something_was_sent(self):
+		push, _, report, _ = self.tick(_settings(pushEnabled=True, pushTypes=["Sales Invoice"]))
+		push.assert_called_once()
+		report.assert_not_called()  # nothing queued, nobody asked: no chatter
+		_, _, report, _ = self.tick(_settings(pushEnabled=True, pushTypes=["Sales Invoice"]), sent={"sent": 3, "failed": 1, "waiting": False})
+		report.assert_called_once_with(mock.ANY, "push", "3 sent to Tally, 1 failed")
+
+	def test_sync_now_is_answered_even_when_nothing_was_queued(self):
+		_, _, report, _ = self.tick(_settings(pushEnabled=True, pushTypes=["Sales Invoice"], pushRunRequestedOn="2026-08-20 20:59:00"))
+		report.assert_called_once_with(mock.ANY, "push", "0 sent to Tally, 0 failed")
+
+	def test_sending_off_sends_nothing_but_still_answers_a_sync_now(self):
+		push, _, report, _ = self.tick(_settings(pushEnabled=False, pushRunRequestedOn="2026-08-20 20:59:00"))
+		push.assert_not_called()
+		report.assert_any_call(mock.ANY, "push", "ERP to Tally is switched off, so nothing was sent.")
+
+	def test_sending_on_but_no_type_ticked_sends_nothing(self):
+		push, _, _, _ = self.tick(_settings(pushEnabled=True, pushTypes=[]))
+		push.assert_not_called()
+
+	def test_a_tally_that_is_closed_is_reported_and_retried(self):
+		_, _, report, _ = self.tick(_settings(pushEnabled=True, pushTypes=["Sales Invoice"]), sent={"sent": 0, "failed": 0, "waiting": True}, now=self.NOW)
+		report.assert_not_called()  # nothing sent, nobody asked: it just tries again next look
+
+	def test_the_import_waits_for_its_time_then_runs_the_window_of_the_ticked_types(self):
+		state = {}
+		_, pull, report, state = self.tick(_settings(), state, now=DT(2026, 8, 20, 21, 0))
+		pull.assert_not_called()  # 22:00 is still an hour away
+		self.assertEqual(state["next_import"], DT(2026, 8, 20, 22, 0))
+		with mock.patch.object(agent.datetime, "date", wraps=datetime.date) as d:
+			d.today.return_value = datetime.date(2026, 8, 20)
+			_, pull, report, state = self.tick(_settings(), state, now=DT(2026, 8, 20, 22, 0, 5))
+		pull.assert_called_once_with(mock.ANY, False, "20260813", None, ["Sales", "Contra"], progress=mock.ANY)
+		report.assert_called_once_with(mock.ANY, "import", "7 draft(s) made")
+		self.assertEqual(state["next_import"], DT(2026, 8, 21, 22, 0))  # and the next one is tomorrow
+
+	def test_run_now_pulls_at_once_even_before_its_time(self):
+		_, pull, report, _ = self.tick(_settings(**{"import": {"runRequestedOn": "2026-08-20 20:59:00"}}), now=DT(2026, 8, 20, 9, 0))
+		pull.assert_called_once()
+		report.assert_called_once_with(mock.ANY, "import", "7 draft(s) made")
+
+	def test_pulling_switched_off_does_nothing_and_answers_a_run_now(self):
+		_, pull, report, _ = self.tick(_settings(importEnabled=False, **{"import": {"runRequestedOn": "2026-08-20 20:59:00"}}))
+		pull.assert_not_called()
+		report.assert_called_once_with(mock.ANY, "import", "Tally to ERP is switched off, so nothing was pulled.")
+
+	def test_no_voucher_type_ticked_pulls_nothing_and_says_so(self):
+		_, pull, report, _ = self.tick(_settings(**{"import": {"types": [], "runRequestedOn": "x"}}))
+		pull.assert_not_called()
+		report.assert_called_once_with(mock.ANY, "import", "No voucher types are ticked, so nothing was pulled.")
+
+	def test_a_changed_timetable_is_picked_up(self):
+		_, _, _, state = self.tick(_settings(), now=self.NOW)
+		self.assertEqual(state["next_import"], DT(2026, 8, 20, 22, 0))
+		_, _, _, state = self.tick(_settings(**{"import": {"schedule": {"run_daily_at": "21:30"}}}), state, now=self.NOW)
+		self.assertEqual(state["next_import"], DT(2026, 8, 20, 21, 30))
+
+	def test_a_failed_pull_is_reported_and_the_next_one_is_still_planned(self):
+		cfg = make_config()
+		state = {}
+		with (
+			mock.patch.object(agent, "fetch_settings", return_value=_settings(**{"import": {"runRequestedOn": "x"}})),
+			mock.patch.object(agent, "sync_once"),
+			mock.patch.object(agent, "send_vouchers", side_effect=urllib.error.URLError("Tally is not running")),
+			mock.patch.object(agent, "report_run") as report,
+			mock.patch.object(agent, "report_progress"),
+		):
+			agent.service_tick(cfg, state, clock=lambda: self.NOW)
+		self.assertIn("Could not reach Tally or the ERP", report.call_args.args[2])
+		self.assertEqual(state["next_import"], DT(2026, 8, 20, 22, 0))
+
+
+class TestFetchSettings(unittest.TestCase):
+	def test_it_asks_with_its_version_and_returns_the_answer(self):
+		with mock.patch.object(agent, "erp_call", return_value={"importEnabled": True}) as call:
+			self.assertEqual(agent.fetch_settings(make_config()), {"importEnabled": True})
+		self.assertEqual(call.call_args.args[1], "dms_erp.warehouse.tally_settings.get_agent_settings")
+		self.assertEqual(call.call_args.kwargs["data"], {"agent_version": agent.AGENT_VERSION})
+
+	def test_an_unreachable_erp_or_one_without_the_settings_gives_none_not_a_crash(self):
+		err = urllib.error.HTTPError("http://erp", 417, "no such method", {}, None)
+		for failure in (err, urllib.error.URLError("down"), OSError("reset")):
+			with mock.patch.object(agent, "erp_call", side_effect=failure):
+				self.assertIsNone(agent.fetch_settings(make_config()))
+
+
+class TestRunService(unittest.TestCase):
+	def test_it_looks_at_the_erp_every_interval_and_survives_a_failing_look(self):
+		cfg = make_config("[agent]\ninterval_seconds = 45\n")
+		naps, calls = [], []
+
+		def tick(cfg_, state, clock):
+			calls.append(1)
+			if len(calls) == 1:
+				raise RuntimeError("boom")
+
+		with mock.patch.object(agent, "service_tick", side_effect=tick):
+			agent.run_service(cfg, sleep=naps.append, max_ticks=3)
+		self.assertEqual((len(calls), naps), (3, [45, 45]))  # the first look failed; the other two still happened
+
+
+class TestProgressReporting(unittest.TestCase):
+	def test_a_pull_says_each_step_with_a_progress_count(self):
+		cfg = make_config("[vouchers]\nread_batch = 2\n")
+		index = [{"guid": f"g{i}", "type": "Sales", "number": f"S{i}", "date": f"202608{10 + i}", "cancelled": False, "optional": False} for i in range(1, 6)]
+		said = []
+
+		def erp(cfg_, method, http="GET", data=None):
+			import json
+
+			if method.endswith("filter_new_tally_vouchers"):
+				return json.loads(data["guids"])
+			batch = json.loads(data["vouchers"])
+			unplaced = [{"type": "Sales", "voucher": batch[0]["number"], "reason": "Customer not in the ERP: X"}] if batch[0]["number"] == "S3" else []
+			return {"created": [{"voucher": v["number"]} for v in batch if not unplaced], "alreadyInErp": 0, "unplaced": unplaced, "ignored": {}, "newItems": [], "newBatches": []}
+
+		with (
+			mock.patch.object(agent, "tally_voucher_index", return_value=index),
+			mock.patch.object(agent, "tally_voucher_details", side_effect=lambda cfg_, guids: {g: {"guid": g, "type": "Sales", "number": g.replace("g", "S"), "rows": []} for g in guids}),
+			mock.patch.object(agent, "erp_call", side_effect=erp),
+			mock.patch.object(agent, "tally_item_groups", return_value={}),
+		):
+			agent.send_vouchers(cfg, since="20260801", types=["Sales"], progress=lambda m, done=None, total=None: said.append((m, done, total)))
+		text = [m for m, _d, _t in said]
+		self.assertTrue(text[0].startswith("Reading the voucher list from Tally (dated 20260801 or later)"))
+		self.assertIn("Tally has 5 voucher(s) in the window: 5 of the chosen types, 0 cancelled or optional left alone.", text)
+		self.assertIn("5 of them are not in the ERP yet.", text)
+		self.assertIn(("Reading vouchers 1 to 2 of 5 from Tally...", 0, 5), said)
+		self.assertIn(("Reading vouchers 3 to 4 of 5 from Tally...", 2, 5), said)
+		self.assertTrue(any(m.startswith("Sent 2: 2 draft(s) made") and d == 2 and t == 5 for m, d, t in said))
+		self.assertIn("  not placed: Sales S3 -- Customer not in the ERP: X", text)  # the reason is shown as it happens
+
+	def test_sending_to_tally_says_what_it_sends_and_how_each_went(self):
+		said = []
+		pending = [
+			{"doctype": "Delivery Note", "name": "DN-1", "voucher_xml": "<V/>", "date": "20261102", "voucher_type": "Delivery Note", "reference": "DN-1"},
+			{"doctype": "Sales Invoice", "name": "SINV-2", "voucher_xml": "<V/>", "date": "20261102", "voucher_type": "Sales", "reference": "SINV-2"},
+		]
+		results = iter([(True, None), (False, "Ledger 'X' does not exist!")])
+		with (
+			mock.patch.object(agent, "erp_call", side_effect=lambda cfg, method, http="GET", data=None: pending if "get_pending" in method else {}),
+			mock.patch.object(agent, "tally_find_voucher", side_effect=[None, ("1", "20261102"), None]),
+			mock.patch.object(agent, "tally_create_voucher", side_effect=lambda cfg, xml: next(results)),
+		):
+			done = agent.sync_once(make_config(), progress=lambda m, done=None, total=None: said.append(m))
+		self.assertEqual((done["sent"], done["failed"]), (1, 1))
+		self.assertEqual(said, ["Sending Delivery Note DN-1 to Tally...", "  DN-1: created in Tally as 1", "Sending Sales Invoice SINV-2 to Tally...", "  SINV-2: FAILED -- Ledger 'X' does not exist!"])
+
+	def test_progress_is_optional_and_a_failure_to_report_never_stops_the_work(self):
+		with mock.patch.object(agent, "erp_call", side_effect=OSError("ERP down")):
+			agent.report_progress(make_config(), "import", "anything")  # swallowed
+		with mock.patch.object(agent, "erp_call", return_value=[]):
+			self.assertEqual(agent.sync_once(make_config()), {"sent": 0, "failed": 0, "waiting": False})
+
+	def test_a_service_pull_opens_the_live_log_before_it_starts_work(self):
+		cfg = make_config()
+		settings = _settings(**{"import": {"runRequestedOn": "x"}})
+		with (
+			mock.patch.object(agent, "fetch_settings", return_value=settings),
+			mock.patch.object(agent, "sync_once"),
+			mock.patch.object(agent, "send_vouchers", return_value="done") as pull,
+			mock.patch.object(agent, "report_run"),
+			mock.patch.object(agent, "report_progress") as progress,
+		):
+			agent.service_tick(cfg, {}, clock=lambda: DT(2026, 8, 20, 21, 0))
+		self.assertTrue(progress.call_args_list[0].kwargs["start"])
+		self.assertIn("Run started on the Tally PC", progress.call_args_list[0].args[2])
+		self.assertTrue(callable(pull.call_args.kwargs["progress"]))
 
 
 if __name__ == "__main__":

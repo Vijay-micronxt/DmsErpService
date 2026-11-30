@@ -107,6 +107,9 @@ def _find_bill(party_type: str, party: str, name: str, company: str):
 	by = [["name", "=", name], ["tally_voucher_no", "=", name], ["tally_bill_no", "=", name]]
 	if doctype == "Purchase Invoice":
 		by.append(["bill_no", "=", name])
+	if frappe.get_meta(doctype).has_field("tally_synced_voucher_no"):
+		# an invoice the ERP sent to Tally: the number Tally gave it, which a receipt typed there may quote
+		by.append(["tally_synced_voucher_no", "=", name])
 	found = frappe.get_all(
 		doctype,
 		filters={"customer" if party_type == "Customer" else "supplier": party, "company": company, "docstatus": 1, "is_return": 0},

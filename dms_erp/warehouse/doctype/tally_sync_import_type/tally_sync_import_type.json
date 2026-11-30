@@ -1,0 +1,41 @@
+{
+ "creation": "2026-11-27 00:00:00.000000",
+ "modified": "2026-11-27 00:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "module": "Warehouse",
+ "engine": "InnoDB",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "index_web_pages_for_search": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "istable": 1,
+ "editable_grid": 1,
+ "fields": [
+  {
+   "fieldname": "voucher_type",
+   "fieldtype": "Data",
+   "label": "Tally voucher type",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 6
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Import",
+   "default": "1",
+   "in_list_view": 1,
+   "columns": 2
+  }
+ ],
+ "permissions": [],
+ "name": "Tally Sync Import Type",
+ "doctype": "DocType",
+ "field_order": [
+  "voucher_type",
+  "enabled"
+ ]
+}

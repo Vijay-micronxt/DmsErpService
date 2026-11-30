@@ -1,0 +1,393 @@
+"""Tally Sync Settings: one place where staff decide what moves between Tally and the ERP.
+
+    Tally -> ERP   ON by default.  Makes DRAFT documents; nothing is submitted for anyone.
+    ERP -> Tally   OFF by default. When on, every submitted document of the ticked types goes
+                   to Tally automatically, from the "only documents dated from" day on.
+
+Both directions are carried by the agent on the Tally PC, because the cloud ERP cannot reach
+Tally and Tally cannot call out. The agent asks `get_agent_settings` (about once a minute, which
+also tells staff it is alive), so what is pulled, when, and what is sent are changed here, not in
+a file on that PC. The "Run now" buttons cannot call Tally either: they leave a request the
+agent finds on its next check.
+
+Two decisions worth knowing:
+
+- A switch that has never been saved reads as its default (Tally -> ERP on, ERP -> Tally off)
+  rather than as "unset = off", so a site that was deployed but never configured behaves as
+  documented. An explicit `dms_erp_tally_vouchers_enabled = 0` in site_config.json still forces the
+  Tally -> ERP side off: it is the operator's kill switch, above anything staff can tick.
+- Everything the ERP does for the sync on an ordinary save (queueing a document, writing a log
+  row) is wrapped so that a failure is logged and the save goes on: Tally housekeeping must never
+  be the reason an invoice cannot be submitted.
+"""
+
+
+import frappe
+from frappe import _
+from frappe.model.document import Document
+from frappe.utils import cint, getdate, now_datetime, nowdate
+
+SYNC_ROLES = ("System Manager", "Accounts Manager")  # the agent's API user
+MANAGE_ROLES = ("System Manager", "DMS Management", "Accounts Manager")  # staff who press the buttons
+
+SETTINGS = "Tally Sync Settings"
+LOG = "Tally Sync Log"
+IMPORT = "import"
+PUSH = "push"
+DIRECTIONS = {IMPORT: "Tally to ERP", PUSH: "ERP to Tally"}
+
+# Tally's own voucher type names, as the agent reads them (it spells one "Credit Note ( Purchase)").
+IMPORT_VOUCHER_TYPES = (
+	"Delivery Note",
+	"Sales",
+	"Purchase",
+	"Purchase (New)",
+	"Purchase Transit",
+	"Credit Note",
+	"Credit Note ( Purchase)",
+	"Debit Note",
+	"Debit Note (Sales)",
+	"Bank Receipt",
+	"Cash Receipt",
+	"Bank Payment",
+	"Cash Payment",
+	"Payment",
+	"Contra",
+)
+
+# Every kind of ERP document that could be sent to Tally, and whether the app can send it yet.
+# Only a "built" type can be switched on; the rest are listed so staff can see what is planned.
+PUSH_REGISTRY = [
+	("Sales Invoice", True),
+	("Credit Note", False),
+	("Delivery Note", True),
+	("Payment Entry", False),
+	("Purchase Invoice", False),
+	("Purchase Receipt", False),
+	("Stock Entry", False),
+	("Journal Entry", False),
+]
+# The ERP doctype behind each type, and the field every such document gets to carry its sync state.
+PUSH_DOCTYPE = {"Credit Note": "Sales Invoice"}
+STATE_FIELD = "tally_sync_status"
+
+
+def push_doctype(label: str) -> str:
+	return PUSH_DOCTYPE.get(label, label)
+
+
+def state_fields(doctype: str) -> list[dict]:
+	"""The five fields a document carries to show where it stands with Tally (the tick, Pending / Synced /
+	Failed / Skipped, the Tally voucher number, when, and the message)."""
+	from dms_erp.sales.setup import TALLY_SYNC_CUSTOM_FIELDS
+
+	fields = [dict(f) for f in TALLY_SYNC_CUSTOM_FIELDS["Sales Invoice"]]
+	if doctype != "Sales Invoice":
+		fields[0]["insert_after"] = "posting_date"
+		fields[0]["description"] = f"Send this {doctype} to Tally once it is submitted (re-tick after a failure to retry)."
+	return fields
+
+
+def ensure_state_fields(doctype: str):
+	"""Create those fields on `doctype` the first time a type is switched on, not on every migrate: a site
+	that never switches ERP -> Tally on gets no Tally field on any of its documents."""
+	if frappe.get_meta(doctype).has_field(STATE_FIELD):
+		return
+	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+
+	create_custom_fields({doctype: state_fields(doctype)}, ignore_validate=True)
+	frappe.clear_cache(doctype=doctype)
+
+
+def _built(label: str) -> bool:
+	return dict(PUSH_REGISTRY).get(label, False)
+
+
+# ------------------------------------------------------------------ reading the switches
+
+
+def _value(field: str, default=None):
+	"""A setting straight from the Singles table, or `default` when it has never been saved. (The usual
+	single-value readers return 0 for an unsaved checkbox, which cannot tell "off" from "never set".)"""
+	try:
+		rows = frappe.db.sql("select value from `tabSingles` where doctype = %s and field = %s", (SETTINGS, field))
+	except Exception:  # noqa: BLE001 -- before the first migrate there is no such table row to read; use the defaults
+		return default
+	return rows[0][0] if rows and rows[0][0] not in (None, "") else default
+
+
+def import_enabled() -> bool:
+	"""Is Tally -> ERP allowed? The site_config kill switch wins, then the checkbox (default on)."""
+	kill = frappe.conf.get("dms_erp_tally_vouchers_enabled")
+	if kill is not None and not cint(kill):
+		return False
+	return bool(cint(_value("tally_to_erp_enabled", 1)))
+
+
+def push_enabled(label: str | None = None) -> bool:
+	"""Is ERP -> Tally on, and (when a type is named) is that type ticked and built?"""
+	if not cint(_value("erp_to_tally_enabled", 0)):
+		return False
+	if label is None:
+		return True
+	if not _built(label):
+		return False
+	return bool(frappe.db.exists("Tally Sync Push Type", {"parent": SETTINGS, "parenttype": SETTINGS, "document_type": label, "enabled": 1}))
+
+
+def push_from_date():
+	value = _value("push_from_date")
+	return getdate(value) if value else None
+
+
+def auto_push_applies(label: str, posting_date=None) -> bool:
+	"""Should a document of this type, dated `posting_date`, be queued for Tally by itself? Only when the
+	type is ticked and the document is dated on or after the "only documents dated from" day, so switching
+	this on never sends the history."""
+	if not push_enabled(label):
+		return False
+	start = push_from_date()
+	return not (start and posting_date and getdate(posting_date) < start)
+
+
+def enabled_import_types() -> list[str]:
+	rows = frappe.get_all("Tally Sync Import Type", filters={"parent": SETTINGS, "parenttype": SETTINGS}, fields=["voucher_type", "enabled"], order_by="idx")
+	if not rows:  # never saved: all of them, as the form would show
+		return list(IMPORT_VOUCHER_TYPES)
+	return [r.voucher_type for r in rows if cint(r.enabled)]
+
+
+def enabled_push_types() -> list[str]:
+	if not push_enabled():
+		return []
+	rows = frappe.get_all("Tally Sync Push Type", filters={"parent": SETTINGS, "parenttype": SETTINGS, "enabled": 1}, pluck="document_type")
+	return [t for t in rows if _built(t)]
+
+
+def _hhmm(value, fallback: str) -> str:
+	text = str(value or fallback)
+	parts = text.split(":")
+	return f"{int(parts[0]):02d}:{int(parts[1]):02d}" if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit() else fallback
+
+
+def import_schedule() -> dict:
+	"""The Tally -> ERP timetable in the form the agent's parse_schedule reads."""
+	style = _value("import_schedule_style", "Daily")
+	if style == "Weekly":
+		return {"run_weekly": f"{str(_value('import_weekly_day', 'Sunday'))[:3]} {_hhmm(_value('import_daily_time'), '22:00')}"}
+	if style == "Every few minutes":
+		return {
+			"run_every_minutes": str(max(1, cint(_value("import_every_minutes", 30)))),
+			"run_between": f"{_hhmm(_value('import_between_from'), '07:00')}-{_hhmm(_value('import_between_to'), '22:00')}",
+		}
+	return {"run_daily_at": _hhmm(_value("import_daily_time"), "22:00")}
+
+
+# ------------------------------------------------------------------ the agent's calls
+
+
+@frappe.whitelist(methods=["POST"])
+def get_agent_settings(agent_version: str | None = None):
+	"""What the agent should do now. Also its heartbeat: staff see "Agent last seen" on the settings form."""
+	frappe.only_for(SYNC_ROLES)
+	frappe.db.set_single_value(SETTINGS, {"agent_last_seen": now_datetime(), "agent_version": (agent_version or "")[:60]})
+	return {
+		"importEnabled": import_enabled(),
+		"import": {
+			"daysBack": max(0, cint(_value("import_from_days_back", 7))),
+			"types": enabled_import_types(),
+			"schedule": import_schedule(),
+			"runRequestedOn": str(_value("import_run_requested_on") or "") or None,
+		},
+		"pushEnabled": push_enabled(),
+		"pushTypes": enabled_push_types(),
+		"pushRunRequestedOn": str(_value("push_run_requested_on") or "") or None,
+	}
+
+
+MAX_LOG_LINES = 200
+
+
+def _append_log(direction: str, message: str, reset: bool = False):
+	"""Add a timestamped line to the live run log (the last MAX_LOG_LINES are kept)."""
+	field = f"{direction}_run_log"
+	lines = [] if reset else [line for line in str(_value(field, "") or "").split("\n") if line]
+	lines.append(f"{now_datetime().strftime('%H:%M:%S')}  {message}")
+	frappe.db.set_single_value(SETTINGS, field, "\n".join(lines[-MAX_LOG_LINES:]))
+
+
+@frappe.whitelist(methods=["POST"])
+def report_progress(direction: str, message: str, done=None, total=None, start=0):
+	"""The agent says what it is doing, step by step, while it works: shown live on the settings page. `start`
+	begins a fresh run (clears the previous log); `done` / `total` drive the progress bar."""
+	frappe.only_for(SYNC_ROLES)
+	_check_direction(direction)
+	values = {f"{direction}_run_state": "Running"}
+	if cint(start):
+		values.update({f"{direction}_progress_done": 0, f"{direction}_progress_total": 0})
+	if done is not None:
+		values[f"{direction}_progress_done"] = cint(done)
+	if total is not None:
+		values[f"{direction}_progress_total"] = cint(total)
+	frappe.db.set_single_value(SETTINGS, values)
+	_append_log(direction, (message or "")[:300], reset=bool(cint(start)))
+	return {"ok": True}
+
+
+@frappe.whitelist()
+def get_progress(direction: str):
+	"""What the form shows while a run is on: its state (Requested / Running / Finished / empty), the progress
+	numbers and the log, oldest first."""
+	frappe.only_for(MANAGE_ROLES + ("DMS Finance",))
+	_check_direction(direction)
+	state = _value(f"{direction}_run_state", "") or ""
+	if not state and _value(f"{direction}_run_requested_on"):
+		state = "Requested"
+	return {
+		"state": state,
+		"requestedOn": str(_value(f"{direction}_run_requested_on") or "") or None,
+		"done": cint(_value(f"{direction}_progress_done", 0)),
+		"total": cint(_value(f"{direction}_progress_total", 0)),
+		"log": [line for line in str(_value(f"{direction}_run_log", "") or "").split("\n") if line],
+		"lastRun": str(_value(f"{direction}_last_run") or "") or None,
+		"lastResult": _value(f"{direction}_last_result") or None,
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def report_agent_run(direction: str, summary: str = ""):
+	"""The agent finished a run: record when and what, clear a pending "Run now", and close the live log."""
+	frappe.only_for(SYNC_ROLES)
+	_check_direction(direction)
+	frappe.db.set_single_value(
+		SETTINGS,
+		{f"{direction}_last_run": now_datetime(), f"{direction}_last_result": (summary or "")[:500], f"{direction}_run_requested_on": None, f"{direction}_run_state": "Finished"},
+	)
+	_append_log(direction, f"Finished: {(summary or '')[:300]}")
+	return {"ok": True}
+
+
+# ------------------------------------------------------------------ the form's buttons
+
+
+@frappe.whitelist(methods=["POST"])
+def request_run(direction: str):
+	"""The "Run now" button. The ERP cannot call Tally, so this leaves a request for the agent."""
+	frappe.only_for(MANAGE_ROLES)
+	_check_direction(direction)
+	if direction == IMPORT and not import_enabled():
+		frappe.throw(_("Tally to ERP is switched off."), frappe.ValidationError)
+	if direction == PUSH and not push_enabled():
+		frappe.throw(_("ERP to Tally is switched off. Tick it and the documents to send, and save first."), frappe.ValidationError)
+	frappe.db.set_single_value(SETTINGS, {f"{direction}_run_requested_on": now_datetime(), f"{direction}_run_state": "Requested", f"{direction}_progress_done": 0, f"{direction}_progress_total": 0})
+	_append_log(direction, f"Run requested by {frappe.session.user}; waiting for the agent on the Tally PC to pick it up (within about a minute).", reset=True)
+	return {"requestedOn": str(now_datetime())}
+
+
+@frappe.whitelist()
+def recent_log(direction: str, limit: int = 15):
+	"""The latest log rows for one direction, newest first, for the form's two result sections."""
+	frappe.only_for(MANAGE_ROLES + ("DMS Finance",))
+	_check_direction(direction)
+	return frappe.get_all(
+		LOG,
+		filters={"direction": DIRECTIONS[direction]},
+		fields=["name", "status", "reference_doctype", "reference_name", "tally_voucher_type", "tally_voucher_no", "message", "attempts", "last_tried"],
+		order_by="last_tried desc",
+		limit=min(cint(limit) or 15, 100),
+	)
+
+
+def _check_direction(direction: str):
+	if direction not in DIRECTIONS:
+		frappe.throw(_("direction must be 'import' or 'push'."), frappe.ValidationError)
+
+
+# ------------------------------------------------------------------ the log
+
+
+def write_log(
+	direction: str,
+	status: str,
+	reference_doctype: str | None = None,
+	reference_name: str | None = None,
+	tally_voucher_type: str | None = None,
+	tally_voucher_no: str | None = None,
+	tally_guid: str | None = None,
+	message: str | None = None,
+):
+	"""One row per voucher / document, updated in place on every try: a voucher that cannot be placed is tried
+	again on every run, and a row per try would bury the log. A later success overwrites the earlier failure.
+	Never raises: a log failure is logged and the sync goes on."""
+	try:
+		label = DIRECTIONS[direction]
+		where = {"direction": label}
+		if tally_guid:
+			where["tally_guid"] = tally_guid
+		elif reference_doctype and reference_name:
+			where.update({"reference_doctype": reference_doctype, "reference_name": reference_name})
+		existing = frappe.db.get_value(LOG, where, ["name", "attempts"], as_dict=True) if len(where) > 1 else None
+		values = {
+			"status": status,
+			"reference_doctype": reference_doctype,
+			"reference_name": reference_name,
+			"tally_voucher_type": tally_voucher_type,
+			"tally_voucher_no": tally_voucher_no,
+			"tally_guid": tally_guid,
+			"message": (message or "")[:1000] or None,
+			"last_tried": now_datetime(),
+		}
+		if existing:
+			frappe.db.set_value(LOG, existing.name, {**values, "attempts": cint(existing.attempts) + 1}, update_modified=False)
+		else:
+			frappe.get_doc({"doctype": LOG, "direction": label, "attempts": 1, **values}).insert(ignore_permissions=True)
+	except Exception:  # noqa: BLE001 -- by design, see the docstring
+		frappe.log_error(title="Tally Sync Log could not be written")
+
+
+def write_import_log(created: list[dict], unplaced: list[dict], matched: list[dict] | None = None):
+	"""The Tally -> ERP results of one batch: a Success row per draft made, a Not placed row (with the
+	reason) per voucher that could not be, a Skipped row per voucher the ERP already had."""
+	for m in matched or []:
+		write_log(IMPORT, "Skipped", m.get("doctype"), m.get("name"), m.get("type"), m.get("voucher"), m.get("guid"), f"Already in the ERP as {m.get('doctype')} {m.get('name')} ({m.get('why')}); not made again.")
+	for c in created:
+		write_log(IMPORT, "Success", c.get("doctype"), c.get("name"), c.get("type"), c.get("voucher"), c.get("guid"), "Draft made; check it, then submit.")
+	for u in unplaced:
+		write_log(IMPORT, "Not placed", None, None, u.get("type"), u.get("voucher"), u.get("guid"), u.get("reason"))
+
+
+# ------------------------------------------------------------------ the settings document
+
+
+class TallySyncSettingsController(Document):
+	def onload(self):
+		self.ensure_rows()
+
+	def validate(self):
+		self.ensure_rows()
+		for row in self.push_types or []:
+			if cint(row.enabled) and not _built(row.document_type):
+				frappe.throw(_("{0} cannot be sent to Tally yet: it is not built. Untick it.").format(row.document_type))
+		if cint(self.erp_to_tally_enabled):
+			if not self.push_from_date:
+				# Switching on must never send the history: start from today unless told otherwise.
+				self.push_from_date = nowdate()
+			for row in self.push_types or []:
+				if cint(row.enabled):
+					ensure_state_fields(push_doctype(row.document_type))
+		if self.import_schedule_style == "Every few minutes" and cint(self.import_every_minutes) < 1:
+			frappe.throw(_("Every (minutes) must be 1 or more."))
+		if cint(self.import_from_days_back) < 0:
+			frappe.throw(_("Look back (days) cannot be negative."))
+
+	def ensure_rows(self):
+		"""Every voucher type and every document type is always listed, so a type added later shows up on the form
+		of a site that saved it long before."""
+		have = {r.voucher_type for r in self.import_types or []}
+		for t in IMPORT_VOUCHER_TYPES:
+			if t not in have:
+				self.append("import_types", {"voucher_type": t, "enabled": 1})
+		known = {r.document_type: r for r in self.push_types or []}
+		for label, built in PUSH_REGISTRY:
+			row = known.get(label) or self.append("push_types", {"document_type": label, "enabled": 0})
+			row.availability = "Ready" if built else "Not built yet"

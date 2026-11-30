@@ -34,7 +34,7 @@ import re
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, getdate
+from frappe.utils import cint, flt, get_first_day, get_last_day, getdate
 
 from dms_erp.sales.tally_sync import SYNC_ROLES, piece_unit
 
@@ -120,8 +120,13 @@ def resolve_batch(label: str, item_code: str):
 
 
 def _assert_enabled():
-	if not (TALLY_VOUCHERS_ENABLED or cint(frappe.conf.get("dms_erp_tally_vouchers_enabled"))):
-		frappe.throw(_("Tally voucher import is not enabled on this site yet."), frappe.ValidationError)
+	"""The switch lives in Tally Sync Settings (on by default); an explicit 0 for dms_erp_tally_vouchers_enabled
+	in site_config.json is the operator's kill switch and beats it. TALLY_VOUCHERS_ENABLED is the code-level
+	override the tests use."""
+	from dms_erp.warehouse import tally_settings
+
+	if not (TALLY_VOUCHERS_ENABLED or tally_settings.import_enabled()):
+		frappe.throw(_("Pulling vouchers from Tally into the ERP is switched off (Tally Sync Settings)."), frappe.ValidationError)
 
 
 def _clean(text) -> str:
@@ -785,6 +790,112 @@ def _build_return(voucher: dict, company: str, cache: dict):
 	return _insert(doc)
 
 
+# ---------------------------------------------------------------- is it already in the ERP?
+
+
+def _voucher_date(voucher: dict):
+	d = re.sub(r"\D", "", str(voucher.get("date") or ""))
+	return getdate(f"{d[:4]}-{d[4:6]}-{d[6:8]}") if len(d) == 8 else None
+
+
+def _stamp(doctype: str, name: str, guid: str):
+	"""Remember the Tally voucher id on the ERP document it was matched to, so the next run finds it by id."""
+	if frappe.get_meta(doctype).has_field("tally_guid") and not frappe.db.get_value(doctype, name, "tally_guid"):
+		frappe.db.set_value(doctype, name, "tally_guid", guid, update_modified=False)
+
+
+def _money_party(voucher: dict, company: str):
+	"""(party_type, party) for the dealer or supplier on a receipt / payment: the ledger that is a Customer or
+	Supplier and has no Account of its own (the migration also made placeholder customers named after bank and cash
+	ledgers, which must not be taken for the dealer), as the import itself finds it."""
+	for line in voucher.get("ledgers") or []:
+		name = _clean(line.get("ledger"))
+		account = _account(name, company)
+		if account and frappe.db.get_value("Account", account, "account_type") not in ("Receivable", "Payable"):
+			continue
+		for party_type in ("Customer", "Supplier"):
+			party = _party(party_type, name)
+			if party:
+				return party_type, party
+	return None, None
+
+
+def already_in_erp(voucher: dict, company: str | None = None):
+	"""(doctype, name, why) of the ERP document this Tally voucher already IS, or None.
+
+	The first check is Tally's own voucher id (known_guids). This is the second, for the same transaction
+	arriving by another road, so it is never made twice. Only strong matches count: a guess that two
+	same-looking vouchers are one would swallow a real second invoice.
+
+	- A Sales voucher or Delivery Note the ERP itself sent: Tally numbered it and the ERP stored that number
+	  (tally_synced_voucher_no), so the same number on the same day is the same voucher; or the voucher's
+	  Reference is the name of an ERP document that has a Tally sync state.
+	- A receipt or payment typed in both places: same dealer or supplier, same amount, same date, and the
+	  same cheque / transfer number (or the voucher number when it has none).
+	- A purchase: same supplier and the same supplier bill number (what ERPNext itself refuses a second of).
+	A credit or debit note is never matched on its Reference: that is the invoice it reverses."""
+	vtype, number = voucher["type"], _clean(voucher.get("number"))
+	day = _voucher_date(voucher)
+	reference = _clean(voucher.get("reference"))
+	party_name = _clean(voucher.get("party"))
+	company = company or frappe.defaults.get_global_default("company")
+
+	if vtype in ("Sales", "Delivery Note"):
+		doctype = "Delivery Note" if vtype == "Delivery Note" else "Sales Invoice"
+		meta = frappe.get_meta(doctype)
+		# Cancelled ERP documents count too: a note cancelled in the ERP after it was sent still stands in Tally until
+		# somebody cancels it there, and pulling it back would quietly undo the cancel.
+		found = None
+		if meta.has_field("tally_synced_voucher_no") and number:
+			# the same number in the same month: an educational Tally moves a voucher to the 1st, so the exact day cannot be required
+			found = frappe.db.get_value(doctype, {"tally_synced_voucher_no": number, "posting_date": ["between", [get_first_day(day), get_last_day(day)]] if day else ["is", "set"]}, ["name", "docstatus"], as_dict=True)
+			why = f"it is the voucher the ERP sent as Tally {vtype} {number}"
+		if not found and reference and meta.has_field("tally_sync_status"):
+			found = frappe.db.get_value(doctype, {"name": reference, "tally_sync_status": ["in", ["Pending", "Synced", "Failed"]]}, ["name", "docstatus"], as_dict=True)
+			why = "its Reference is an ERP document sent to Tally"
+		if found:
+			if found.docstatus == 2:
+				why += "; that ERP document was cancelled, so cancel this voucher in Tally by hand (it is not made again)"
+			return doctype, found.name, why
+		return None
+
+	if vtype in PURCHASE_TYPES:
+		supplier = _party("Supplier", party_name)
+		bill_no = reference or number
+		if supplier and bill_no:
+			name = frappe.db.get_value("Purchase Invoice", {"supplier": supplier, "bill_no": bill_no, "is_return": 0, "docstatus": ["<", 2]}, "name")
+			if name:
+				return "Purchase Invoice", name, f"same supplier and bill number {bill_no}"
+		return None
+
+	if vtype in MONEY_TYPES and vtype not in CONTRA_TYPES:
+		party_type, party = _money_party(voucher, company)
+		if not party or not day:
+			return None
+		amounts = {round(abs(flt(x.get("amount"))), 2) for x in voucher.get("ledgers") or [] if flt(x.get("amount"))}
+		if len(amounts) != 1:
+			return None
+		amount = amounts.pop()
+		refs = [r for r in {_clean(x.get("instrument")) for x in voucher.get("ledgers") or []} | {number} if r]
+		rows = frappe.get_all(
+			"Payment Entry",
+			filters=[
+				["party_type", "=", party_type],
+				["party", "=", party],
+				["posting_date", "=", day],
+				["paid_amount", ">=", amount - 0.005],  # not "between": that filter is for dates and breaks on numbers
+				["paid_amount", "<=", amount + 0.005],
+				["reference_no", "in", refs],
+				["docstatus", "<", 2],
+			],
+			fields=["name", "tally_guid"],
+		)
+		rows = [r for r in rows if not r.tally_guid]  # one that came from Tally is matched by its id, not here
+		if rows:
+			return "Payment Entry", rows[0].name, f"same {party_type.lower()}, amount, date and reference {refs[0]}"
+	return None
+
+
 def _tally_total(voucher: dict):
 	"""What Tally says the voucher came to: the party ledger's amount."""
 	for ledger in voucher.get("ledgers") or []:
@@ -796,6 +907,7 @@ def _tally_total(voucher: dict):
 def _build_drafts(vouchers: list[dict], company: str) -> dict:
 	cache: dict = {}
 	created, unplaced, ignored = [], [], {}
+	matched: list[dict] = []
 	new_items: list = []
 	new_batches: list = []
 	seen: set[str] = set()
@@ -804,7 +916,7 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 
 	for voucher in vouchers:
 		guid, vtype, number = voucher.get("guid"), voucher.get("type"), voucher.get("number")
-		label = {"voucher": number, "type": vtype}
+		label = {"voucher": number, "type": vtype, "guid": guid}
 		if not guid or guid in seen:
 			continue
 		seen.add(guid)
@@ -817,6 +929,12 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 		if vtype not in HANDLED_TYPES:
 			why = f"{vtype} vouchers are not imported yet."
 			ignored[why] = ignored.get(why, 0) + 1
+			continue
+		match = already_in_erp(voucher, company)
+		if match:
+			_stamp(match[0], match[1], guid)
+			already += 1
+			matched.append({**label, "doctype": match[0], "name": match[1], "why": match[2]})
 			continue
 		savepoint = f"tv_{len(created) + len(unplaced)}"
 		frappe.db.savepoint(savepoint)
@@ -847,11 +965,15 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 	frappe.logger("tally_vouchers").info(
 		f"Tally voucher import: {len(created)} drafts, {already} already in the ERP, {len(unplaced)} not placed, ignored {ignored}"
 	)
+	from dms_erp.warehouse import tally_settings
+
+	tally_settings.write_import_log(created, unplaced, matched=matched)  # the Tally Sync Log, never raises
 	return {
 		"created": created,
 		"newItems": new_items,
 		"newBatches": new_batches,
 		"alreadyInErp": already,
+		"matchedExisting": matched[:200],
 		"ignored": ignored,
 		"unplaced": unplaced[:200],
 		"unplacedTotal": len(unplaced),
