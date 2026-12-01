@@ -58,7 +58,7 @@
   },
   {
    "depends_on": "eval:['UPI','PhonePe','GPay'].includes(doc.payment_mode)",
-   "description": "BRD C.9.1 -- UPI transaction reference, for UPI/PhonePe/GPay payments.",
+   "description": "UPI transaction reference, for UPI, PhonePe or GPay payments.",
    "fieldname": "upi_reference",
    "fieldtype": "Data",
    "label": "UPI Reference"

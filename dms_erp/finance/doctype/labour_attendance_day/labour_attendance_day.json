@@ -33,7 +33,7 @@
    "description": "e.g. Unloading, Movement"
   },
   {
-   "description": "BRD C.9.2 — links this day's work back to the consignment-linked Unloading Charge it was part of, where applicable.",
+   "description": "The unloading charge this day's work belongs to, if any.",
    "fieldname": "linked_unloading_voucher",
    "fieldtype": "Link",
    "in_list_view": 1,

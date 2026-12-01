@@ -8,7 +8,6 @@ from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
 from dms_erp.purchase import po_api
 from dms_erp.purchase.setup import setup_purchase
-from dms_erp.sales import order_api, quotation_api
 from dms_erp.warehouse.test_fixtures import (
 	ensure_company,
 	make_dealer,
@@ -37,56 +36,78 @@ class TestPrintApi(FrappeTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
-	def test_quotation_prints_lines_discount_freight_weight_and_total(self):
-		q = quotation_api.create_quotation(
-			dealer=self.dealer,
-			lines=[{"item": self.item, "qty": 4, "discount_percentage": 10}],
-			markup_pct=0,
-			customer_address=self.billing_address,
-			shipping_address_name=self.shipping_address,
-			freight=200,
+	def test_a_document_prints_with_the_print_format_desk_has_for_its_doctype(self):
+		# The point of the change: edit the format in Desk and the staff app's printout changes with it.
+		po = po_api.create_purchase_order(
+			item=self.item, ordered_qty=30, expected_ready_date=add_days(today(), 10), supplier=self.supplier
 		)
-		quotation = q["quotation"]["id"] if "quotation" in q else q["id"]
-
-		html = print_api.render_quotation_html(quotation)
-
-		self.assertIn(quotation, html)
-		self.assertIn("PRINT-TEST-ITEM", html)
-		self.assertIn("10%", html)  # line discount
-		self.assertIn("100.0 kg", html)  # 4 boxes x 25 kg
-		self.assertIn("Freight", html)
-		self.assertIn("Grand total", html)
-		# 4 x 450 + 200 freight = 2,000
-		self.assertIn("2,000.00", html)
-		# Dealer name is escaped, never injected as markup.
-		self.assertIn("Print Test Dealer &amp; Sons", html)
-
-	def test_sales_order_prints_customer_po_and_delivery_date(self):
-		order = order_api.create_order(
-			dealer=self.dealer,
-			lines=[{"item": self.item, "qty": 2}],
-			expected_dispatch=add_days(today(), 7),
-			customer_address=self.billing_address,
-			shipping_address_name=self.shipping_address,
-			customer_po="DEALER-PO-77",
+		frappe.get_doc(
+			{
+				"doctype": "Print Format",
+				"name": "Print Test Desk Format",
+				"doc_type": "Purchase Order",
+				"module": "Purchase",
+				"print_format_type": "Jinja",
+				"custom_format": 1,
+				"standard": "No",
+				"html": "<div>DESK-EDITED {{ doc.name }} / {{ doc.supplier }}</div>",
+			}
+		).insert(ignore_permissions=True)
+		frappe.make_property_setter(
+			{"doctype": "Purchase Order", "doctype_or_field": "DocType", "property": "default_print_format", "value": "Print Test Desk Format"}
 		)
 
-		html = print_api.render_sales_order_html(order["id"])
+		html = print_api.render_purchase_order_html(po["id"])
 
-		self.assertIn("Sales Order", html)
-		self.assertIn("DEALER-PO-77", html)
-		self.assertIn("1,000.00", html)
+		self.assertIn(f"DESK-EDITED {po['id']} / {self.supplier}", html)
 
-	def test_purchase_order_prints_supplier_and_lines(self):
+	def test_a_named_desk_print_format_can_be_asked_for(self):
+		po = po_api.create_purchase_order(
+			item=self.item, ordered_qty=30, expected_ready_date=add_days(today(), 10), supplier=self.supplier
+		)
+		frappe.get_doc(
+			{
+				"doctype": "Print Format",
+				"name": "Print Test Named Format",
+				"doc_type": "Purchase Order",
+				"module": "Purchase",
+				"print_format_type": "Jinja",
+				"custom_format": 1,
+				"standard": "No",
+				"html": "<div>NAMED-FORMAT {{ doc.name }}</div>",
+			}
+		).insert(ignore_permissions=True)
+
+		html = print_api.render_purchase_order_html(po["id"], print_format="Print Test Named Format")
+
+		self.assertIn(f"NAMED-FORMAT {po['id']}", html)
+
+	def test_with_no_default_format_set_the_standard_desk_layout_is_used_not_a_blank_page(self):
 		po = po_api.create_purchase_order(
 			item=self.item, ordered_qty=30, expected_ready_date=add_days(today(), 10), supplier=self.supplier
 		)
 
 		html = print_api.render_purchase_order_html(po["id"])
 
-		self.assertIn("Purchase Order", html)
-		self.assertIn("Print Test Supplier", html)
+		self.assertIn(po["id"], html)
 		self.assertIn("PRINT-TEST-ITEM", html)
+
+	def test_a_staff_user_without_desk_print_permission_can_still_print(self):
+		# DMS roles were never given read/print on every doctype in Desk; the staff-role check is the gate.
+		po = po_api.create_purchase_order(
+			item=self.item, ordered_qty=30, expected_ready_date=add_days(today(), 10), supplier=self.supplier
+		)
+		user = "print-test-staff@example.com"
+		if not frappe.db.exists("User", user):
+			frappe.get_doc({"doctype": "User", "email": user, "first_name": "Print", "roles": [{"role": "DMS Purchase"}]}).insert(
+				ignore_permissions=True
+			)
+		frappe.set_user(user)
+
+		html = print_api.render_purchase_order_html(po["id"])
+
+		self.assertIn(po["id"], html)
+		self.assertEqual(frappe.session.user, user)
 
 	def test_printing_requires_a_staff_role(self):
 		frappe.set_user("Guest")
@@ -101,23 +122,6 @@ class TestPrintApi(FrappeTestCase):
 		self.assertIn("Print Test Dealer &amp; Sons", html)
 		# No "MRP" Price List on a fresh site, so no MRP column is invented.
 		self.assertNotIn("MRP / box", html)
-
-	def test_inquiry_prints_lines_and_total_weight(self):
-		inquiry = frappe.get_doc(
-			{
-				"doctype": "Inquiry",
-				"dealer": self.dealer,
-				"items": [{"item": self.item, "qty": 4}],
-				"remarks": "Needs <b>fast</b> delivery",
-			}
-		).insert(ignore_permissions=True)
-
-		html = print_api.render_inquiry_html(inquiry.name)
-
-		self.assertIn("Inquiry", html)
-		self.assertIn("PRINT-TEST-ITEM", html)
-		self.assertIn("100.0 kg", html)  # 4 boxes x 25 kg
-		self.assertIn("&lt;b&gt;fast", html)  # remarks escaped, not injected
 
 	def test_a_draft_delivery_note_or_invoice_is_not_printable(self):
 		for doctype, fn in (("Delivery Note", print_api.render_delivery_note_html), ("Sales Invoice", print_api.render_sales_invoice_html)):

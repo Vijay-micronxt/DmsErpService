@@ -18,7 +18,7 @@
    "reqd": 1
   },
   {
-   "description": "The client-facing label shown for this status everywhere it's displayed (e.g. Pacific's own BRD C.10.5 wording: \"Partially Discontinued\" -> \"PDC\", \"Factory Discontinued\" -> \"Against Order\"). Left blank, the status's own raw internal name is shown instead -- see dms_erp.catalog.utils.status_label.",
+   "description": "The wording shown for this status everywhere. Leave blank to show the normal status name.",
    "fieldname": "label",
    "fieldtype": "Data",
    "in_list_view": 1,

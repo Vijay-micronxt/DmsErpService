@@ -7,6 +7,7 @@ from frappe.tests.utils import FrappeTestCase
 from dms_erp.warehouse import tally_vouchers as V
 from dms_erp.warehouse.test_fixtures import (
 	ensure_company,
+	keep_drafts,
 	make_dealer,
 	make_item,
 	make_supplier,
@@ -76,6 +77,10 @@ def _row(item=ITEM, godown="TV Godown", batch="TV-B1", quantity="10 Box 0 peices
 
 
 class TestTallyVouchers(FrappeTestCase):
+	def setUp(self):
+		super().setUp()
+		keep_drafts(self)
+
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()

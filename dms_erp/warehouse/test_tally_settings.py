@@ -62,7 +62,7 @@ class TestSettings(FrappeTestCase):
 		self.assertTrue(S.import_enabled())
 		self.assertFalse(S.push_enabled())
 		self.assertFalse(S.push_enabled("Sales Invoice"))
-		self.assertEqual(S.enabled_import_types(), list(S.IMPORT_VOUCHER_TYPES))
+		self.assertEqual(S.enabled_import_types(), list(S.DEFAULT_IMPORT_TYPES))  # the Purchase Order types are off until ticked
 		self.assertEqual(S.enabled_push_types(), [])
 
 	def test_pulling_can_be_switched_off_and_on(self):
@@ -132,7 +132,7 @@ class TestSettings(FrappeTestCase):
 		self.assertTrue(out["importEnabled"])
 		self.assertEqual(out["import"]["daysBack"], 10)
 		self.assertEqual(out["import"]["schedule"], {"run_daily_at": "21:30"})
-		self.assertEqual(out["import"]["types"], list(S.IMPORT_VOUCHER_TYPES))
+		self.assertEqual(out["import"]["types"], list(S.DEFAULT_IMPORT_TYPES))
 		self.assertTrue(out["pushEnabled"])
 		self.assertEqual(out["pushTypes"], ["Sales Invoice"])
 		self.assertIsNone(out["import"]["runRequestedOn"])

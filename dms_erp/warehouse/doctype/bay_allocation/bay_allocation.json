@@ -98,14 +98,14 @@
   },
   {
    "default": "0",
-   "description": "BRD C.4.4 -- boxes ordered but not actually received.",
+   "description": "Boxes ordered but not received.",
    "fieldname": "shortage_qty",
    "fieldtype": "Float",
    "label": "Shortage Qty (Boxes)"
   },
   {
    "default": "0",
-   "description": "BRD C.4.4 -- boxes received but damaged on arrival (distinct from damage discovered later in a bay, which goes through warehouse.transfer_api's Damage→Insurance Claim flow instead).",
+   "description": "Boxes received but damaged on arrival.",
    "fieldname": "damaged_qty",
    "fieldtype": "Float",
    "label": "Damaged Qty (Boxes)"
@@ -115,7 +115,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "BRD C.4.4 -- \"a claim ... is initiated\" the moment shortage/damage is recorded. Auto-filed, not manually linked.",
+   "description": "The claim raised automatically when a shortage or damage is recorded.",
    "fieldname": "claim",
    "fieldtype": "Link",
    "label": "Claim",

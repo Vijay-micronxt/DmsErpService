@@ -53,7 +53,16 @@ IMPORT_VOUCHER_TYPES = (
 	"Cash Payment",
 	"Payment",
 	"Contra",
+	"Purchase Order ( Reorder Form)",
+	"Purchase Order (Agst Dealer PO)",
+	"Purchase Order (Agst Interstate Dealer PO)",
+	"Purchase Order (Agst Intercity Dealer PO)",
 )
+# Pacific's four kinds of Purchase Order in Tally (the stray space in the first is Tally's own). Not pulled until
+# somebody ticks them: they are a catch-up of history, and a PO made in the ERP and typed again in Tally would
+# otherwise be made twice.
+PURCHASE_ORDER_TYPES = IMPORT_VOUCHER_TYPES[-4:]
+DEFAULT_IMPORT_TYPES = IMPORT_VOUCHER_TYPES[:-4]
 
 # Every kind of ERP document that could be sent to Tally, and whether the app can send it yet.
 # Only a "built" type can be switched on; the rest are listed so staff can see what is planned.
@@ -152,9 +161,26 @@ def auto_push_applies(label: str, posting_date=None) -> bool:
 
 def enabled_import_types() -> list[str]:
 	rows = frappe.get_all("Tally Sync Import Type", filters={"parent": SETTINGS, "parenttype": SETTINGS}, fields=["voucher_type", "enabled"], order_by="idx")
-	if not rows:  # never saved: all of them, as the form would show
-		return list(IMPORT_VOUCHER_TYPES)
+	if not rows:  # never saved: the ones that are on by default, as the form would show
+		return list(DEFAULT_IMPORT_TYPES)
 	return [r.voucher_type for r in rows if cint(r.enabled)]
+
+
+def auto_submit_types() -> set[str]:
+	"""Voucher types whose drafts the import submits itself: on for every type until it is unticked (the client's
+	choice, so a pull matches what the migration did). A refused submit (ERPNext applies rules Tally does not --
+	negative stock, closed periods) is not lost: that document stays a draft with the reason in the log."""
+	try:
+		rows = frappe.get_all(
+			"Tally Sync Import Type",
+			filters={"parent": SETTINGS, "parenttype": SETTINGS},
+			fields=["voucher_type", "enabled", "auto_submit"],
+		)
+	except Exception:  # noqa: BLE001 -- before `bench migrate` adds the column there is nothing to read: leave them as drafts
+		return set()
+	if not rows:  # never saved: every type that is on by default, as the form would show
+		return set(DEFAULT_IMPORT_TYPES)
+	return {r.voucher_type for r in rows if cint(r.enabled) and cint(r.auto_submit)}
 
 
 def enabled_push_types() -> list[str]:
@@ -351,7 +377,13 @@ def write_import_log(created: list[dict], unplaced: list[dict], matched: list[di
 	for m in matched or []:
 		write_log(IMPORT, "Skipped", m.get("doctype"), m.get("name"), m.get("type"), m.get("voucher"), m.get("guid"), f"Already in the ERP as {m.get('doctype')} {m.get('name')} ({m.get('why')}); not made again.")
 	for c in created:
-		write_log(IMPORT, "Success", c.get("doctype"), c.get("name"), c.get("type"), c.get("voucher"), c.get("guid"), "Draft made; check it, then submit.")
+		if c.get("submitted"):
+			message = "Draft made and submitted automatically."
+		elif c.get("submitError"):
+			message = f"Draft made, but it could not be submitted automatically: {c['submitError']} Check it, then submit."
+		else:
+			message = "Draft made; check it, then submit."
+		write_log(IMPORT, "Success", c.get("doctype"), c.get("name"), c.get("type"), c.get("voucher"), c.get("guid"), message)
 	for u in unplaced:
 		write_log(IMPORT, "Not placed", None, None, u.get("type"), u.get("voucher"), u.get("guid"), u.get("reason"))
 
@@ -386,7 +418,7 @@ class TallySyncSettingsController(Document):
 		have = {r.voucher_type for r in self.import_types or []}
 		for t in IMPORT_VOUCHER_TYPES:
 			if t not in have:
-				self.append("import_types", {"voucher_type": t, "enabled": 1})
+				self.append("import_types", {"voucher_type": t, "enabled": 0 if t in PURCHASE_ORDER_TYPES else 1, "auto_submit": 1})
 		known = {r.document_type: r for r in self.push_types or []}
 		for label, built in PUSH_REGISTRY:
 			row = known.get(label) or self.append("push_types", {"document_type": label, "enabled": 0})

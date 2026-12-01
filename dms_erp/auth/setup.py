@@ -15,7 +15,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"label": "Dealer",
 			"options": "Customer",
-			"description": "BRD C.13 — set only on dealer-portal accounts (role DMS Dealer). Never set on a staff account.",
+			"description": "Set only on dealer-portal accounts (role DMS Dealer). Never set on a staff account.",
 		},
 		{
 			"fieldname": "custom_dealer_phone",

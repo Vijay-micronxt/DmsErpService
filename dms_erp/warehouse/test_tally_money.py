@@ -6,7 +6,12 @@ from frappe.tests.utils import FrappeTestCase
 
 from dms_erp.warehouse import tally_money as M
 from dms_erp.warehouse import tally_vouchers as V
-from dms_erp.warehouse.test_fixtures import ensure_company, make_dealer, make_supplier
+from dms_erp.warehouse.test_fixtures import (
+	ensure_company,
+	keep_drafts,
+	make_dealer,
+	make_supplier,
+)
 from dms_erp.warehouse.test_tally_vouchers import _account
 
 CUSTOMER = "TM Test Customer"
@@ -31,6 +36,10 @@ def _line(ledger, amount, bills=None, instrument="", instrument_date=""):
 
 
 class TestTallyMoney(FrappeTestCase):
+	def setUp(self):
+		super().setUp()
+		keep_drafts(self)
+
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()

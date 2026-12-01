@@ -222,6 +222,19 @@ class TestSendVouchers(unittest.TestCase):
 		self.assertEqual(self.sent, [])
 
 
+class TestPurchaseOrderLine(unittest.TestCase):
+	def test_a_purchase_order_lines_due_date_is_read_as_tally_writes_it(self):
+		block = (
+			"<VOUCHER><GUID>g-po</GUID><VOUCHERTYPENAME>Purchase Order (Agst Dealer PO)</VOUCHERTYPENAME><VOUCHERNUMBER>DPO/1</VOUCHERNUMBER>"
+			"<DATE>20260810</DATE><PARTYLEDGERNAME>Some Supplier</PARTYLEDGERNAME>"
+			"<ALLINVENTORYENTRIES.LIST><STOCKITEMNAME>Item A</STOCKITEMNAME><RATE>558.00/Box</RATE>"
+			"<BATCHALLOCATIONS.LIST><ACTUALQTY> 38 Box 0 peices</ACTUALQTY><AMOUNT>-21204.00</AMOUNT><ORDERDUEDATE>10-Aug-26</ORDERDUEDATE></BATCHALLOCATIONS.LIST>"
+			"</ALLINVENTORYENTRIES.LIST></VOUCHER>"
+		)
+		row = agent._voucher_from_block(block)["rows"][0]
+		self.assertEqual((row["item"], row["due"], row["rate"]), ("Item A", "10-Aug-26", "558.00/Box"))
+
+
 class TestBatchRead(unittest.TestCase):
 	def test_several_vouchers_come_back_from_one_request_keyed_by_id(self):
 		xml = "".join(f'<VOUCHER REMOTEID="x"><GUID>{g}</GUID><VOUCHERTYPENAME>Sales</VOUCHERTYPENAME><VOUCHERNUMBER>N-{g}</VOUCHERNUMBER></VOUCHER>' for g in ("a1", "b2", "c3"))

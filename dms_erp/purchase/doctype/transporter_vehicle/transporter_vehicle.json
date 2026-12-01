@@ -37,7 +37,7 @@
    "reqd": 1
   },
   {
-   "description": "BRD C.1.7 — e.g. Truck / Container. Free text (not Select/Link) so a future vehicle type beyond the confirmed fleet doesn't need a schema change.",
+   "description": "The kind of vehicle, for example Truck or Container.",
    "fieldname": "vehicle_type",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -53,7 +53,7 @@
    "reqd": 1
   },
   {
-   "description": "BRD C.1.7 confirmed fleet (tonnes): 43.5/42/41/40.5/35/31/25 trucks; 32.5/31 rail containers; 28/31 ship containers -- reference values, not an enforced list.",
+   "description": "The load the vehicle can carry, in tonnes (for example 43.5, 40.5 or 31). For reference.",
    "fieldname": "capacity_tonnes",
    "fieldtype": "Float",
    "in_list_view": 1,
@@ -65,19 +65,19 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Indicative transit time (BRD C.1.7).",
+   "description": "Typical transit time in days.",
    "fieldname": "transit_days",
    "fieldtype": "Int",
    "label": "Transit Days"
   },
   {
-   "description": "Largely standard across transporters for a given vehicle type (BRD C.1.7).",
+   "description": "Standard rate for this vehicle type. It is usually similar across transporters.",
    "fieldname": "standard_rate_basis",
    "fieldtype": "Currency",
    "label": "Standard Rate Basis"
   },
   {
-   "description": "BRD C.1.7/D.2 — assigned on a pickup plan, not a permanent Vehicle-Driver link; no Driver master exists elsewhere in this app (same free-text precedent as Supplier.custom_insurance_holder).",
+   "description": "The driver for this pickup. Set on the pickup plan; it is not a permanent link to the vehicle.",
    "fieldname": "driver_name",
    "fieldtype": "Data",
    "label": "Driver Name"

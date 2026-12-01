@@ -6,7 +6,12 @@ from frappe.tests.utils import FrappeTestCase
 
 from dms_erp.warehouse import tally_settings as S
 from dms_erp.warehouse import tally_vouchers as V
-from dms_erp.warehouse.test_fixtures import ensure_company, make_dealer, make_supplier
+from dms_erp.warehouse.test_fixtures import (
+	ensure_company,
+	keep_drafts,
+	make_dealer,
+	make_supplier,
+)
 from dms_erp.warehouse.test_tally_money import _line
 from dms_erp.warehouse.test_tally_money import _voucher as _money_voucher
 from dms_erp.warehouse.test_tally_vouchers import ITEM, _account, _item, _row, _voucher
@@ -41,6 +46,7 @@ class TestAlreadyInTheErp(FrappeTestCase):
 
 	def setUp(self):
 		super().setUp()
+		keep_drafts(self)
 		frappe.db.delete("Tally Sync Log")
 		# its own cheque / transfer number, so nothing an earlier test made can match this test's receipts
 		self.inst = f"CMS{uuid.uuid4().hex[:8]}"

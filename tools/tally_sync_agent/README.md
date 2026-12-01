@@ -141,7 +141,7 @@ what they say, so what moves, when and in which direction is changed in the ERP,
 
 | In the ERP (Tally Sync Settings) | Default | What it does |
 |---|---|---|
-| Pull vouchers from Tally into the ERP | **on** | Makes drafts; nothing is submitted for anyone. Look back N days, which voucher types, and when (daily, weekly or every few minutes between hours). |
+| Pull vouchers from Tally into the ERP | **on** (the four Purchase Order types are listed but **off** until ticked: tick them, run once from the start of the year to catch up every PO, then untick) | Makes drafts, then submits them: **Submit automatically** is ticked for every voucher type by default (untick a type to keep its drafts for review). A ticked type is submitted right after its draft is made, in date order; if ERPNext refuses (for example negative stock) the draft is kept and the reason is in the log. Look back N days, which voucher types, and when (daily, weekly or every few minutes between hours). |
 | Send ERP documents to Tally | **off** | When on, every submitted document of the ticked types goes to Tally by itself, from "only documents dated from" (set to the day you switch it on, so history is never sent). Only types that are built can be ticked; the rest are listed as "Not built yet". |
 | Run now / Sync now buttons | | The ERP cannot call Tally, so a button leaves a request the agent finds on its next look (within about a minute). |
 | Agent last seen | | The agent's heartbeat: red when it has not checked in for 5 minutes. |

@@ -19,21 +19,21 @@
  "fields": [
   {
    "default": "3",
-   "description": "BRD C.4.1 -- \"targets a configurable stock level (≈ three months mandatory)\". The reorder engine's target stock = average monthly retail sales × this many months.",
+   "description": "How many months of stock to aim for (about three). Reorder suggestions target the average monthly retail sales times this number.",
    "fieldname": "target_stock_months",
    "fieldtype": "Int",
    "label": "Target Stock (Months of Avg Sales)"
   },
   {
    "default": "0",
-   "description": "BRD C.4.2 -- company-level stock MOQ floor: applied to a reorder suggestion when neither the Item nor its default Supplier has one set. 0 means no site-wide floor.",
+   "description": "Minimum order quantity used for a reorder suggestion when neither the item nor its supplier has one. 0 means no minimum.",
    "fieldname": "default_moq",
    "fieldtype": "Int",
    "label": "Default MOQ (Boxes)"
   },
   {
    "default": "0",
-   "description": "BRD C.4.2 -- \"production MOQ may differ from stock MOQ\" -- company-level floor for a quantity confirmed must-produce (not available from ready stock), same Item -> Supplier -> Company fallback as the stock MOQ. 0 means no site-wide floor.",
+   "description": "Minimum order quantity when material has to be produced, used when neither the item nor its supplier has one. 0 means no minimum.",
    "fieldname": "default_production_moq",
    "fieldtype": "Int",
    "label": "Default Production MOQ (Boxes)"
@@ -41,7 +41,7 @@
   {
    "fieldname": "section_break_route_origin",
    "fieldtype": "Section Break",
-   "label": "Route Planning (BRD C.5)"
+   "label": "Route Planning"
   },
   {
    "description": "The Morbi/Bengaluru warehouse's own GPS pin -- the fixed start/end point every Route Plan's leg-distance computation measures from. Business data (client-adjustable if the depot moves), not a credential -- deliberately not a site_config.json key, same reasoning as every other field on this Single.",
@@ -63,11 +63,11 @@
   {
    "fieldname": "section_break_delivery_risk",
    "fieldtype": "Section Break",
-   "label": "Delivery Risk (BRD C.3.2)"
+   "label": "Delivery Risk"
   },
   {
    "default": "0",
-   "description": "BRD C.3.2 -- a Purchase Order line counts as supplier-delayed once it's this many days past its own schedule_date, not the day after. 0 by default (overdue the day after schedule_date) -- there's no BRD-given number for this, so it isn't guessed; a client who wants a short grace window before treating a slip as a real delay sets it here, white-labeled per deployment like every other threshold on this Single.",
+   "description": "Days past its due date before a Purchase Order line counts as delayed. 0 means delayed from the day after the due date.",
    "fieldname": "po_delay_grace_days",
    "fieldtype": "Int",
    "label": "PO Delay Grace Period (Days)"
@@ -78,7 +78,7 @@
   },
   {
    "default": "0",
-   "description": "BRD C.3.2 -- a Sales Order line only flags as at-risk once its own delivery_date is this many days away (or already past), even if the supply covering it is already delayed -- this app has no revised/projected ETA field to say a delay is resolved before then, so it only flags once the risk is actually imminent rather than guessing. 0 by default (flags once the delivery date itself has arrived); no BRD-given number exists for this either.",
+   "description": "A Sales Order line is flagged at risk only when its delivery date is this many days away or already past, and the supply for it is delayed.",
    "fieldname": "delivery_risk_eta_buffer_days",
    "fieldtype": "Int",
    "label": "Delivery Risk ETA Buffer (Days)"
