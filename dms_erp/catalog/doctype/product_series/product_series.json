@@ -49,7 +49,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "BRD C.1.1 top-level size (e.g. 600x600mm). Free text -- existing sizes are suggested, not an enforced closed list, so a new size doesn't need a schema change.",
+   "description": "Tile size, for example 600x600 mm. Type it in; sizes already used are suggested.",
    "fieldname": "size",
    "fieldtype": "Autocomplete",
    "label": "Size"
@@ -60,13 +60,13 @@
    "label": "Thickness"
   },
   {
-   "description": "BRD C.1.1 top-level finish. Free text -- Matt/Glossy are the BRD minimum, suggested on the frontend, not an enforced closed list, so a new finish type doesn't need a schema change.",
+   "description": "Surface finish, for example Matt or Glossy. Type it in; finishes already used are suggested.",
    "fieldname": "finish",
    "fieldtype": "Autocomplete",
    "label": "Finish"
   },
   {
-   "description": "BRD C.1.1 sub-finish detail. Free text -- Rocker/Carving/Stone-Art/GVT-PGVT are suggested defaults, not an enforced closed list.",
+   "description": "More detail on the finish, for example Rocker, Carving or Stone-Art.",
    "fieldname": "sub_finish",
    "fieldtype": "Autocomplete",
    "label": "Sub Finish"
@@ -97,13 +97,13 @@
    "label": "Retail / Bulk Thresholds"
   },
   {
-   "description": "Order qty (boxes) at or above which an order line auto-classifies as Bulk (BRD C.4.3).",
+   "description": "Order quantity in boxes at or above which an order line counts as Bulk.",
    "fieldname": "bulk_qty_threshold",
    "fieldtype": "Int",
    "label": "Bulk Qty Threshold (Boxes)"
   },
   {
-   "description": "Order qty (boxes) at or below which an order line auto-classifies as Retail (BRD C.4.3).",
+   "description": "Order quantity in boxes at or below which an order line counts as Retail.",
    "fieldname": "retail_qty_threshold",
    "fieldtype": "Int",
    "label": "Retail Qty Threshold (Boxes)"
@@ -113,7 +113,7 @@
    "fieldtype": "Select",
    "label": "Reorder Frequency",
    "options": "\nMonthly\nEvery 2 months\nEvery 3 months",
-   "description": "BRD D.2 -- reorder cadence. Copied onto each new item of this series (BRD C.4.1 item-level reorder frequency)."
+   "description": "How often items of this series are reordered. Copied to each new item of the series."
   },
   {
    "fieldname": "section_break_withdrawal",
@@ -122,7 +122,7 @@
   },
   {
    "default": "0",
-   "description": "BRD C.10.5 — opts this series into the daily withdrawal-automation job (catalog.withdrawal_api.evaluate_product_withdrawals). Left off by default: the job only ever touches a series where this is checked AND all three thresholds below are set to a positive value.",
+   "description": "Tick to let the daily job withdraw this series automatically. It acts only when all three thresholds below are filled in.",
    "fieldname": "withdrawal_automation_enabled",
    "fieldtype": "Check",
    "label": "Enable Withdrawal Automation"
@@ -151,7 +151,7 @@
    "label": "Price List Rates"
   },
   {
-   "description": "Rate per Price List for items in this series — the source Batch 2's dealer price-tier work (BRD C.1.4/C.7.1) publishes onto individual Items from.",
+   "description": "The rate for items of this series on each price list.",
    "fieldname": "price_list_rates",
    "fieldtype": "Table",
    "label": "Price List Rates",

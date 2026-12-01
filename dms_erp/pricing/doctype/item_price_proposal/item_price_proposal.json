@@ -83,13 +83,13 @@
    "fieldname": "loading",
    "fieldtype": "Currency",
    "label": "Loading",
-   "description": "BRD C.7.1 -- factory-side loading cost per box."
+   "description": "Factory loading cost per box."
   },
   {
    "fieldname": "insurance_pct",
    "fieldtype": "Percent",
    "label": "Insurance %",
-   "description": "BRD C.7.1 -- transit insurance as a % of the purchase cost (standardised per series)."
+   "description": "Transit insurance as a percentage of the purchase cost."
   },
   {
    "default": "0",

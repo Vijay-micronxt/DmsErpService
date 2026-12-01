@@ -58,7 +58,7 @@
   },
   {
    "default": "Today",
-   "description": "Starts the monitoring clock (BRD C.10.2).",
+   "description": "Date the display was placed with the dealer. The monitoring period starts from this date.",
    "fieldname": "placement_date",
    "fieldtype": "Date",
    "label": "Placement Date",
@@ -95,7 +95,7 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Set when this display is pulled back to the warehouse (BRD C.10.4).",
+   "description": "Filled in when the display is pulled back to the warehouse.",
    "fieldname": "pullback_decision",
    "fieldtype": "Select",
    "label": "Pullback Decision",

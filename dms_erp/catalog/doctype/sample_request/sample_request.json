@@ -88,14 +88,14 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Traceability only (BRD C.10.1) -- which batch the sample was drawn from. Not binding on any future sale of this item.",
+   "description": "The batch the sample was taken from. For reference only.",
    "fieldname": "batch",
    "fieldtype": "Link",
    "label": "Batch",
    "options": "Batch"
   },
   {
-   "description": "Dealer-specific unique code (BRD C.10.1) -- the same item issued to two different dealers gets two different codes. Set once, at issuance.",
+   "description": "A unique code for this sample. The same item given to two dealers gets two different codes. Set when the sample is issued.",
    "fieldname": "sample_qr_code",
    "fieldtype": "Data",
    "label": "Sample QR Code",

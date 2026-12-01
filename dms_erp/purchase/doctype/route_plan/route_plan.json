@@ -77,7 +77,7 @@
    "read_only": 1
   },
   {
-   "description": "Sum of lines' item weight x qty -- checked against the chosen Transporter Vehicle's capacity_tonnes on dispatch (BRD C.5 overload warning).",
+   "description": "Total weight of the lines (item weight x quantity). Checked against the vehicle's capacity when the run is dispatched.",
    "fieldname": "total_weight_kg",
    "fieldtype": "Float",
    "label": "Total Weight (kg)",

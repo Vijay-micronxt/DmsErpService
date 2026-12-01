@@ -35,7 +35,7 @@
    "label": "Effect on orders"
   },
   {
-   "description": "BRD C.4.3 -- when set, every quotation and order for a dealer of this type defaults to this channel whatever the quantity (a Bulk dealer's small order is still bulk). Leave empty to decide by quantity instead.",
+   "description": "When set, every quotation and order for dealers of this type uses this channel whatever the quantity. Leave empty to decide by quantity.",
    "fieldname": "forces_channel",
    "fieldtype": "Link",
    "in_list_view": 1,

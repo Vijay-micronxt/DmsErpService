@@ -28,7 +28,7 @@
   },
   {
    "default": "0",
-   "description": "Catalog visibility for this dealer is driven by this flag, not a manual assignment (BRD C.1.5) — the dealer sees this item once a sample has been issued to them.",
+   "description": "Ticked once a sample has been issued to this dealer. The dealer sees this item in their catalog only after that.",
    "fieldname": "sample_issued",
    "fieldtype": "Check",
    "in_list_view": 1,

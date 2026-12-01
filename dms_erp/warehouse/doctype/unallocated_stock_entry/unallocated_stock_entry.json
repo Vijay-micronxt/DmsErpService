@@ -40,7 +40,7 @@
    "reqd": 1
   },
   {
-   "description": "Ad-hoc, free-text description of where this was found (BRD C.6.6) — not a real Warehouse/bay.",
+   "description": "Free-text note of where this stock was found. Not a real warehouse or bay.",
    "fieldname": "location",
    "fieldtype": "Data",
    "in_list_view": 1,

@@ -42,7 +42,7 @@
    "reqd": 1
   },
   {
-   "description": "BRD D.3 -- 12 Nov 2026 rebuild: one Inquiry now genuinely holds every item the dealer asked about together, as real child rows (Inquiry Item), matching how Sales Order/Quotation already hold their own lines -- not the old one-Inquiry-per-item-plus-shared-request_group workaround. At least one row required; see sales.inquiry_api._create_inquiry for the exactly-one-of-item/custom_requested_style rule enforced per row.",
+   "description": "The items the dealer asked about, one row each.",
    "fieldname": "items",
    "fieldtype": "Table",
    "label": "Items",
@@ -72,7 +72,7 @@
    "reqd": 1
   },
   {
-   "description": "BRD D.3 -- 12 Nov 2026 rebuild: workflow stage only now. Per-item stock availability (Available/Partially Available/Out of Stock/Pre-order Required) moved to each row's own Inquiry Item.availability_status, since one Inquiry's items can genuinely be in different stock positions at once -- something a single Inquiry-level field could never represent correctly once an Inquiry could hold more than one item.",
+   "description": "Where the inquiry stands in the workflow. Stock availability is shown on each item row.",
    "default": "Open",
    "fieldname": "status",
    "fieldtype": "Select",
@@ -142,7 +142,7 @@
    "label": "Remarks"
   },
   {
-   "description": "BRD C.3.1/C.13.1 — closes the inquiry when the dealer (or staff, on their behalf) converts it straight to an order. Set once, at conversion; the dealer portal's own convert_to_order is the normal path that sets it.",
+   "description": "The dealer's own purchase order number, if they gave one.",
    "fieldname": "customer_po",
    "fieldtype": "Data",
    "label": "Customer PO Number"
@@ -151,7 +151,7 @@
    "fieldname": "drop_reason",
    "fieldtype": "Data",
    "label": "Drop Reason",
-   "description": "BRD C.2.3 -- why an inquiry was closed or rejected without becoming an order. One of DMS Sales Settings' Inquiry Drop Reasons."
+   "description": "Why the inquiry was closed or rejected without becoming an order. Pick from the Inquiry Drop Reasons in DMS Sales Settings."
   },
   {
    "fieldname": "drop_reason_note",
@@ -160,7 +160,7 @@
    "description": "Free text, required when the drop reason is Other."
   },
   {
-   "description": "BRD D.3 — set once, at the same moment status moves to \"Converted to Order\" (sales.order_api._create_order), so the conversion is traceable from the Inquiry side rather than only discoverable by searching the Sales Order for a matching custom_source_ref. 12 Nov 2026 rebuild: one Inquiry now converts to exactly one combined, multi-line Sales Order, so this single field is the complete record of it -- no longer one-per-item.",
+   "description": "The Sales Order this inquiry was converted into. Filled in when the status becomes Converted to Order.",
    "fieldname": "linked_sales_order",
    "fieldtype": "Link",
    "label": "Linked Sales Order",

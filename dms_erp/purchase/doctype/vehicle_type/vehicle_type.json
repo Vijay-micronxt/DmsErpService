@@ -33,7 +33,7 @@
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "Capacity (Tonnes)",
-   "description": "BRD C.1.7 full-load capacity. A pickup run is checked against it by weight when its items' weights are known."
+   "description": "Full-load capacity. A pickup run is checked against it by weight when the item weights are known."
   },
   {
    "fieldname": "mode",

@@ -48,7 +48,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_advance_pct",
 			"fieldtype": "Percent",
 			"label": "Advance Required (%)",
-			"description": "BRD C.3.4 -- % of an order's total that must be received before it can move to Ready to Dispatch. 0 = no advance condition (credit terms). Read by sales.advance.",
+			"description": "Percentage of an order's total that must be received before it can move to Ready to Dispatch. 0 means no advance is needed (credit terms).",
 			"insert_after": "template_name",
 		},
 	],
@@ -105,7 +105,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_vehicle",
 			"fieldtype": "Data",
 			"label": "Vehicle",
-			"description": "ISS-2026-00630 -- primary search key for outward shipments (BRD §C.12: lorry number).",
+			"description": "Lorry number, the main search key for outward shipments.",
 			"search_index": 1,
 			# A Sales Order is submitted (docstatus=1) by the time its vehicle is actually
 			# known -- without this, Frappe's UpdateAfterSubmitError blocks setting it at
@@ -176,7 +176,7 @@ CUSTOM_FIELDS = {
 			# Set only by order_api.confirm_advance_payment (Management only); editable in
 			# Desk it let anyone open the dispatch gate (BRD C.3.4).
 			"read_only": 1,
-			"description": "BRD C.3.4 — interim manual gate ahead of the real VALS API advance-payment integration (blocked on external credentials, not built). Set by Management on a per-order basis, no dealer-level default; order_api.advance_order_stage refuses Ready to Dispatch until this is set.",
+			"description": "Ticked by Management to confirm the advance for this order. The order cannot move to Ready to Dispatch until it is ticked.",
 			"insert_after": "custom_order_channel",
 		},
 		# ISS-2026-00711 (originally ISS-2026-00635) -- set once each by
@@ -272,7 +272,7 @@ CUSTOM_FIELDS = {
 			"in_list_view": 1,
 			"in_standard_filter": 1,
 			"insert_after": "due_date",
-			"description": "BRD C.4.3 -- carried over from the Sales Order at create_sales_invoice time, so the Retail vs Bulk split (C.4.1's reorder exclusion included) still holds once an order is billed. Native Tally-migrated invoices never get this field set (nothing here rewrites synced records), which is exactly why sample_api.top_dealers and reorder_api/forecasting.py default a missing value to Retail rather than excluding it.",
+			"description": "Retail, Bulk or Project. Copied from the Sales Order when the invoice is made, so the Retail and Bulk split stays correct once an order is billed. Invoices migrated from Tally do not have it and are treated as Retail.",
 		},
 		{
 			"fieldname": "custom_clubbed_orders",
@@ -349,7 +349,7 @@ CUSTOM_FIELDS = {
 			"default": DEALER_CLASSIFICATION_STANDARD,
 			"in_list_view": 1,
 			"in_standard_filter": 1,
-			"description": "BRD C.1.4 — sales-volume price tier, recomputed nightly by recompute_dealer_classifications(). Manual edits are overwritten on the next run.",
+			"description": "The dealer's price tier, based on sales volume and recalculated every night. Manual changes are overwritten on the next run.",
 			"insert_after": "dms_classification_section",
 		},
 		{
@@ -358,7 +358,7 @@ CUSTOM_FIELDS = {
 			"label": "Dealer Type",
 			"options": "Dealer Type",
 			"default": "Retail",
-			"description": "BRD C.4.3 — drives the default order channel for this dealer's quotations/orders when the caller doesn't pass one explicitly. Manually set, never recomputed.",
+			"description": "Sets the default order channel for this dealer's quotations and orders when none is chosen. Set by hand; never recalculated.",
 			"insert_after": "custom_dealer_classification",
 		},
 		{
@@ -366,14 +366,14 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"label": "Salesperson",
 			"options": "User",
-			"description": "BRD C.12.3 — ownership of the dealer relationship. Targets/performance-vs-target reporting (26 Oct 2026) is sales.sales_target_api, with its own DMS Sales Target doctype.",
+			"description": "The salesperson who owns this dealer relationship.",
 			"insert_after": "custom_dealer_type",
 		},
 		{
 			"fieldname": "custom_phone",
 			"fieldtype": "Data",
 			"label": "Phone",
-			"description": "BRD C.13 — the dealer portal's login identifier and OTP delivery target (see auth.dealer_api). Not used elsewhere in the app.",
+			"description": "The dealer's phone number. Used to log in to the dealer portal (the OTP is sent here).",
 			"insert_after": "custom_salesperson",
 		},
 		{
@@ -399,7 +399,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Check",
 			"label": "Show Price in Dealer Portal",
 			"default": "1",
-			"description": "BRD C.13.1 — \"price (if enabled for that dealer)\". Gates price/dealerPrice in the dealer portal's own catalog and item-detail responses (sales.dealer_portal_api) only -- staff-facing screens always show price regardless of this flag.",
+			"description": "Untick to hide prices from this dealer's catalog and item pages in the dealer portal. Staff screens always show prices.",
 			"insert_after": "custom_phone",
 		},
 		{
@@ -407,7 +407,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Data",
 			"options": "Email",
 			"label": "Email",
-			"description": "BRD C.13 — WhatsApp + email follow-up (BRD C.2.6/C.10.2), and the dealer portal's second login identifier (auth.dealer_api.login_with_password) once a dealer sets their own password. Must stay unique across dealers once it's used as a login key — see sales.dealer_api._assert_email_available.",
+			"description": "The dealer's email, used for follow-ups and as a second dealer-portal login once the dealer sets a password. Must be unique across dealers.",
 			"insert_after": "custom_price_visible",
 		},
 		{
@@ -415,7 +415,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Check",
 			"label": "Out of Station",
 			"default": "0",
-			"description": "BRD C.1.4 — a dealer far enough from the warehouse that transport cost justifies at least Master Dealer pricing. Staff-set (no geocoding exists anywhere in this app); read by pricing.dealer_classification.recompute_dealer_classifications as a floor on top of the volume-based tier, never a client-specific location check — see that module for why.",
+			"description": "Tick for a dealer far from the warehouse who should get at least Master Dealer pricing. Set by staff.",
 			"insert_after": "custom_email",
 		},
 		{

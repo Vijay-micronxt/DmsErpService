@@ -48,7 +48,7 @@
    "read_only": 1
   },
   {
-   "description": "BRD C.4.1 -- \"the Reorder Plan doctype and its review screen are custom\": a persisted snapshot of reorder_api.reorder_suggestions(), one row per item with suggestedQty > 0 at generation time, that the team can actually open, adjust and audit later.",
+   "description": "A saved copy of the reorder suggestions, one row per item to order, for the team to review and adjust before creating purchase orders.",
    "fieldname": "items",
    "fieldtype": "Table",
    "label": "Items",

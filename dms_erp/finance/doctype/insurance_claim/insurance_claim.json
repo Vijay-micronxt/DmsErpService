@@ -28,7 +28,7 @@
  "fields": [
   {
    "default": "Insurance",
-   "description": "BRD C.8: Transit/Shortage/Insurance unified on one voucher rather than three parallel doctypes.",
+   "description": "The kind of claim: Insurance, Transit or Shortage.",
    "fieldname": "claim_type",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -38,7 +38,7 @@
    "reqd": 1
   },
   {
-   "description": "Required for accumulation — small claim values are grouped by supplier/company before a voucher is raised (BRD C.8). Derived from stock_entry's originating Purchase Receipt when available; required directly for a Shortage/Transit claim with no stock_entry.",
+   "description": "The supplier the claim is against. Small claims are grouped by supplier before one voucher is raised. Taken from the receipt when possible.",
    "fieldname": "supplier",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -52,10 +52,10 @@
    "label": "Stock Entry",
    "options": "Stock Entry",
    "unique": 1,
-   "description": "The Damage → Insurance Claim bay transfer this claim is the financial companion record for. Only set for claim_type Insurance/Transit — a Shortage claim (identified at receipt, BRD C.4.4/C.8.3) has none."
+   "description": "The damage transfer this claim belongs to. Used for Insurance and Transit claims; a Shortage claim has none."
   },
   {
-   "description": "BRD D.3 Claim Voucher's \"invoice/consignment ref\" -- traced from the originating Bay Allocation when derivable from stock_entry, or set directly for a Shortage claim. The linked Purchase Receipt's own native bill_no/bill_date (ERPNext core) is the actual supplier invoice reference (BRD C.4.4), read from there rather than duplicated onto this doctype.",
+   "description": "The goods receipt this claim refers to. The supplier's invoice reference is read from it.",
    "fieldname": "purchase_receipt",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -108,7 +108,7 @@
    "label": "Settlement"
   },
   {
-   "description": "BRD C.8.1: one of Insurance / Vendor Credit Note / Partial Settlement / Non-Settlement (Write-off).",
+   "description": "How the claim was settled: Insurance, Vendor Credit Note, Partial Settlement or Non-Settlement (write-off).",
    "fieldname": "settlement_mode",
    "fieldtype": "Select",
    "label": "Settlement Mode",
@@ -138,7 +138,7 @@
    "read_only": 1
   },
   {
-   "description": "BRD C.8.3 — only meaningful for claim_type Shortage.",
+   "description": "Used for Shortage claims only.",
    "fieldname": "responsibility",
    "fieldtype": "Select",
    "label": "Responsibility",

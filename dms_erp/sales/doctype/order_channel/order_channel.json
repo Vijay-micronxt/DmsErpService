@@ -38,7 +38,7 @@
   },
   {
    "default": "0",
-   "description": "BRD C.4.3 -- tick for retail-type sales: only these orders feed reorder suggestions, the demand forecast and the top-dealer / sample logic. Bulk and project orders are left out so one big order does not distort planning.",
+   "description": "Tick for retail-type sales. Only these orders feed reorder suggestions, the demand forecast and the top-dealer and sample lists. Bulk and project orders are left out.",
    "fieldname": "counts_as_retail_demand",
    "fieldtype": "Check",
    "in_list_view": 1,

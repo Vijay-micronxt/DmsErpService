@@ -27,7 +27,7 @@
  ],
  "fields": [
   {
-   "description": "ISS-2026-00630 -- primary search key for inward shipments (BRD §C.12: LR Number, tagged to the PO).",
+   "description": "Lorry receipt (LR) number, the main search key for inward shipments, tagged to the PO.",
    "fieldname": "lr_number",
    "fieldtype": "Data",
    "in_list_view": 1,

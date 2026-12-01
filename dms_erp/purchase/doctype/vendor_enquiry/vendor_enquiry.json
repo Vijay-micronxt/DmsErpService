@@ -42,7 +42,7 @@
    "reqd": 1
   },
   {
-   "description": "BRD C.4.2 -- the quantity being asked about, usually straight off a reorder suggestion.",
+   "description": "The quantity being asked about, usually taken from a reorder suggestion.",
    "fieldname": "qty_required",
    "fieldtype": "Float",
    "in_list_view": 1,
@@ -81,7 +81,7 @@
    "label": "Vendor Response"
   },
   {
-   "description": "BRD C.4.2 -- \"determines whether material is available from ready stock or must be produced.\"",
+   "description": "Whether the material is available from ready stock or has to be produced.",
    "fieldname": "availability",
    "fieldtype": "Select",
    "label": "Availability",

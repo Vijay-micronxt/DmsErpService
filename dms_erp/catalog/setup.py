@@ -30,14 +30,14 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_color",
 			"fieldtype": "Data",
 			"label": "Colour",
-			"description": "BRD C.1.2 Colour -- the item's own colour name (e.g. Ivory Beige), the one the item name is composed from (series + colour + finish, client requirement 8.5). Was labelled Base Colour; Base Colour is its own field below.",
+			"description": "The item's own colour name (for example Ivory Beige). The item name is built from series, colour and finish.",
 			"insert_after": "custom_finish",
 		},
 		{
 			"fieldname": "custom_base_colour",
 			"fieldtype": "Data",
 			"label": "Base Colour",
-			"description": "BRD C.1.2 -- \"Colour is captured as both Colour and Base Colour\": the broad colour family (e.g. Beige, White, Grey) for filtering, alongside the item's own Colour.",
+			"description": "The broad colour family (for example Beige, White or Grey), used for filtering.",
 			"insert_after": "custom_color",
 		},
 		{
@@ -72,7 +72,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"label": "Series (Master)",
 			"options": "Product Series",
-			"description": "BRD C.1.1 central Series master. When set at item creation, unset attribute/UOM/threshold fields are filled in from this Series (explicit values passed at creation always win).",
+			"description": "The Series this item belongs to. When the item is created, empty attribute, unit and threshold fields are filled in from it.",
 			"insert_after": "custom_series",
 		},
 		{
@@ -120,14 +120,14 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_moq",
 			"fieldtype": "Int",
 			"label": "MOQ (Boxes)",
-			"description": "BRD C.4.2 -- stock MOQ for this item. Falls back to the item's default Supplier's own MOQ, then DMS Purchase Settings' site-wide default when unset at either level.",
+			"description": "Minimum stock order quantity for this item. If empty, the supplier's value is used, then the site-wide default.",
 			"insert_after": "custom_discontinuation_status",
 		},
 		{
 			"fieldname": "custom_production_moq",
 			"fieldtype": "Int",
 			"label": "Production MOQ (Boxes)",
-			"description": "BRD C.4.2 -- \"production MOQ may differ from stock MOQ\": the floor once a Vendor Enquiry confirms this quantity must be produced rather than pulled from ready stock. Same Supplier -> Company fallback as custom_moq.",
+			"description": "Minimum quantity when the item has to be produced rather than taken from ready stock. If empty, the supplier's value is used, then the company default.",
 			"insert_after": "custom_moq",
 		},
 		{
@@ -135,7 +135,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Select",
 			"label": "Reorder Frequency",
 			"options": "\nMonthly\nEvery 2 months\nEvery 3 months",
-			"description": "BRD C.4.1 item-level reorder frequency (D.2: Series reorder_frequency, \"reorder cadence\") -- copied from the Series when the item is created, editable per item. Shown on the reorder review; it does not change the suggested quantity.",
+			"description": "How often this item is reordered. Copied from its Series and can be changed here. Shown on the reorder review.",
 			"insert_after": "custom_production_moq",
 		},
 		{
@@ -143,7 +143,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"label": "Default Supplier",
 			"options": "Supplier",
-			"description": "BRD D.2 -- who this item is normally sourced from. Settable independently of the item's Series (e.g. re-sourcing just this one item); when unset, catalog.utils.item_default_supplier falls back to the Series' own supplier.",
+			"description": "Who this item is normally bought from. If empty, the Series' supplier is used.",
 			"insert_after": "custom_moq",
 		},
 		{
@@ -157,7 +157,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Table",
 			"label": "Dealer Codes",
 			"options": "Item Dealer Code",
-			"description": "Per-dealer customer item code (BRD D.4). A dealer's catalog only shows items where sample_issued is checked for that dealer (BRD C.1.5).",
+			"description": "The dealer's own code for this item. A dealer sees an item in their catalog only once a sample has been issued to them.",
 			"insert_after": "custom_dealer_codes_section",
 		},
 		{

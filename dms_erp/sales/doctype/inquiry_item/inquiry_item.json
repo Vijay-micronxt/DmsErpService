@@ -76,7 +76,7 @@
    "options": "Batch"
   },
   {
-   "description": "BRD D.3 -- 12 Nov 2026 rebuild: split out from the Inquiry's own `status` (now workflow-only) once one Inquiry could hold items with genuinely different stock positions at once. Computed at create_inquiry time from this item's real stock, same check the WhatsApp/portal reply already made -- not re-derived live on every read.",
+   "description": "Stock position of this item when the inquiry was raised: Available, Partially Available, Out of Stock or Pre-order Required.",
    "default": "Open",
    "fieldname": "availability_status",
    "fieldtype": "Select",
@@ -86,7 +86,7 @@
    "read_only": 1
   },
   {
-   "description": "BRD D.3 -- client request, 12 Nov 2026. Set when the dealer already has another still-open inquiry item for the same item+damaged_stock within the last 24 hours (sales.utils.recent_inquiry_for) -- a visible record for Pacific staff, separate from the same-moment `duplicateOf` hint create_inquiry's own response carries.",
+   "description": "Ticked when the dealer already has another open inquiry for the same item within the last 24 hours.",
    "default": "0",
    "fieldname": "duplicate_flag",
    "fieldtype": "Check",

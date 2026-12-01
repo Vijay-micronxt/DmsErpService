@@ -122,7 +122,7 @@
   },
   {
    "default": "0",
-   "description": "BRD C.4.1 -- \"the team reviews the auto-generated plan and adjusts quantity... before creating POs.\" Defaults to suggested_qty at generation; staff can revise it here.",
+   "description": "Quantity to order after review. Starts as the suggested quantity; staff can change it.",
    "fieldname": "adjusted_qty",
    "fieldtype": "Float",
    "in_list_view": 1,
