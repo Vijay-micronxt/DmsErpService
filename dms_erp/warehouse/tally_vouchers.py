@@ -37,6 +37,7 @@ from frappe import _
 from frappe.utils import cint, flt, get_first_day, get_last_day, getdate
 
 from dms_erp.sales.tally_sync import SYNC_ROLES, piece_unit
+from dms_erp.warehouse.tally_settings import PURCHASE_ORDER_TYPES
 
 # Off until Pacific signs this off; a site can turn it on alone:
 #   bench --site <site> set-config dms_erp_tally_vouchers_enabled 1
@@ -44,7 +45,7 @@ TALLY_VOUCHERS_ENABLED = False
 
 MAX_VOUCHERS = 200
 # Doctypes the migration (and this) tag with tally_guid -- a voucher in any of them is already here.
-GUID_DOCTYPES = ("Stock Entry", "Delivery Note", "Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry")
+GUID_DOCTYPES = ("Stock Entry", "Delivery Note", "Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry", "Purchase Order")
 
 PURCHASE_TYPES = ("Purchase", "Purchase (New)", "Purchase Transit")
 RECEIPT_TYPES = ("Bank Receipt", "Cash Receipt")
@@ -59,7 +60,7 @@ DEBIT_TYPES = ("Debit Note", "Debit Note (Sales)")
 RETURN_TYPES = CREDIT_TYPES + DEBIT_TYPES
 LEDGER_LINE_ITEM = "TALLY-LEDGER-LINE"
 TAX_ACCOUNT_TYPES = ("Tax", "Round Off")
-HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES
+HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + PURCHASE_ORDER_TYPES
 # What Tally puts in a tracking-number slot that tracks nothing.
 NO_TRACKING = {"", "not applicable"}
 FALLBACK_ITEM_GROUP = "Tally Imported"
@@ -127,6 +128,12 @@ def _assert_enabled():
 
 	if not (TALLY_VOUCHERS_ENABLED or tally_settings.import_enabled()):
 		frappe.throw(_("Pulling vouchers from Tally into the ERP is switched off (Tally Sync Settings)."), frappe.ValidationError)
+
+
+def _plain(message) -> str:
+	"""An ERPNext refusal as a line of plain text: its messages arrive with <strong> tags around the names,
+	which would show as markup in the log and in the agent's output."""
+	return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", _clean(message))).strip()
 
 
 def _clean(text) -> str:
@@ -554,6 +561,8 @@ def _build_one(voucher: dict, company: str, cache: dict, new_items: list, new_ba
 		return build_money_draft(voucher, company)
 	if vtype in RETURN_TYPES:
 		return _build_return(voucher, company, cache)
+	if vtype in PURCHASE_ORDER_TYPES:
+		return _build_purchase_order(voucher, company, new_items)
 	rows = voucher.get("rows") or []
 	# A sale or purchase with no stock lines is a service or expense bill (mobile maintenance, tile
 	# cutting): as the migration made them, one TALLY-LEDGER-LINE line per ledger, no stock moves.
@@ -618,6 +627,71 @@ def _build_one(voucher: dict, company: str, cache: dict, new_items: list, new_ba
 
 	remarks = f"Tally {vtype} {voucher['number']}. Draft from the Tally voucher import; check, then submit."
 	doc["remarks" if doctype != "Delivery Note" else "instructions"] = remarks
+	return _insert(doc)
+
+
+def _order_due(row: dict, fallback):
+	"""A Purchase Order line's own due date (Tally's "1-Aug-26"), never earlier than the order date, which
+	ERPNext refuses; the order date itself when Tally has none."""
+	text = _clean(row.get("due"))
+	try:
+		due = datetime.datetime.strptime(text, "%d-%b-%y").date()
+	except ValueError:
+		return fallback
+	return max(due, fallback)
+
+
+def _build_purchase_order(voucher: dict, company: str, new_items: list):
+	"""A Tally Purchase Order voucher as an ERPNext Purchase Order, inserted as a draft. All four of Pacific's
+	kinds (reorder form, against a dealer's PO, interstate, intercity) are the same thing -- an order placed on
+	a supplier -- so all four become a Purchase Order; the Tally type name stays on it (tally_voucher_type)
+	to tell them apart. An item the ERP lacks is made, as for a purchase: the order is what first names it.
+	No batch and no godown: an order has neither until the goods arrive. A line Tally gave no rate keeps
+	rate 0 rather than a guess."""
+	rows = voucher.get("rows") or []
+	if not rows:
+		raise TallyVoucherError(_("The order has no stock lines."))
+	posting = getdate(str(voucher.get("date")))
+	party_name = _clean(voucher.get("party"))
+	supplier = _party("Supplier", party_name)
+	if not supplier:
+		raise TallyVoucherError(_("Supplier not in the ERP: {0}").format(party_name or "(blank)"))
+	line_meta = frappe.get_meta("Purchase Order Item")
+	lines = []
+	for row in rows:
+		item = _ensure_item(row, new_items)
+		stock_uom = frappe.get_cached_value("Item", item, "stock_uom")
+		qty = parse_tally_qty(_whole_units(row.get("quantity")), item, stock_uom)
+		if qty <= 0:
+			raise TallyVoucherError(_("{0}: quantity {1} is not an order.").format(item, _clean(row.get("quantity"))))
+		extra = _row_tally_fields(row)
+		amount = abs(flt(row.get("amount")))
+		line = {
+			"item_code": item,
+			"qty": qty,
+			"uom": stock_uom,
+			"conversion_factor": 1,
+			"rate": amount / qty if amount else flt(extra.get("tally_rate")),
+			"schedule_date": _order_due(row, posting),
+			"tally_qty_text": _boxes_and_pieces(row.get("quantity")),
+			**extra,
+		}
+		lines.append({k: v for k, v in line.items() if line_meta.has_field(k) or k in ("item_code", "qty", "uom", "conversion_factor", "rate", "schedule_date")})
+	doc = {
+		"doctype": "Purchase Order",
+		"company": company,
+		"transaction_date": posting,
+		"schedule_date": min(line["schedule_date"] for line in lines),
+		"supplier": supplier,
+		"currency": frappe.get_cached_value("Company", company, "default_currency"),
+		"disable_rounded_total": 1,
+		"ignore_pricing_rule": 1,
+		**_tally_fields(voucher, "Purchase Order"),
+		"items": lines,
+		"taxes": _taxes(voucher, company, True),
+	}
+	if frappe.get_meta("Purchase Order").has_field("custom_remarks"):
+		doc["custom_remarks"] = f"Tally {voucher['type']} {voucher['number']}. From the Tally voucher import."
 	return _insert(doc)
 
 
@@ -904,6 +978,52 @@ def _tally_total(voucher: dict):
 	return None
 
 
+def _submit_drafts(entries: list[dict]) -> None:
+	"""Submit the drafts this batch made, for the voucher types ticked "Submit automatically". Done after every
+	draft exists and in date order (a purchase before the sale that sells it, an invoice before the receipt that
+	pays it), because ERPNext refuses a document that would take stock below zero at its own date.
+
+	Each submit runs in its own savepoint: a refusal rolls back only that document, which stays the draft it
+	was, with the reason on its entry (and so in the Tally Sync Log). A second pass retries the refused ones once
+	if anything was submitted since, since the refusal may only have been about what was not on the books yet.
+	The entries are changed in place: `submitted` True/False, and `submitError` when refused."""
+
+	def when(entry):
+		# money entries have no posting time: they go after the invoices of their day, which they may settle
+		date_field = "transaction_date" if entry["doctype"] == "Purchase Order" else "posting_date"
+		fields = [date_field] if entry["doctype"] in ("Payment Entry", "Journal Entry", "Purchase Order") else [date_field, "posting_time"]
+		row = frappe.db.get_value(entry["doctype"], entry["name"], fields, as_dict=True)
+		return (str(row.get(date_field)), str(row.get("posting_time") or "23:59:59"), entry["name"])
+
+	pending = sorted(entries, key=when)
+	for attempt in (1, 2):
+		refused, progress = [], False
+		for n, entry in enumerate(pending):
+			savepoint = f"tvs_{attempt}_{n}"
+			frappe.db.savepoint(savepoint)
+			try:
+				doc = frappe.get_doc(entry["doctype"], entry["name"])
+				doc.flags.ignore_permissions = True
+				doc.submit()
+				entry["submitted"] = True
+				entry.pop("submitError", None)
+				progress = True
+			except (TallyVoucherError, frappe.ValidationError, frappe.MandatoryError) as e:
+				frappe.db.rollback(save_point=savepoint)
+				entry["submitted"] = False
+				entry["submitError"] = _plain(frappe.safe_decode(str(e)))[:300]
+				refused.append(entry)
+			except Exception:  # noqa: BLE001 -- by design: one document that will not submit must not stop the rest
+				frappe.db.rollback(save_point=savepoint)
+				frappe.log_error(title=f"Tally voucher auto-submit failed ({entry['name']})")
+				entry["submitted"] = False
+				entry["submitError"] = "Unexpected error; see the Error Log."
+				refused.append(entry)
+		if not refused or not progress or attempt == 2:
+			return
+		pending = refused
+
+
 def _build_drafts(vouchers: list[dict], company: str) -> dict:
 	cache: dict = {}
 	created, unplaced, ignored = [], [], {}
@@ -944,6 +1064,9 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 			if doc.doctype in ("Payment Entry", "Journal Entry"):
 				created.append({**label, "doctype": doc.doctype, "name": doc.name, "amount": flt(doc.get("paid_amount") or doc.get("total_debit"))})
 				continue
+			if doc.doctype == "Purchase Order":
+				created.append({**label, "doctype": doc.doctype, "name": doc.name, "rows": len(doc.items), "amount": flt(doc.grand_total)})
+				continue
 			entry = {**label, "doctype": doc.doctype, "name": doc.name, "rows": len(doc.items), "stockUpdate": bool(doc.get("update_stock", 1))}
 			total = _tally_total(voucher)
 			if total is not None and doc.doctype != "Delivery Note":
@@ -954,7 +1077,7 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 			# Anything this voucher created (an item, a batch) went with the rollback; so does its report.
 			del new_items[items_before:]
 			del new_batches[batches_before:]
-			unplaced.append({**label, "reason": _clean(frappe.safe_decode(str(e)))[:300]})
+			unplaced.append({**label, "reason": _plain(frappe.safe_decode(str(e)))[:300]})
 		except Exception:  # noqa: BLE001 -- by design: one bad voucher must not stop the rest; it is logged and reported
 			frappe.db.rollback(save_point=savepoint)
 			del new_items[items_before:]
@@ -962,16 +1085,24 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 			frappe.log_error(title=f"Tally voucher import failed ({number})")
 			unplaced.append({**label, "reason": "Unexpected error; see the Error Log."})
 
-	frappe.logger("tally_vouchers").info(
-		f"Tally voucher import: {len(created)} drafts, {already} already in the ERP, {len(unplaced)} not placed, ignored {ignored}"
-	)
 	from dms_erp.warehouse import tally_settings
+
+	auto = tally_settings.auto_submit_types()
+	if auto:
+		_submit_drafts([c for c in created if c.get("type") in auto])
+	submitted = sum(1 for c in created if c.get("submitted"))
+	not_submitted = [c for c in created if c.get("submitted") is False]
+	frappe.logger("tally_vouchers").info(
+		f"Tally voucher import: {len(created)} drafts ({submitted} submitted), {already} already in the ERP, {len(unplaced)} not placed, ignored {ignored}"
+	)
 
 	tally_settings.write_import_log(created, unplaced, matched=matched)  # the Tally Sync Log, never raises
 	return {
 		"created": created,
 		"newItems": new_items,
 		"newBatches": new_batches,
+		"submitted": submitted,
+		"notSubmitted": [{"type": c["type"], "voucher": c["voucher"], "doctype": c["doctype"], "name": c["name"], "reason": c["submitError"]} for c in not_submitted[:200]],
 		"alreadyInErp": already,
 		"matchedExisting": matched[:200],
 		"ignored": ignored,

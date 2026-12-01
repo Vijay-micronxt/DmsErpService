@@ -525,6 +525,8 @@ def _voucher_from_block(block):
 					# The sales / purchase ledger this line is booked to (inside the item line, not the batch).
 					"account": _exact(line, "LEDGERNAME"),
 					"hsn": _exact(line, "GSTHSNNAME"),
+					# A Purchase Order line's due date, as Tally writes it ("1-Aug-26"); blank on anything else.
+					"due": _exact(alloc, "ORDERDUEDATE") or _exact(line, "ORDERDUEDATE"),
 				}
 			)
 	return {
@@ -611,6 +613,7 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progre
 		log.info("dry run: nothing sent to the ERP")
 		return f"Dry run: {len(fresh)} new voucher(s), nothing sent."
 	made, unplaced, ignored, already = 0, [], {}, 0
+	submitted, not_submitted = 0, []
 	new_items, new_batches = [], []
 	# Only a purchase can bring an item the ERP lacks, and only then is the stock group needed.
 	groups = tally_item_groups(cfg) if any(v["type"] in ("Purchase", "Purchase (New)", "Purchase Transit") for v in fresh) else {}
@@ -636,18 +639,23 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progre
 		new_items += res.get("newItems") or []
 		new_batches += res.get("newBatches") or []
 		already += res.get("alreadyInErp") or 0
+		submitted += res.get("submitted") or 0
+		not_submitted += res.get("notSubmitted") or []
 		unplaced += res.get("unplaced") or []
 		for why, count in (res.get("ignored") or {}).items():
 			ignored[why] = ignored.get(why, 0) + count
 		log.info("  %d/%d vouchers read and sent", done, len(fresh))
 		say(
 			f"Sent {len(batch)}: {len(res.get('created') or [])} draft(s) made, {len(res.get('unplaced') or [])} could not be placed, "
-			f"{res.get('alreadyInErp') or 0} already in the ERP.",
+			f"{res.get('alreadyInErp') or 0} already in the ERP."
+			+ (f" {res.get('submitted') or 0} submitted automatically, {len(res.get('notSubmitted') or [])} left as drafts." if res.get("submitted") or res.get("notSubmitted") else ""),
 			done=done,
 			total=len(fresh),
 		)
 		for u in (res.get("unplaced") or [])[:10]:
 			say(f"  not placed: {u['type']} {u['voucher']} -- {u['reason']}")
+		for u in (res.get("notSubmitted") or [])[:10]:
+			say(f"  left as a draft: {u['type']} {u['voucher']} ({u['name']}) -- {u['reason']}")
 	log.info("draft documents made: %d (already in the ERP %d, not placed %d)", made, already, len(unplaced))
 	if new_items or new_batches:
 		log.info("  created for review: %d new item(s), %d new batch(es)", len(new_items), len(new_batches))
@@ -657,8 +665,12 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progre
 		log.info("  left alone x%s: %s", count, why)
 	for u in unplaced[:20]:
 		log.warning("  not placed: %s %s -- %s", u["type"], u["voucher"], u["reason"])
+	for u in not_submitted[:20]:
+		log.warning("  left as a draft: %s %s (%s) -- %s", u["type"], u["voucher"], u["name"], u["reason"])
 	return (
-		f"{made} draft(s) made from {len(fresh)} new voucher(s); {len(unplaced)} could not be placed (see the log); "
+		f"{made} draft(s) made from {len(fresh)} new voucher(s)"
+		+ (f", {submitted} of them submitted automatically ({len(not_submitted)} left as drafts: see the log)" if submitted or not_submitted else "")
+		+ f"; {len(unplaced)} could not be placed (see the log); "
 		f"{len(wanted) - len(fresh)} already in the ERP; {left_alone} cancelled left alone."
 	)
 

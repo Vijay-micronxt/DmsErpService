@@ -151,3 +151,14 @@ def make_bay(code: str, bay_type: str = "main", dimensions: str = "36x8", zone: 
 		suitable_categories=categories,
 		**bay_size_kwargs(dimensions),
 	)
+
+
+def keep_drafts(test):
+	"""For the Tally import tests that look at the drafts the pull makes: "Submit automatically" is on by
+	default, which would submit them (needing real stock and ledgers) before the test could look. Tests of
+	the auto-submit itself are in test_tally_autosubmit."""
+	from unittest.mock import patch
+
+	patcher = patch("dms_erp.warehouse.tally_settings.auto_submit_types", return_value=set())
+	patcher.start()
+	test.addCleanup(patcher.stop)
