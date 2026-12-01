@@ -254,7 +254,7 @@ everyone can read.
 | `dms_erp.notifications_api.mark_notifications_read` | POST; `ids` (omit = all of the user's own); returns `{unread}` |
 | `dms_erp.approvals.api.preview_approval` | `name`; before vs after for a still-Pending amend/cancel request, nothing changed (Management only) |
 | `dms_erp.sales.dealer_portal_api.my_catalog_export` | the signed-in dealer's own catalogue as printable HTML, never priced (`dealer_catalog_api.dealer_catalog_export` is staff-only) |
-| `dms_erp.print_api.render_quotation_html` / `render_sales_order_html` / `render_purchase_order_html` | `quotation` / `order` / `purchase_order`; printable HTML built from the saved document (staff roles) |
+| `dms_erp.print_api.render_quotation_html` / `render_sales_order_html` / `render_purchase_order_html` (also inquiry, delivery note, sales invoice, purchase receipt, pickup run, route plan) | `quotation` / `order` / `purchase_order` (+ optional `print_format`); the saved document rendered with the doctype's default Print Format from ERP Desk (Frappe Standard if none is set), so editing a format in Desk changes the staff app's printout (staff roles) |
 | `dms_erp.reports.sales_reports.open_inquiries_report` / `advance_payment_pending_report` | optional `dealer` |
 | `dms_erp.reports.warehouse_reports.batch_wise_stock_report` | optional `category`, `search` |
 | `dms_erp.pricing.api.list_price_records` / `get_price_record` | landing cost + suggested price computed on the fly, never stored; `list_price_records` is paginated (`limit`/`offset`, `{items, total}`) |

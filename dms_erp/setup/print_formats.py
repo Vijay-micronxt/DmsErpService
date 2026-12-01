@@ -3,9 +3,10 @@ of print but the format is blank." Purchase Order and Sales Order are ERPNext's 
 native doctypes; printing them from the desk falls back to Frappe's generic default
 layout (no company letterhead, no sized item table) until a real Print Format is
 created for them. Created the same idempotent way as this app's custom fields/roles
-(setup_purchase/create_app_roles) -- re-run on every `bench migrate`, upsert by name
-rather than a one-time fixture, so an edit to the template here ships on the next
-migrate instead of only taking effect on a fresh install.
+(setup_purchase/create_app_roles) -- re-run on every `bench migrate`, but only when the
+format is missing: the staff app prints whatever Print Format Desk has (see print_api),
+so once created these belong to whoever edits them in Desk, and a migrate must not
+overwrite that.
 """
 
 import frappe
@@ -133,9 +134,12 @@ PRINT_FORMATS = {
 def setup_print_formats():
 	for name, spec in PRINT_FORMATS.items():
 		if frappe.db.exists("Print Format", name):
-			frappe.db.set_value(
-				"Print Format", name, {"html": spec["html"], "css": _ITEM_TABLE_CSS, "disabled": 0}, update_modified=False
-			)
+			# The html is left exactly as it is: the staff app now prints whatever Print Format Desk has, so these
+			# are the client's to edit there, and overwriting them on every migrate (as this used to) would undo
+			# their edits. Only the "Custom Format" tick is repaired: without it Frappe ignores the html and prints
+			# its own Standard layout instead, which is how these formats came to look unused ("blank").
+			if not frappe.db.get_value("Print Format", name, "custom_format"):
+				frappe.db.set_value("Print Format", name, "custom_format", 1, update_modified=False)
 			continue
 		frappe.get_doc(
 			{
@@ -144,6 +148,7 @@ def setup_print_formats():
 				"doc_type": spec["doc_type"],
 				"module": spec["module"],
 				"print_format_type": "Jinja",
+				"custom_format": 1,
 				"standard": "No",
 				"disabled": 0,
 				"html": spec["html"],
