@@ -403,6 +403,7 @@ def raise_inquiry(
 	uom: str | None = None,
 	entered_boxes: float | None = None,
 	preferred_batch_no: str | None = None,
+	customer_po: str | None = None,
 ):
 	"""BRD C.13.1 — the out-of-stock / "raise an enquiry" path. Always source="Web"
 	and always unassigned (see inquiry_api._create_inquiry's own staff-only
@@ -435,6 +436,11 @@ def raise_inquiry(
 		entered_boxes=entered_boxes,
 		preferred_batch_no=preferred_batch_no,
 	)
+	# Same optional PO number the enquiry list's send screen takes (see raise_inquiries): the single-item
+	# page now asks for it too, so a dealer enquiring on one item is not the one case that can't give a PO.
+	po_number = (customer_po or "").strip()[:140]
+	if po_number:
+		frappe.db.set_value("Inquiry", data["id"], "customer_po", po_number, update_modified=False)
 	data["orderable"] = is_visible(dealer, item)
 	for item_row in data["items"]:
 		item_row["available"] = _line_is_available(item_row["productId"], item_row["qty"], item_row["damagedStock"])
