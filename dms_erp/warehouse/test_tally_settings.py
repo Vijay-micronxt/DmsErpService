@@ -78,6 +78,46 @@ class TestSettings(FrappeTestCase):
 		with patch.dict(frappe.local.conf, {"dms_erp_tally_vouchers_enabled": 1}):
 			self.assertTrue(S.import_enabled())
 
+	# ------------------------------------------------------------ editing while the agent writes
+	def _modified(self):
+		return frappe.db.sql("select value from `tabSingles` where doctype = %s and field = 'modified'", S.SETTINGS)[0][0]
+
+	def test_what_the_agent_writes_does_not_make_an_open_form_stale(self):
+		_save()  # a saved Single has a modified time
+		opened = frappe.get_doc(S.SETTINGS)  # the form somebody has open
+		before = self._modified()
+		with patch.object(S, "now_datetime", return_value=frappe.utils.add_to_date(None, minutes=5)):
+			S.get_agent_settings("v-test")
+			S.report_progress("import", "Reading...", start=1)
+			S.report_agent_run("import", "done")
+			S.request_run("import")
+		self.assertEqual(self._modified(), before)
+		opened.import_from_days_back = 33
+		opened.save(ignore_permissions=True)  # no "Document has been modified after you have opened it"
+		self.assertEqual(frappe.db.get_single_value(S.SETTINGS, "import_from_days_back"), 33)
+
+	def test_a_save_from_an_older_form_does_not_wind_the_agents_bookkeeping_back(self):
+		_save()
+		opened = frappe.get_doc(S.SETTINGS)
+		S.get_agent_settings("dms tally agent test")
+		S.report_progress("import", "Reading vouchers 1 to 25", done=25, total=394, start=1)
+		opened.import_from_days_back = 44
+		opened.save(ignore_permissions=True)
+		now = frappe.get_doc(S.SETTINGS)
+		self.assertEqual(now.agent_version, "dms tally agent test")
+		self.assertEqual((now.import_run_state, now.import_progress_done, now.import_progress_total), ("Running", 25, 394))
+		self.assertIn("Reading vouchers 1 to 25", now.import_run_log)
+
+	def test_two_people_saving_the_settings_are_still_caught(self):
+		_save()
+		first, second = frappe.get_doc(S.SETTINGS), frappe.get_doc(S.SETTINGS)
+		first.import_from_days_back = 10
+		first.save(ignore_permissions=True)
+		second.import_from_days_back = 20
+		frappe.db.sql("update `tabSingles` set value = %s where doctype = %s and field = 'modified'", (frappe.utils.add_to_date(None, minutes=1).isoformat(sep=" "), S.SETTINGS))
+		with self.assertRaises(frappe.TimestampMismatchError):
+			second.save(ignore_permissions=True)
+
 	def test_every_voucher_type_and_document_type_is_listed_on_the_form(self):
 		doc = frappe.get_doc(S.SETTINGS)
 		doc.run_method("onload")
