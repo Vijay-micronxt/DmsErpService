@@ -894,6 +894,41 @@ def _money_party(voucher: dict, company: str):
 	return None, None
 
 
+# The ERP document a pulled voucher of each Tally type becomes, and what tells a return from an ordinary one.
+_DOCTYPE_OF = (
+	(("Delivery Note",), "Delivery Note", {}),
+	(("Sales",), "Sales Invoice", {"is_return": 0}),
+	(PURCHASE_TYPES, "Purchase Invoice", {"is_return": 0}),
+	(CREDIT_TYPES, "Sales Invoice", {"is_return": 1}),
+	(DEBIT_TYPES, "Purchase Invoice", {"is_return": 1}),
+	(RECEIPT_TYPES + PAYMENT_TYPES, "Payment Entry", {}),
+	(CONTRA_TYPES, "Journal Entry", {}),
+	(PURCHASE_ORDER_TYPES, "Purchase Order", {}),
+)
+
+
+def _same_tally_number(vtype: str, number: str):
+	"""(doctype, name, why) of an ERP document that already carries this Tally voucher number, or None.
+
+	A voucher entered into the ERP by hand or through the Data Import tool (from an Excel file of Tally's vouchers)
+	has the Tally voucher type and number on it but not Tally's own voucher id, and the id is what the pull
+	recognises a voucher by. Without this it would make a second copy of every such document the first time it reads
+	the Tally that holds them. A voucher number is unique within its type and financial year (it ends in "26-27"),
+	so the same number on the same kind of document is the same voucher. The id is then remembered on that document
+	(see _stamp), so later runs find it by id."""
+	if not number:
+		return None
+	for types, doctype, extra in _DOCTYPE_OF:
+		if vtype in types:
+			if not frappe.get_meta(doctype).has_field("tally_voucher_no"):
+				return None
+			name = frappe.db.get_value(doctype, {"tally_voucher_no": number, "docstatus": ["<", 2], **extra}, "name")
+			if name:
+				return doctype, name, f"it already carries Tally {vtype} number {number} (entered without Tally's id, for instance by Excel import)"
+			return None
+	return None
+
+
 def _sent_by_erp(vtype: str, number: str, reference: str, day):
 	"""(doctype, name, why) when this purchase, note, receipt, payment or contra is the voucher the ERP itself sent to
 	Tally (see tally_push_docs): Tally numbered it and the ERP stored that number (tally_synced_voucher_no) for the
@@ -935,6 +970,8 @@ def already_in_erp(voucher: dict, company: str | None = None):
 	- A Sales voucher or Delivery Note the ERP itself sent: Tally numbered it and the ERP stored that number
 	  (tally_synced_voucher_no), so the same number on the same day is the same voucher; or the voucher's
 	  Reference is the name of an ERP document that has a Tally sync state.
+	- A document already carrying this Tally voucher number but not its id (typed in by hand or imported from Excel):
+	  the same number on the same kind of document is the same voucher (_same_tally_number).
 	- A receipt or payment typed in both places: same dealer or supplier, same amount, same date, and the
 	  same cheque / transfer number (or the voucher number when it has none).
 	- A purchase: same supplier and the same supplier bill number (what ERPNext itself refuses a second of).
@@ -962,11 +999,14 @@ def already_in_erp(voucher: dict, company: str | None = None):
 			if found.docstatus == 2:
 				why += "; that ERP document was cancelled, so cancel this voucher in Tally by hand (it is not made again)"
 			return doctype, found.name, why
-		return None
+		return _same_tally_number(vtype, number)
 
 	sent = _sent_by_erp(vtype, number, reference, day)
 	if sent:
 		return sent
+	same = _same_tally_number(vtype, number)
+	if same:
+		return same
 
 	if vtype in PURCHASE_TYPES:
 		supplier = _party("Supplier", party_name)

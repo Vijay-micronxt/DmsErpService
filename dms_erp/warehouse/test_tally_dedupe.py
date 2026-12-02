@@ -56,9 +56,10 @@ class TestAlreadyInTheErp(FrappeTestCase):
 			return V.receive_tally_vouchers(vouchers, company=self.company)
 
 	def _erp_typed(self, out, **values):
-		"""Turn the first draft the import made into one 'typed in the ERP': no Tally id, as a person would have made it."""
+		"""Turn the first draft the import made into one 'typed in the ERP': no Tally id and no Tally voucher number, as a
+		person would have made it."""
 		made = out["created"][0]
-		frappe.db.set_value(made["doctype"], made["name"], {"tally_guid": None, **values}, update_modified=False)
+		frappe.db.set_value(made["doctype"], made["name"], {"tally_guid": None, "tally_voucher_no": None, "tally_voucher_type": None, **values}, update_modified=False)
 		return made["doctype"], made["name"]
 
 	def _log(self, **filters):
@@ -73,6 +74,33 @@ class TestAlreadyInTheErp(FrappeTestCase):
 		self.assertEqual((again["matchedExisting"][0]["doctype"], again["matchedExisting"][0]["name"]), (dt, name))
 		self.assertEqual(self._log(reference_name=name)["status"], "Skipped")
 		self.assertIn("not made again", self._log(reference_name=name)["message"])
+
+	# ---------------------------------------------------------------- imported by hand or from Excel: a number but no Tally id
+	def test_a_sale_carrying_the_tally_number_but_no_tally_id_is_not_made_again_and_gets_the_id_remembered(self):
+		first = self._run([_voucher("Sales", [_row()], number="PI/05342/26-27")])
+		dt, name = self._erp_typed(first, tally_voucher_type="Sales", tally_voucher_no="PI/05342/26-27")
+		again = self._run([_voucher("Sales", [_row()], number="PI/05342/26-27", date=DAY)])
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+		self.assertEqual((again["matchedExisting"][0]["doctype"], again["matchedExisting"][0]["name"]), (dt, name))
+		self.assertIn("without Tally's id", again["matchedExisting"][0]["why"])
+		self.assertEqual(self._log(reference_name=name)["status"], "Skipped")
+		self.assertTrue(frappe.db.get_value(dt, name, "tally_guid"))  # remembered, so the next run finds it by id
+
+	def test_a_different_number_is_a_different_sale_and_a_return_is_not_mistaken_for_an_invoice(self):
+		first = self._run([_voucher("Sales", [_row()], number="X-IMP-1")])
+		self._erp_typed(first, tally_voucher_type="Sales", tally_voucher_no="PI/05343/26-27")
+		other = self._run([_voucher("Sales", [_row()], number="PI/05344/26-27", date=DAY)])
+		self.assertEqual(len(other["created"]), 1)
+		note = V._same_tally_number("Credit Note", "PI/05343/26-27")  # a credit note is a return, the invoice is not
+		self.assertIsNone(note)
+
+	def test_the_same_number_is_found_for_a_purchase_and_a_delivery_note_too(self):
+		purchase = self._run([_voucher("Purchase", [_row(account="TV Purchase")], number="X-IMP-2")])
+		pdt, pname = self._erp_typed(purchase, tally_voucher_type="Purchase", tally_voucher_no="214/26-27")
+		self.assertEqual(V._same_tally_number("Purchase (New)", "214/26-27")[:2], (pdt, pname))
+		note = self._run([_voucher("Delivery Note", [_row()], number="X-IMP-3")])
+		ndt, nname = self._erp_typed(note, tally_voucher_type="Delivery Note", tally_voucher_no="4402/26-27")
+		self.assertEqual(V._same_tally_number("Delivery Note", "4402/26-27")[:2], (ndt, nname))
 
 	def test_the_same_number_in_another_month_or_a_different_number_is_a_different_voucher(self):
 		first = self._run([_voucher("Sales", [_row()], number="X-2")])
