@@ -1,6 +1,7 @@
 """Tally Sync Settings: one place where staff decide what moves between Tally and the ERP.
 
-    Tally -> ERP   ON by default.  Makes DRAFT documents; nothing is submitted for anyone.
+    Tally -> ERP   ON by default.  Makes a draft per voucher and submits it for the types ticked "Submit
+                   automatically" (all of them by default); a refused one stays a draft.
     ERP -> Tally   OFF by default. When on, every submitted document of the ticked types goes
                    to Tally automatically, from the "only documents dated from" day on.
 
@@ -68,13 +69,13 @@ DEFAULT_IMPORT_TYPES = IMPORT_VOUCHER_TYPES[:-4]
 # Only a "built" type can be switched on; the rest are listed so staff can see what is planned.
 PUSH_REGISTRY = [
 	("Sales Invoice", True),
-	("Credit Note", False),
+	("Credit Note", True),
 	("Delivery Note", True),
-	("Payment Entry", False),
-	("Purchase Invoice", False),
-	("Purchase Receipt", False),
-	("Stock Entry", False),
-	("Journal Entry", False),
+	("Payment Entry", True),
+	("Purchase Invoice", True),
+	("Purchase Receipt", True),
+	("Stock Entry", True),
+	("Journal Entry", True),
 ]
 # The ERP doctype behind each type, and the field every such document gets to carry its sync state.
 PUSH_DOCTYPE = {"Credit Note": "Sales Invoice"}
@@ -214,7 +215,7 @@ def import_schedule() -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def get_agent_settings(agent_version: str | None = None):
-	"""What the agent should do now. Also its heartbeat: staff see "Agent last seen" on the settings form."""
+	"""What the agent should do now. Also its heartbeat: staff see "Tally last seen" on the settings form."""
 	frappe.only_for(SYNC_ROLES)
 	frappe.db.set_single_value(SETTINGS, {"agent_last_seen": now_datetime(), "agent_version": (agent_version or "")[:60]})
 	return {

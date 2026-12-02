@@ -83,8 +83,15 @@ class TestQueueRules(FrappeTestCase):
 		self.assertEqual(self._queue(_doc(tally_voucher_no="PI/04189/26-27"))["tally_sync_status"], "Skipped")
 		self.assertEqual(self._queue(_doc(tally_guid="abc-123"))["tally_sync_status"], "Skipped")
 
-	def test_credit_note_is_skipped(self):
-		self.assertEqual(self._queue(_doc(is_return=1))["tally_sync_status"], "Skipped")
+	def test_a_credit_note_is_queued_like_an_invoice_when_its_own_switch_is_on(self):
+		self.assertEqual(self._queue(_doc(is_return=1))["tally_sync_status"], "Pending")
+
+	def test_a_credit_note_is_left_alone_when_the_credit_note_switch_is_off(self):
+		with patch.object(T, "_credit_on", return_value=False):
+			self.assertIsNone(self._queue(_doc(is_return=1)))
+
+	def test_a_credit_note_that_came_from_tally_is_never_sent_back(self):
+		self.assertEqual(self._queue(_doc(is_return=1, tally_voucher_no="CN/0001/26-27"))["tally_sync_status"], "Skipped")
 
 
 class _Invoice:

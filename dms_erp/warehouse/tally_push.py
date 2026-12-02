@@ -22,6 +22,7 @@ from frappe.utils import cint, getdate, now_datetime
 
 from dms_erp.sales import tally_sync
 from dms_erp.sales.tally_sync import TallyMappingError
+from dms_erp.warehouse import tally_push_docs
 from dms_erp.warehouse import tally_settings as ts
 
 SYNC_ROLES = ts.SYNC_ROLES
@@ -162,7 +163,7 @@ def get_pending_documents(limit: int = 20):
 	out = []
 	if ts.push_enabled(DN):
 		out += _pending_delivery_notes(limit)
-	if tally_sync._on():
+	if tally_sync._on() or tally_sync._credit_on():
 		for inv in tally_sync.get_pending_invoices(limit):
 			out.append(
 				{
@@ -175,6 +176,9 @@ def get_pending_documents(limit: int = 20):
 					"voucher_xml": inv["voucher_xml"],
 				}
 			)
+	# Purchases, receipts, payments, journals and stock transfers go after the sales documents (a payment settles
+	# an invoice that must already be in Tally).
+	out += tally_push_docs.pending_documents(limit)
 	return out
 
 
@@ -213,6 +217,8 @@ def report_result(doctype: str, name: str, ok, tally_voucher_no: str | None = No
 	frappe.only_for(SYNC_ROLES)
 	if doctype == "Sales Invoice":
 		return tally_sync.report_sync_result(name, ok, tally_voucher_no, error)
+	if doctype in tally_push_docs.ADAPTERS:
+		return tally_push_docs.report(doctype, name, ok, tally_voucher_no, error)
 	if doctype != DN:
 		frappe.throw(_("{0} is not sent to Tally.").format(doctype), frappe.ValidationError)
 	if not ts.push_enabled(DN):

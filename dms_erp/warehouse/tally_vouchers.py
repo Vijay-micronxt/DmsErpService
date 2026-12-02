@@ -894,6 +894,37 @@ def _money_party(voucher: dict, company: str):
 	return None, None
 
 
+def _sent_by_erp(vtype: str, number: str, reference: str, day):
+	"""(doctype, name, why) when this purchase, note, receipt, payment or contra is the voucher the ERP itself sent to
+	Tally (see tally_push_docs): Tally numbered it and the ERP stored that number (tally_synced_voucher_no) for the
+	same month, or its Reference is the name of an ERP document that has a Tally sync state (that is what the ERP puts
+	in Reference). A document cancelled in the ERP since still counts, and says so."""
+	if vtype in PURCHASE_TYPES:
+		doctype, extra = "Purchase Invoice", {"is_return": 0}
+	elif vtype in CREDIT_TYPES:
+		doctype, extra = "Sales Invoice", {"is_return": 1}
+	elif vtype in DEBIT_TYPES:
+		doctype, extra = "Purchase Invoice", {"is_return": 1}
+	elif vtype in MONEY_TYPES:
+		doctype, extra = "Payment Entry", {}
+	else:
+		return None
+	meta = frappe.get_meta(doctype)
+	found, why = None, ""
+	if meta.has_field("tally_synced_voucher_no") and number:
+		window = ["between", [get_first_day(day), get_last_day(day)]] if day else ["is", "set"]
+		found = frappe.db.get_value(doctype, {"tally_synced_voucher_no": number, "posting_date": window, **extra}, ["name", "docstatus"], as_dict=True)
+		why = f"it is the voucher the ERP sent as Tally {vtype} {number}"
+	if not found and reference and meta.has_field("tally_sync_status"):
+		found = frappe.db.get_value(doctype, {"name": reference, "tally_sync_status": ["in", ["Pending", "Synced", "Failed"]], **extra}, ["name", "docstatus"], as_dict=True)
+		why = "its Reference is an ERP document sent to Tally"
+	if not found:
+		return None
+	if found.docstatus == 2:
+		why += "; that ERP document was cancelled, so cancel this voucher in Tally by hand (it is not made again)"
+	return doctype, found.name, why
+
+
 def already_in_erp(voucher: dict, company: str | None = None):
 	"""(doctype, name, why) of the ERP document this Tally voucher already IS, or None.
 
@@ -932,6 +963,10 @@ def already_in_erp(voucher: dict, company: str | None = None):
 				why += "; that ERP document was cancelled, so cancel this voucher in Tally by hand (it is not made again)"
 			return doctype, found.name, why
 		return None
+
+	sent = _sent_by_erp(vtype, number, reference, day)
+	if sent:
+		return sent
 
 	if vtype in PURCHASE_TYPES:
 		supplier = _party("Supplier", party_name)

@@ -50,7 +50,7 @@ its Tally voucher id): it lists the year's vouchers (ids and headings only, ~13 
 which it does not hold, reads only those in full (~4 s each, with their tax lines, party and
 sales/purchase ledger) and sends them to `dms_erp.warehouse.tally_vouchers.receive_tally_vouchers`,
 which makes one **draft** document per voucher, shaped like the migrated ones. Off until the site
-key `dms_erp_tally_vouchers_enabled` is set. Nothing is submitted; a person checks and submits.
+key `dms_erp_tally_vouchers_enabled` is set. A voucher type ticked "Submit automatically" (all by default) is submitted straight away; one the ERP refuses stays a draft for a person to check and submit.
 
 | Tally voucher | ERP draft | Stock |
 |---|---|---|
@@ -144,7 +144,7 @@ what they say, so what moves, when and in which direction is changed in the ERP,
 | Pull vouchers from Tally into the ERP | **on** (the four Purchase Order types are listed but **off** until ticked: tick them, run once from the start of the year to catch up every PO, then untick) | Makes drafts, then submits them: **Submit automatically** is ticked for every voucher type by default (untick a type to keep its drafts for review). A ticked type is submitted right after its draft is made, in date order; if ERPNext refuses (for example negative stock) the draft is kept and the reason is in the log. Look back N days, which voucher types, and when (daily, weekly or every few minutes between hours). |
 | Send ERP documents to Tally | **off** | When on, every submitted document of the ticked types goes to Tally by itself, from "only documents dated from" (set to the day you switch it on, so history is never sent). Only types that are built can be ticked; the rest are listed as "Not built yet". |
 | Run now / Sync now buttons | | The ERP cannot call Tally, so a button leaves a request the agent finds on its next look (within about a minute). |
-| Agent last seen | | The agent's heartbeat: red when it has not checked in for 5 minutes. |
+| Tally last seen | | When the program on the Tally PC last checked in: "Tally is not connected" (red) when it has not for 5 minutes. |
 | Two result sections + Tally Sync Log | | Every voucher / document: Success, Failed, Not placed or Skipped, with the reason, the ERP document and the Tally voucher. One row per voucher, updated on each try, so a voucher that cannot be placed does not bury the log; a later success replaces the failure. Successes and skips are cleared after 90 days, failures stay until fixed. |
 
 **Already there? Then it is not made or sent again.** The same transaction must never exist twice, whichever
@@ -165,8 +165,41 @@ road it takes:
   swallow a real second invoice; those need a person (the reply and the log show nothing for them, so keep to one place
   per document type where you can).
 
-**What can be sent today (ERP to Tally):** Sales Invoice and Delivery Note. Every other type is listed on the form as
+**What can be sent today (ERP to Tally):** Sales Invoice, Delivery Note, Credit Note (a Sales Invoice return), Payment
+Entry, Purchase Invoice (a return goes as a Debit Note), Purchase Receipt, Journal Entry and Stock Entry (a transfer
+between godowns). A type is ticked on the form; one that cannot be sent (should a future one be listed first) shows
 "Not built yet" and cannot be ticked.
+
+Each of the newer types (all in `warehouse/tally_push_docs.py`) goes to Tally as:
+
+| ERP document | Tally voucher | Notes |
+|---|---|---|
+| Credit Note (Sales Invoice return) | Credit Note | stock back in, taxes, the dealer's bill settled *Agst Ref* against the original invoice |
+| Payment Entry, Receive / Pay | Bank or Cash Receipt / Payment | the party line carries one *Agst Ref* bill per invoice paid; the rest goes on account as a new bill named after the entry; bank lines carry the reference no. and date |
+| Payment Entry, Internal Transfer | Contra | |
+| Purchase Invoice | Purchase (New) | stock lines with batch, the purchase ledger, input tax; the supplier's invoice number is the bill name and is in the narration. Without stock: an accounting voucher |
+| Purchase Invoice return | Debit Note | settles the supplier's bill |
+| Purchase Receipt | Receipt Note | each batch carries the receipt's name as its tracking number; a Purchase voucher raised against it names that number and moves no stock again |
+| Journal Entry | Journal | a party line carries a bill |
+| Stock Entry (Material Transfer) | Stock Journal | out of the source godown, into the target, batch by batch; receipts, issues and manufacturing are Skipped |
+
+- The voucher's Reference is always the ERP document's name; that is how a voucher is found again and never sent twice
+  (the supplier's invoice number therefore is not in Tally's Reference field).
+- A payment, credit note or debit note that settles an invoice **waits** (stays Pending) until that invoice is in Tally;
+  one against an invoice that never will be goes on account. Documents go in this order in a pass: Delivery Notes, Sales
+  Invoices and Credit Notes, Purchase Receipts, Purchase Invoices, Stock Entries, Journal Entries, Payment Entries.
+- Not sent, and marked Failed with the reason: a payment with deductions or taxes, in two currencies, or to a party that
+  is not a customer or supplier; a purchase mixing stock and non-stock lines or booked to the holding account; a stock line
+  with no batch. A line with no purchase ledger takes the item's, then its group's, then the company's default expense
+  account, then the site key `dms_erp_tally_purchase_account`.
+- Voucher type names can be changed with site keys: `dms_erp_tally_purchase_voucher_type`, `..._credit_note_voucher_type`,
+  `..._debit_note_voucher_type`, `..._receipt_note_voucher_type`, `..._journal_voucher_type`, `..._stock_journal_voucher_type`.
+- Pulling a voucher the ERP sent back is skipped for all of these (matched on the number Tally gave it, or the Reference).
+
+Verified in Tally (Pacific Inc, local): 13 documents (an invoice, a receipt against it, three more receipts and
+payments, a contra, a credit note, a purchase with a new batch, a debit note, a receipt note and the purchase billed from
+it, a journal, a stock transfer) created with the right ledgers, signs, bills and stock; the stock matched the ERP batch
+by batch (the purchase billed from the receipt did not count the stock twice); pulling them back made nothing new.
 
 - **Delivery Note** goes to Tally as the same item voucher as a sale (items with godown and batch, the sales ledger,
   tax and party lines) but marked *not an invoice*, with a **tracking number** on every batch. Tally numbers the voucher

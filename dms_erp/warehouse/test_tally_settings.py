@@ -84,7 +84,7 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual([r.voucher_type for r in doc.import_types], list(S.IMPORT_VOUCHER_TYPES))
 		self.assertEqual([r.document_type for r in doc.push_types], [label for label, _ in S.PUSH_REGISTRY])
 		by_type = {r.document_type: r.availability for r in doc.push_types}
-		self.assertEqual((by_type["Sales Invoice"], by_type["Delivery Note"], by_type["Payment Entry"]), ("Ready", "Ready", "Not built yet"))
+		self.assertEqual(set(by_type.values()), {"Ready"})  # every type listed can be sent now
 
 	def test_only_the_ticked_voucher_types_are_pulled(self):
 		doc = frappe.get_doc(S.SETTINGS)
@@ -105,9 +105,11 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual(S.enabled_push_types(), ["Sales Invoice"])
 
 	def test_a_type_that_is_not_built_cannot_be_switched_on(self):
-		doc = _save(erp_to_tally_enabled=1)
-		with self.assertRaises(frappe.ValidationError):
-			_tick(doc, "Payment Entry")
+		not_built = [(label, False if label == "Payment Entry" else built) for label, built in S.PUSH_REGISTRY]
+		with patch.object(S, "PUSH_REGISTRY", not_built):
+			doc = _save(erp_to_tally_enabled=1)
+			with self.assertRaises(frappe.ValidationError):
+				_tick(doc, "Payment Entry")
 
 	def test_a_ticked_type_sends_nothing_while_the_main_switch_is_off(self):
 		doc = _save(erp_to_tally_enabled=1)
@@ -285,13 +287,14 @@ class TestSettings(FrappeTestCase):
 			T.on_submit(ticked)
 		self.assertEqual(setter.call_args.kwargs["tally_sync_status"], "Pending")
 
-	def test_an_invoice_that_came_from_tally_or_a_credit_note_is_skipped_and_logged(self):
+	def test_an_invoice_or_credit_note_that_came_from_tally_is_skipped_and_logged(self):
 		self._on()
+		_tick(_save(), "Credit Note")
 		with patch.object(T, "_set") as setter:
 			T.on_submit(_invoice(tally_guid="abc"))
 		self.assertEqual(setter.call_args.kwargs["tally_sync_status"], "Skipped")
 		with patch.object(T, "_set"):
-			T.on_submit(_invoice(is_return=1, name="SINV-RET-1"))
+			T.on_submit(_invoice(is_return=1, name="SINV-RET-1", tally_guid="g-ret"))
 		self.assertEqual(frappe.db.get_value(S.LOG, {"reference_name": "SINV-RET-1"}, "status"), "Skipped")
 
 	def test_a_problem_in_the_sync_never_stops_an_invoice_being_saved(self):

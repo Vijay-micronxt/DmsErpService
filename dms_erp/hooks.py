@@ -64,6 +64,32 @@ doc_events = {
 		"on_update_after_submit": "dms_erp.warehouse.tally_push.on_update_after_submit",
 		"on_cancel": "dms_erp.warehouse.tally_push.on_cancel",
 	},
+	# The other document types that can be sent to Tally (one adapter each, see warehouse/tally_push_docs.py).
+	"Payment Entry": {
+		"on_submit": "dms_erp.warehouse.tally_push_docs.on_submit",
+		"on_update_after_submit": "dms_erp.warehouse.tally_push_docs.on_update_after_submit",
+		"on_cancel": "dms_erp.warehouse.tally_push_docs.on_cancel",
+	},
+	"Purchase Invoice": {
+		"on_submit": "dms_erp.warehouse.tally_push_docs.on_submit",
+		"on_update_after_submit": "dms_erp.warehouse.tally_push_docs.on_update_after_submit",
+		"on_cancel": "dms_erp.warehouse.tally_push_docs.on_cancel",
+	},
+	"Purchase Receipt": {
+		"on_submit": "dms_erp.warehouse.tally_push_docs.on_submit",
+		"on_update_after_submit": "dms_erp.warehouse.tally_push_docs.on_update_after_submit",
+		"on_cancel": "dms_erp.warehouse.tally_push_docs.on_cancel",
+	},
+	"Journal Entry": {
+		"on_submit": "dms_erp.warehouse.tally_push_docs.on_submit",
+		"on_update_after_submit": "dms_erp.warehouse.tally_push_docs.on_update_after_submit",
+		"on_cancel": "dms_erp.warehouse.tally_push_docs.on_cancel",
+	},
+	"Stock Entry": {
+		"on_submit": "dms_erp.warehouse.tally_push_docs.on_submit",
+		"on_update_after_submit": "dms_erp.warehouse.tally_push_docs.on_update_after_submit",
+		"on_cancel": "dms_erp.warehouse.tally_push_docs.on_cancel",
+	},
 	"Quotation": {
 		"before_submit": "dms_erp.sales.quotation_api.guard_native_submit",
 		# A quotation made from an inquiry that has a Dealer Purchase Order belongs to it.
