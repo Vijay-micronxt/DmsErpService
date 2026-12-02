@@ -58,10 +58,16 @@ class TestQueueRules(FrappeTestCase):
 	"""What decides whether an invoice is sent at all -- opt-in, submitted only, never
 	back to Tally what came from Tally (the loop guard), never twice."""
 
-	def _queue(self, doc):
+	def _queue(self, doc, invoices_on=True, credit_notes_on=True):
 		# These rules are about the per-invoice tick; the automatic path (Tally Sync Settings) is covered in
-		# warehouse/test_tally_settings.py, so it is held off here whatever the site's settings happen to be.
-		with patch.object(T, "_set") as setter, patch.object(T.tally_settings, "auto_push_applies", return_value=False):
+		# warehouse/test_tally_settings.py, so it is held off here, and the two switches are given rather than read,
+		# whatever the site's settings happen to be.
+		with (
+			patch.object(T, "_set") as setter,
+			patch.object(T.tally_settings, "auto_push_applies", return_value=False),
+			patch.object(T, "_on", return_value=invoices_on),
+			patch.object(T, "_credit_on", return_value=credit_notes_on),
+		):
 			T._queue_if_requested(doc, {"tally_sync_status": doc.get("tally_sync_status")})
 		return setter.call_args.kwargs if setter.called else None
 
@@ -83,8 +89,15 @@ class TestQueueRules(FrappeTestCase):
 		self.assertEqual(self._queue(_doc(tally_voucher_no="PI/04189/26-27"))["tally_sync_status"], "Skipped")
 		self.assertEqual(self._queue(_doc(tally_guid="abc-123"))["tally_sync_status"], "Skipped")
 
-	def test_credit_note_is_skipped(self):
-		self.assertEqual(self._queue(_doc(is_return=1))["tally_sync_status"], "Skipped")
+	def test_a_credit_note_is_queued_like_an_invoice_when_its_own_switch_is_on(self):
+		self.assertEqual(self._queue(_doc(is_return=1))["tally_sync_status"], "Pending")
+
+	def test_a_credit_note_is_left_alone_when_the_credit_note_switch_is_off(self):
+		self.assertIsNone(self._queue(_doc(is_return=1), credit_notes_on=False))
+		self.assertEqual(self._queue(_doc(), credit_notes_on=False)["tally_sync_status"], "Pending")  # invoices are a separate switch
+
+	def test_a_credit_note_that_came_from_tally_is_never_sent_back(self):
+		self.assertEqual(self._queue(_doc(is_return=1, tally_voucher_no="CN/0001/26-27"))["tally_sync_status"], "Skipped")
 
 
 class _Invoice:

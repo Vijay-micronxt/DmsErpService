@@ -78,13 +78,53 @@ class TestSettings(FrappeTestCase):
 		with patch.dict(frappe.local.conf, {"dms_erp_tally_vouchers_enabled": 1}):
 			self.assertTrue(S.import_enabled())
 
+	# ------------------------------------------------------------ editing while the agent writes
+	def _modified(self):
+		return frappe.db.sql("select value from `tabSingles` where doctype = %s and field = 'modified'", S.SETTINGS)[0][0]
+
+	def test_what_the_agent_writes_does_not_make_an_open_form_stale(self):
+		_save()  # a saved Single has a modified time
+		opened = frappe.get_doc(S.SETTINGS)  # the form somebody has open
+		before = self._modified()
+		with patch.object(S, "now_datetime", return_value=frappe.utils.add_to_date(None, minutes=5)):
+			S.get_agent_settings("v-test")
+			S.report_progress("import", "Reading...", start=1)
+			S.report_agent_run("import", "done")
+			S.request_run("import")
+		self.assertEqual(self._modified(), before)
+		opened.import_from_days_back = 33
+		opened.save(ignore_permissions=True)  # no "Document has been modified after you have opened it"
+		self.assertEqual(frappe.db.get_single_value(S.SETTINGS, "import_from_days_back"), 33)
+
+	def test_a_save_from_an_older_form_does_not_wind_the_agents_bookkeeping_back(self):
+		_save()
+		opened = frappe.get_doc(S.SETTINGS)
+		S.get_agent_settings("dms tally agent test")
+		S.report_progress("import", "Reading vouchers 1 to 25", done=25, total=394, start=1)
+		opened.import_from_days_back = 44
+		opened.save(ignore_permissions=True)
+		now = frappe.get_doc(S.SETTINGS)
+		self.assertEqual(now.agent_version, "dms tally agent test")
+		self.assertEqual((now.import_run_state, now.import_progress_done, now.import_progress_total), ("Running", 25, 394))
+		self.assertIn("Reading vouchers 1 to 25", now.import_run_log)
+
+	def test_two_people_saving_the_settings_are_still_caught(self):
+		_save()
+		first, second = frappe.get_doc(S.SETTINGS), frappe.get_doc(S.SETTINGS)
+		first.import_from_days_back = 10
+		first.save(ignore_permissions=True)
+		second.import_from_days_back = 20
+		frappe.db.sql("update `tabSingles` set value = %s where doctype = %s and field = 'modified'", (frappe.utils.add_to_date(None, minutes=1).isoformat(sep=" "), S.SETTINGS))
+		with self.assertRaises(frappe.TimestampMismatchError):
+			second.save(ignore_permissions=True)
+
 	def test_every_voucher_type_and_document_type_is_listed_on_the_form(self):
 		doc = frappe.get_doc(S.SETTINGS)
 		doc.run_method("onload")
 		self.assertEqual([r.voucher_type for r in doc.import_types], list(S.IMPORT_VOUCHER_TYPES))
 		self.assertEqual([r.document_type for r in doc.push_types], [label for label, _ in S.PUSH_REGISTRY])
 		by_type = {r.document_type: r.availability for r in doc.push_types}
-		self.assertEqual((by_type["Sales Invoice"], by_type["Delivery Note"], by_type["Payment Entry"]), ("Ready", "Ready", "Not built yet"))
+		self.assertEqual(set(by_type.values()), {"Ready"})  # every type listed can be sent now
 
 	def test_only_the_ticked_voucher_types_are_pulled(self):
 		doc = frappe.get_doc(S.SETTINGS)
@@ -105,9 +145,11 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual(S.enabled_push_types(), ["Sales Invoice"])
 
 	def test_a_type_that_is_not_built_cannot_be_switched_on(self):
-		doc = _save(erp_to_tally_enabled=1)
-		with self.assertRaises(frappe.ValidationError):
-			_tick(doc, "Payment Entry")
+		not_built = [(label, False if label == "Payment Entry" else built) for label, built in S.PUSH_REGISTRY]
+		with patch.object(S, "PUSH_REGISTRY", not_built):
+			doc = _save(erp_to_tally_enabled=1)
+			with self.assertRaises(frappe.ValidationError):
+				_tick(doc, "Payment Entry")
 
 	def test_a_ticked_type_sends_nothing_while_the_main_switch_is_off(self):
 		doc = _save(erp_to_tally_enabled=1)
@@ -285,13 +327,14 @@ class TestSettings(FrappeTestCase):
 			T.on_submit(ticked)
 		self.assertEqual(setter.call_args.kwargs["tally_sync_status"], "Pending")
 
-	def test_an_invoice_that_came_from_tally_or_a_credit_note_is_skipped_and_logged(self):
+	def test_an_invoice_or_credit_note_that_came_from_tally_is_skipped_and_logged(self):
 		self._on()
+		_tick(_save(), "Credit Note")
 		with patch.object(T, "_set") as setter:
 			T.on_submit(_invoice(tally_guid="abc"))
 		self.assertEqual(setter.call_args.kwargs["tally_sync_status"], "Skipped")
 		with patch.object(T, "_set"):
-			T.on_submit(_invoice(is_return=1, name="SINV-RET-1"))
+			T.on_submit(_invoice(is_return=1, name="SINV-RET-1", tally_guid="g-ret"))
 		self.assertEqual(frappe.db.get_value(S.LOG, {"reference_name": "SINV-RET-1"}, "status"), "Skipped")
 
 	def test_a_problem_in_the_sync_never_stops_an_invoice_being_saved(self):

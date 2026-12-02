@@ -102,19 +102,74 @@ function run_now(frm, direction) {
 	});
 }
 
+// Frappe puts the site's time zone ("Asia/Kolkata") under every date-time field unless the field says
+// hide_timezone. These fields show the site's own time, which is the one staff expect, so the note is only noise.
+// A field's own description is kept; only the zone line is taken out. (A field cannot carry this in its JSON:
+// hide_timezone is read from the form control, not stored on the field.)
+function hide_timezone_hint(frm, fieldnames) {
+	fieldnames.forEach((name) => {
+		const control = frm.fields_dict[name];
+		if (!control) return;
+		control.df.hide_timezone = 1;
+		const zone = control.get_user_time_zone ? control.get_user_time_zone() : "";
+		const own = (control.df.description || "")
+			.split("<br>")
+			.filter((part) => part.trim() && part.trim() !== zone)
+			.join("<br>");
+		control.df.description = own || "";
+		control.$wrapper.find(".help-box").html(own ? __(own, null, control.df.parent) : "");
+		control._description = control.df.description;
+	});
+}
+
+// An editable grid shows each cell as plain text until its row is clicked, so the first click on a tick box only
+// switched the row into editing and the second click ticked it: two clicks for every box on this page. These two
+// tables are nothing but tick boxes, so a click on one ticks or unticks it at once.
+function tick_with_one_click(frm) {
+	frappe.dom.set_style(
+		`[data-fieldname="import_types"] .grid-static-col .static-area input[type=checkbox],
+		[data-fieldname="push_types"] .grid-static-col .static-area input[type=checkbox] { pointer-events: none; }
+		[data-fieldname="import_types"] .grid-static-col .static-area,
+		[data-fieldname="push_types"] .grid-static-col .static-area { cursor: pointer; }`,
+		"tally-sync-one-click"
+	);
+	["import_types", "push_types"].forEach((table) => {
+		const field = frm.fields_dict[table];
+		if (!field || !field.grid || field.grid.one_click_ticks) return;
+		field.grid.one_click_ticks = true;
+		// In the capture phase, so it runs before the row's own click handler turns the row into inputs.
+		field.grid.wrapper[0].addEventListener(
+			"click",
+			(event) => {
+				const cell = $(event.target).closest(".grid-static-col");
+				const row = $(event.target).closest(".grid-row").data("grid_row");
+				if (!cell.length || !row || !row.doc || !cell.find(".static-area:visible").length) return;
+				const fieldname = cell.attr("data-fieldname");
+				const df = field.grid.get_docfield(fieldname);
+				if (!df || df.fieldtype !== "Check" || df.read_only) return;
+				event.stopPropagation();
+				event.preventDefault();
+				if (table === "push_types" && fieldname === "enabled" && row.doc.availability === "Not built yet" && !cint(row.doc.enabled)) {
+					frappe.show_alert({ message: __("{0} cannot be sent to Tally yet: it is not built.", [row.doc.document_type]), indicator: "orange" });
+					return;
+				}
+				frappe.model.set_value(row.doc.doctype, row.doc.name, fieldname, cint(row.doc[fieldname]) ? 0 : 1);
+				row.refresh_field(fieldname);
+			},
+			true
+		);
+	});
+}
+
 frappe.ui.form.on("Tally Sync Settings", {
 	refresh(frm) {
+		tick_with_one_click(frm);
+		hide_timezone_hint(frm, ["agent_last_seen", "import_last_run", "push_last_run"]);
 		const stale = !frm.doc.agent_last_seen || moment().diff(moment(frm.doc.agent_last_seen), "minutes") > 5;
-		if (stale) {
-			frm.dashboard.set_headline_alert(
-				frm.doc.agent_last_seen
-					? __("The Tally PC program last checked in {0}. Nothing will move until it runs again.", [frappe.datetime.comment_when(frm.doc.agent_last_seen)])
-					: __("The Tally PC program has never checked in. Start it on the Tally PC (agent.py --service)."),
-				"red"
-			);
-		} else {
-			frm.dashboard.set_headline_alert(__("The Tally PC program is running (last checked in {0}).", [frappe.datetime.comment_when(frm.doc.agent_last_seen)]), "green");
-		}
+		// Connected means the program on the Tally PC has checked in within the last 5 minutes; "Tally last seen"
+		// below says exactly when.
+		frm.dashboard.clear_headline(); // set_headline_alert adds a banner each time; an old "not connected" must not stay under a new "connected"
+		frm.dashboard.set_headline_alert(stale ? __("Tally is not connected.") : __("Tally is connected."), stale ? "red" : "green");
 		if (!frm.is_dirty()) {
 			if (cint(frm.doc.tally_to_erp_enabled)) {
 				frm.add_custom_button(__("Run now"), () => run_now(frm, "import"), __("Tally to ERP"));

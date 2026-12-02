@@ -17,19 +17,20 @@
   {
    "fieldname": "agent_section",
    "fieldtype": "Section Break",
-   "label": "Tally PC agent"
+   "label": "Tally connection"
   },
   {
    "fieldname": "agent_last_seen",
    "fieldtype": "Datetime",
-   "label": "Agent last seen",
+   "label": "Tally last seen",
    "read_only": 1,
-   "description": "The program on the Tally PC checks in about once a minute. If this is old, it is not running."
+   "description": "The program on the Tally PC checks in about once a minute. If this time is old, Tally is not connected."
   },
   {
    "fieldname": "agent_version",
    "fieldtype": "Data",
-   "label": "Agent",
+   "label": "Sync program version",
+   "hidden": 1,
    "read_only": 1
   },
   {
@@ -42,7 +43,7 @@
    "fieldtype": "Check",
    "label": "Pull vouchers from Tally into the ERP",
    "default": "1",
-   "description": "Makes DRAFT documents (delivery notes, invoices, receipts, payments, notes) for you to check and submit. Nothing is submitted for you."
+   "description": "Makes the documents (delivery notes, invoices, receipts, payments, notes, purchase orders) from the Tally vouchers. A voucher type ticked under Submit automatically is submitted straight away; if the ERP refuses it, it stays a draft for you to check, with the reason in the log."
   },
   {
    "fieldname": "import_from_days_back",
@@ -121,7 +122,7 @@
   {
    "fieldname": "import_last_result",
    "fieldtype": "Small Text",
-   "label": "What it did",
+   "label": "Result of last run",
    "read_only": 1
   },
   {
@@ -209,7 +210,7 @@
   {
    "fieldname": "push_last_result",
    "fieldtype": "Small Text",
-   "label": "What it did",
+   "label": "Result of last run",
    "read_only": 1
   },
   {

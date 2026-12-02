@@ -44,8 +44,13 @@ def _on() -> bool:
 	return TALLY_SYNC_ENABLED or tally_settings.push_enabled("Sales Invoice")
 
 
+def _credit_on() -> bool:
+	"""A Sales Invoice return is the "Credit Note" type in Tally Sync Settings, switched on by its own tick."""
+	return TALLY_SYNC_ENABLED or tally_settings.push_enabled("Credit Note")
+
+
 def _assert_enabled():
-	if not _on():
+	if not (_on() or _credit_on()):
 		frappe.throw(_("Sending Sales Invoices to Tally is switched off (Tally Sync Settings)."), frappe.ValidationError)
 
 STATUS_PENDING = "Pending"
@@ -84,7 +89,7 @@ def _never_block(fn):
 
 @_never_block
 def on_submit(doc):
-	if _on():  # off (the default): nothing else is even looked at
+	if _on() or _credit_on():  # off (the default): nothing else is even looked at
 		_queue_if_requested(doc, _sync_state(doc))
 
 
@@ -97,7 +102,7 @@ def on_update_after_submit(doc):
 	Synced mark, even after the sync has been switched off. That reads only the copy Frappe loaded before
 	saving (memory, no query), and writes only when the save really overwrote a state."""
 	state = _sync_state(doc)
-	if _on():
+	if _on() or _credit_on():
 		_queue_if_requested(doc, state)
 
 
@@ -139,15 +144,15 @@ def _queue_if_requested(doc, state):
 	documents dated from" day (the automatic path) or somebody ticked "Sync to Tally" on it."""
 	if doc.docstatus != 1:
 		return
-	if not (cint(doc.get("sync_to_tally")) or tally_settings.auto_push_applies("Sales Invoice", doc.posting_date)):
+	label = "Credit Note" if cint(doc.get("is_return")) else "Sales Invoice"
+	if not (_credit_on() if label == "Credit Note" else _on()):
+		return  # this kind (invoice or return) is not ticked, whatever the other one is
+	if not (cint(doc.get("sync_to_tally")) or tally_settings.auto_push_applies(label, doc.posting_date)):
 		return
 	if state.get("tally_sync_status") in (STATUS_PENDING, STATUS_SYNCED):
 		return
 	if _came_from_tally(doc):
 		_skip(doc, _("This invoice came from Tally, so it is not sent back."))
-		return
-	if cint(doc.get("is_return")):
-		_skip(doc, _("Credit notes are not synced to Tally yet."))
 		return
 	_set(doc.name, sync_to_tally=1, tally_sync_status=STATUS_PENDING, tally_sync_error=None)
 
@@ -186,6 +191,8 @@ def get_pending_invoices(limit: int = 20):
 	out = []
 	for name in names:
 		doc = frappe.get_doc("Sales Invoice", name)
+		if not (_credit_on() if cint(doc.get("is_return")) else _on()):
+			continue  # that kind is switched off now: it waits
 		try:
 			out.append(
 				{
@@ -194,7 +201,7 @@ def get_pending_invoices(limit: int = 20):
 					# What the agent matches Tally on: Pacific's Sales voucher type numbers
 					# itself, so the ERP invoice number lives in the voucher's Reference.
 					"reference": name,
-					"voucher_type": _sales_voucher_type(),
+					"voucher_type": _voucher_type_for(doc),
 					"date": getdate(doc.posting_date).strftime("%Y%m%d"),
 					"voucher_xml": build_voucher_xml(doc),
 				}
@@ -203,7 +210,7 @@ def get_pending_invoices(limit: int = 20):
 			_set(name, tally_sync_error=str(e))  # stays Pending; the next pass tries again
 		except TallyMappingError as e:
 			_set(name, tally_sync_status=STATUS_FAILED, tally_sync_error=str(e))
-			tally_settings.write_log(tally_settings.PUSH, "Failed", "Sales Invoice", name, _sales_voucher_type(), message=str(e))
+			tally_settings.write_log(tally_settings.PUSH, "Failed", "Sales Invoice", name, _voucher_type_for(doc), message=str(e))
 	return out
 
 
@@ -222,16 +229,29 @@ def report_sync_result(invoice: str, ok, tally_voucher_no: str | None = None, er
 			tally_synced_voucher_no=tally_voucher_no or invoice,
 			tally_synced_on=now_datetime(),
 		)
-		tally_settings.write_log(tally_settings.PUSH, "Success", "Sales Invoice", invoice, _sales_voucher_type(), tally_voucher_no or invoice, message="Sent to Tally.")
+		tally_settings.write_log(tally_settings.PUSH, "Success", "Sales Invoice", invoice, _voucher_type_of(invoice), tally_voucher_no or invoice, message="Sent to Tally.")
 	else:
 		why = (error or _("Tally rejected the voucher."))[:1000]
 		_set(invoice, tally_sync_status=STATUS_FAILED, tally_sync_error=why)
-		tally_settings.write_log(tally_settings.PUSH, "Failed", "Sales Invoice", invoice, _sales_voucher_type(), message=why)
+		tally_settings.write_log(tally_settings.PUSH, "Failed", "Sales Invoice", invoice, _voucher_type_of(invoice), message=why)
 	return {"updated": True}
 
 
 def _sales_voucher_type() -> str:
 	return frappe.conf.get("dms_erp_tally_sales_voucher_type") or DEFAULT_SALES_VOUCHER_TYPE
+
+
+def _voucher_type_of(invoice: str) -> str:
+	return _voucher_type_for(frappe._dict(is_return=frappe.db.get_value("Sales Invoice", invoice, "is_return")))
+
+
+def _voucher_type_for(doc) -> str:
+	"""Tally's voucher type for a Sales Invoice: Sales, or Credit Note for a return."""
+	if cint(doc.get("is_return")):
+		from dms_erp.warehouse.tally_push_docs import credit_note_voucher_type
+
+		return credit_note_voucher_type()
+	return _sales_voucher_type()
 
 
 # --------------------------------------------------------------- ERP -> Tally mapping
@@ -379,7 +399,12 @@ def build_voucher_xml(doc) -> str:
 	"""One Tally Sales voucher (Invoice view, items with godown/batch, ledgers) for a
 	submitted ERP Sales Invoice -- the same shape Tally itself exports for Pacific's own
 	sales vouchers. Amount signs follow Tally's import convention: debit negative,
-	credit positive."""
+	credit positive. A return is sent as a Credit Note (stock back in, the dealer's bill
+	settled), built in tally_push_docs."""
+	if cint(doc.get("is_return")):
+		from dms_erp.warehouse.tally_push_docs import build_credit_note_xml
+
+		return build_credit_note_xml(doc)
 	return build_stock_voucher_xml(
 		doc,
 		voucher_type=_sales_voucher_type(),

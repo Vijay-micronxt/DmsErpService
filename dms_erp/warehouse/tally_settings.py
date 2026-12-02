@@ -1,6 +1,7 @@
 """Tally Sync Settings: one place where staff decide what moves between Tally and the ERP.
 
-    Tally -> ERP   ON by default.  Makes DRAFT documents; nothing is submitted for anyone.
+    Tally -> ERP   ON by default.  Makes a draft per voucher and submits it for the types ticked "Submit
+                   automatically" (all of them by default); a refused one stays a draft.
     ERP -> Tally   OFF by default. When on, every submitted document of the ticked types goes
                    to Tally automatically, from the "only documents dated from" day on.
 
@@ -68,13 +69,13 @@ DEFAULT_IMPORT_TYPES = IMPORT_VOUCHER_TYPES[:-4]
 # Only a "built" type can be switched on; the rest are listed so staff can see what is planned.
 PUSH_REGISTRY = [
 	("Sales Invoice", True),
-	("Credit Note", False),
+	("Credit Note", True),
 	("Delivery Note", True),
-	("Payment Entry", False),
-	("Purchase Invoice", False),
-	("Purchase Receipt", False),
-	("Stock Entry", False),
-	("Journal Entry", False),
+	("Payment Entry", True),
+	("Purchase Invoice", True),
+	("Purchase Receipt", True),
+	("Stock Entry", True),
+	("Journal Entry", True),
 ]
 # The ERP doctype behind each type, and the field every such document gets to carry its sync state.
 PUSH_DOCTYPE = {"Credit Note": "Sales Invoice"}
@@ -123,6 +124,24 @@ def _value(field: str, default=None):
 	except Exception:  # noqa: BLE001 -- before the first migrate there is no such table row to read; use the defaults
 		return default
 	return rows[0][0] if rows and rows[0][0] not in (None, "") else default
+
+
+# What the agent writes while staff have the form open (see _set_single). A save made from a form loaded earlier
+# carries the old values of these, so the controller puts the current ones back rather than let a save wind the
+# heartbeat, the run state and the live log back to what they were when the page was opened.
+BOOKKEEPING_FIELDS = tuple(
+	["agent_last_seen", "agent_version"]
+	+ [f"{d}_{f}" for d in ("import", "push") for f in ("last_run", "last_result", "run_requested_on", "run_state", "progress_done", "progress_total", "run_log")]
+)
+
+
+def _set_single(values, value=None):
+	"""Write run bookkeeping (the agent's heartbeat, the live progress, the last result, a Run now request) without
+	touching the document's `modified` time. Frappe refuses a save with "Document has been modified after you have
+	opened it" when `modified` moved since the form was loaded, and the agent writes here every minute and every
+	few seconds during a run, so a person editing these settings was often refused and had to reload and start
+	over. Their own saves still bump `modified`, so two people editing at once are still caught."""
+	frappe.db.set_single_value(SETTINGS, values, value, update_modified=False)
 
 
 def import_enabled() -> bool:
@@ -214,9 +233,9 @@ def import_schedule() -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def get_agent_settings(agent_version: str | None = None):
-	"""What the agent should do now. Also its heartbeat: staff see "Agent last seen" on the settings form."""
+	"""What the agent should do now. Also its heartbeat: staff see "Tally last seen" on the settings form."""
 	frappe.only_for(SYNC_ROLES)
-	frappe.db.set_single_value(SETTINGS, {"agent_last_seen": now_datetime(), "agent_version": (agent_version or "")[:60]})
+	_set_single({"agent_last_seen": now_datetime(), "agent_version": (agent_version or "")[:60]})
 	return {
 		"importEnabled": import_enabled(),
 		"import": {
@@ -239,7 +258,7 @@ def _append_log(direction: str, message: str, reset: bool = False):
 	field = f"{direction}_run_log"
 	lines = [] if reset else [line for line in str(_value(field, "") or "").split("\n") if line]
 	lines.append(f"{now_datetime().strftime('%H:%M:%S')}  {message}")
-	frappe.db.set_single_value(SETTINGS, field, "\n".join(lines[-MAX_LOG_LINES:]))
+	_set_single(field, "\n".join(lines[-MAX_LOG_LINES:]))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -255,7 +274,7 @@ def report_progress(direction: str, message: str, done=None, total=None, start=0
 		values[f"{direction}_progress_done"] = cint(done)
 	if total is not None:
 		values[f"{direction}_progress_total"] = cint(total)
-	frappe.db.set_single_value(SETTINGS, values)
+	_set_single(values)
 	_append_log(direction, (message or "")[:300], reset=bool(cint(start)))
 	return {"ok": True}
 
@@ -285,8 +304,7 @@ def report_agent_run(direction: str, summary: str = ""):
 	"""The agent finished a run: record when and what, clear a pending "Run now", and close the live log."""
 	frappe.only_for(SYNC_ROLES)
 	_check_direction(direction)
-	frappe.db.set_single_value(
-		SETTINGS,
+	_set_single(
 		{f"{direction}_last_run": now_datetime(), f"{direction}_last_result": (summary or "")[:500], f"{direction}_run_requested_on": None, f"{direction}_run_state": "Finished"},
 	)
 	_append_log(direction, f"Finished: {(summary or '')[:300]}")
@@ -305,7 +323,7 @@ def request_run(direction: str):
 		frappe.throw(_("Tally to ERP is switched off."), frappe.ValidationError)
 	if direction == PUSH and not push_enabled():
 		frappe.throw(_("ERP to Tally is switched off. Tick it and the documents to send, and save first."), frappe.ValidationError)
-	frappe.db.set_single_value(SETTINGS, {f"{direction}_run_requested_on": now_datetime(), f"{direction}_run_state": "Requested", f"{direction}_progress_done": 0, f"{direction}_progress_total": 0})
+	_set_single({f"{direction}_run_requested_on": now_datetime(), f"{direction}_run_state": "Requested", f"{direction}_progress_done": 0, f"{direction}_progress_total": 0})
 	_append_log(direction, f"Run requested by {frappe.session.user}; waiting for the agent on the Tally PC to pick it up (within about a minute).", reset=True)
 	return {"requestedOn": str(now_datetime())}
 
@@ -396,6 +414,10 @@ class TallySyncSettingsController(Document):
 		self.ensure_rows()
 
 	def validate(self):
+		before = self.get_doc_before_save()
+		if before:
+			for field in BOOKKEEPING_FIELDS:
+				self.set(field, before.get(field))
 		self.ensure_rows()
 		for row in self.push_types or []:
 			if cint(row.enabled) and not _built(row.document_type):

@@ -798,7 +798,7 @@ def check_masters(cfg, out_path=None):
 
 # ------------------------------------------------------------- the service
 
-AGENT_VERSION = "dms tally agent 2026-11-27"
+AGENT_VERSION = "dms tally agent 2026-12-02"
 
 
 def fetch_settings(cfg):
