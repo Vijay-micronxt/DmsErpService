@@ -69,6 +69,7 @@
   },
   {
    "fieldname": "purchase_order",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Purchase Order",
    "options": "Purchase Order"
@@ -86,6 +87,7 @@
   },
   {
    "fieldname": "purchase_receipt",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Purchase Receipt",
    "options": "Purchase Receipt",
@@ -125,7 +127,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-08-24 00:00:00.000000",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Warehouse",
  "name": "Bay Allocation",

@@ -21,12 +21,14 @@ from frappe.utils import add_days, flt, getdate, now_datetime, sbool, today
 
 from dms_erp.catalog.utils import (
 	item_images,
+	item_images_for,
 	item_pieces_per_box,
 	item_sqft_per_box,
 	item_sqm_per_box,
 	item_weight_per_box_kg,
 	normalize_order_line_uoms,
 )
+from dms_erp.loaded import Loaded
 from dms_erp.pagination import clamp
 from dms_erp.pricing.api import get_price_for_dealer
 from dms_erp.sales.advance import advance_status_for_order
@@ -89,8 +91,13 @@ def _assert_can_confirm_advance():
 		frappe.throw(_("Only Management can confirm advance payment."), frappe.PermissionError)
 
 
-def _serialize(doc) -> dict:
-	invoiced_by_line = _invoiced_qty_by_line(doc.name)
+def _serialize(doc, context: dict | None = None) -> dict:
+	"""`context` is _order_context for a page of orders: the invoices, delivery notes, invoiced quantities,
+	drop-ship POs and item images looked up once for all of them instead of once per order. Without it
+	(one order at a time, as get_order and the dealer portal call this) each is looked up here."""
+	batched = context is not None
+	invoiced_by_line = context["invoiced"].get(doc.name, {}) if batched else _invoiced_qty_by_line(doc.name)
+	interstate = is_interstate_delivery(doc.shipping_address_name, doc.company)
 	return {
 		"id": doc.name,
 		"number": doc.name,
@@ -100,7 +107,10 @@ def _serialize(doc) -> dict:
 		"sourceType": doc.custom_source_type,
 		"sourceRef": doc.custom_source_ref,
 		"channel": doc.custom_order_channel,
-		"lines": [_serialize_line(row, invoiced_by_line.get(row.name, 0)) for row in doc.items],
+		"lines": [
+			_serialize_line(row, invoiced_by_line.get(row.name, 0), context["images"].get(row.item_code, []) if batched else None)
+			for row in doc.items
+		],
 		# Server-computed only — every line's rate came from get_price_for_dealer at
 		# creation time, never a client-supplied value, so this total is trustworthy.
 		"total": doc.grand_total,
@@ -137,8 +147,8 @@ def _serialize(doc) -> dict:
 			{"stage": row.stage, "at": row.at, "by": row.by, "note": row.note}
 			for row in sorted(doc.custom_stage_history, key=lambda r: r.idx)
 		],
-		"invoices": _order_invoices(doc.name),
-		"deliveryNotes": _order_delivery_notes(doc.name),
+		"invoices": context["invoices"].get(doc.name, []) if batched else _order_invoices(doc.name),
+		"deliveryNotes": context["notes"].get(doc.name, []) if batched else _order_delivery_notes(doc.name),
 		# ISS-2026-00635 -- 21-day reservation timeline; see sales.reservation.
 		"reservation": reservation_summary(doc),
 		# BRD C.3.3 -- mandatory bill-to/ship-to; isInterstate/ewayBillLikely are
@@ -148,9 +158,135 @@ def _serialize(doc) -> dict:
 		"customerAddress": doc.customer_address,
 		"shippingAddressName": doc.shipping_address_name,
 		"isSiteDelivery": bool(doc.shipping_address_name) and doc.shipping_address_name != doc.customer_address,
-		"isInterstate": is_interstate_delivery(doc.shipping_address_name, doc.company),
-		"ewayBillLikely": _eway_bill_likely(doc),
-		"dropShipPurchaseOrders": _drop_ship_purchase_orders(doc.name),
+		"isInterstate": interstate,
+		"ewayBillLikely": _eway_bill_likely(doc, interstate),
+		"dropShipPurchaseOrders": context["drop_ship"].get(doc.name, []) if batched else _drop_ship_purchase_orders(doc.name),
+	}
+
+
+def _order_context(docs) -> dict:
+	"""What _serialize looks up for each order, fetched once for the whole page. Loading one order cost
+	about 36 queries, most of them these lookups repeated per order and, worse, a full get_doc of every
+	invoice and delivery note against it (each pulling every child table). Here an invoice or a delivery
+	note is read as its header plus its item rows in three queries for the page, then handed to the same
+	serializer the one-at-a-time path uses, so the two cannot drift apart."""
+	names = [d.name for d in docs]
+	context = {"invoiced": {}, "invoices": {}, "notes": {}, "drop_ship": {}, "images": {}}
+	if not names:
+		return context
+	for r in frappe.db.sql(
+		"""
+		select sii.sales_order as sales_order, sii.so_detail as so_detail, sum(sii.qty) as qty
+		from `tabSales Invoice Item` sii
+		inner join `tabSales Invoice` si on si.name = sii.parent
+		where sii.sales_order in %(orders)s and si.docstatus = 1
+		group by sii.sales_order, sii.so_detail
+		""",
+		{"orders": names},
+		as_dict=True,
+	):
+		context["invoiced"].setdefault(r.sales_order, {})[r.so_detail] = flt(r.qty)
+	context["invoices"] = _invoices_by_order(names)
+	context["notes"] = _delivery_notes_by_order(names)
+	for r in frappe.get_all(
+		"Purchase Order",
+		filters={"custom_drop_ship_sales_order": ["in", names], "docstatus": ["!=", 2]},
+		fields=["name", "custom_drop_ship_sales_order"],
+	):
+		context["drop_ship"].setdefault(r.custom_drop_ship_sales_order, []).append(r.name)
+	context["images"] = item_images_for(row.item_code for d in docs for row in d.items)
+	return context
+
+
+def _invoices_by_order(orders: list[str]) -> dict[str, list[dict]]:
+	"""{order: [serialized live invoice, ...]}, the batch form of _order_invoices (oldest invoice first;
+	_order_invoices never promised an order). Cancelled invoices are left out, as there."""
+	pairs = frappe.db.sql(
+		"select distinct sales_order, parent from `tabSales Invoice Item` where sales_order in %(orders)s",
+		{"orders": orders},
+		as_dict=True,
+	)
+	if not pairs:
+		return {}
+	meta = frappe.get_meta("Sales Invoice")
+	head_fields = ["name", "posting_date", "customer", "grand_total", "outstanding_amount", "status"]
+	if meta.has_field("custom_order_channel"):
+		head_fields.append("custom_order_channel")
+	heads = {
+		h.name: h
+		for h in frappe.get_all(
+			"Sales Invoice", filters={"name": ["in", sorted({p.parent for p in pairs})], "docstatus": ["!=", 2]}, fields=head_fields
+		)
+	}
+	items: dict[str, list] = {}
+	for r in frappe.get_all(
+		"Sales Invoice Item",
+		filters={"parent": ["in", list(heads)]},
+		fields=["parent", "item_code", "qty", "rate", "amount", "sales_order"],
+		order_by="idx asc",
+	):
+		r.qty, r.rate, r.amount = flt(r.qty), flt(r.rate), flt(r.amount)
+		items.setdefault(r.parent, []).append(r)
+	clubbed: dict[str, list] = {}
+	if heads and meta.has_field("custom_clubbed_orders"):
+		for r in frappe.get_all(
+			"Invoice Clubbed Order",
+			filters={"parent": ["in", list(heads)], "parenttype": "Sales Invoice", "parentfield": "custom_clubbed_orders"},
+			fields=["parent", "sales_order", "billing_address", "shipping_address"],
+			order_by="idx asc",
+		):
+			clubbed.setdefault(r.parent, []).append(r)
+	out: dict[str, list[dict]] = {}
+	for pair in sorted(pairs, key=lambda p: p.parent):
+		head = heads.get(pair.parent)
+		if head is None:
+			continue
+		doc = Loaded(
+			**{**head, "grand_total": flt(head.grand_total), "outstanding_amount": flt(head.outstanding_amount)},
+			items=items.get(head.name, []),
+			custom_clubbed_orders=clubbed.get(head.name, []),
+		)
+		out.setdefault(pair.sales_order, []).append(_serialize_invoice(doc))
+	return out
+
+
+def _delivery_notes_by_order(orders: list[str]) -> dict[str, list[dict]]:
+	"""{order: [serialized live delivery note, ...]}, the batch form of _order_delivery_notes."""
+	pairs = frappe.db.sql(
+		"select distinct against_sales_order, parent from `tabDelivery Note Item` where against_sales_order in %(orders)s",
+		{"orders": orders},
+		as_dict=True,
+	)
+	if not pairs:
+		return {}
+	heads = {
+		h.name: h
+		for h in frappe.get_all(
+			"Delivery Note", filters={"name": ["in", sorted({p.parent for p in pairs})], "docstatus": ["!=", 2]}, fields=["name", "posting_date"]
+		)
+	}
+	items: dict[str, list] = {}
+	for r in frappe.get_all(
+		"Delivery Note Item",
+		filters={"parent": ["in", list(heads)]},
+		fields=["parent", "item_code", "qty", "warehouse", "batch_no"],
+		order_by="idx asc",
+	):
+		r.qty = flt(r.qty)
+		items.setdefault(r.parent, []).append(r)
+	out: dict[str, list[dict]] = {}
+	for pair in sorted(pairs, key=lambda p: p.parent):
+		head = heads.get(pair.parent)
+		if head is not None:
+			out.setdefault(pair.against_sales_order, []).append(_serialize_delivery_note(Loaded(**head, items=items.get(head.name, []))))
+	return out
+
+
+def _serialize_delivery_note(doc) -> dict:
+	return {
+		"id": doc.name,
+		"postingDate": doc.posting_date,
+		"lines": [{"itemCode": row.item_code, "qty": row.qty, "warehouse": row.warehouse, "batchNo": row.batch_no} for row in doc.items],
 	}
 
 
@@ -165,28 +301,24 @@ def _order_delivery_notes(order: str) -> list[dict]:
 	for row in names:
 		docstatus = frappe.db.get_value("Delivery Note", row.parent, "docstatus")
 		if docstatus != 2:
-			doc = frappe.get_doc("Delivery Note", row.parent)
-			notes.append(
-				{
-					"id": doc.name,
-					"postingDate": doc.posting_date,
-					"lines": [{"itemCode": row.item_code, "qty": row.qty, "warehouse": row.warehouse, "batchNo": row.batch_no} for row in doc.items],
-				}
-			)
+			notes.append(_serialize_delivery_note(frappe.get_doc("Delivery Note", row.parent)))
 	return notes
 
 
 DEFAULT_EWAY_BILL_THRESHOLD = 50000
 
 
-def _eway_bill_likely(doc) -> bool | None:
+_UNSET = object()
+
+
+def _eway_bill_likely(doc, interstate=_UNSET) -> bool | None:
 	"""A value-threshold crossing is its own independent trigger (True regardless
 	of whether interstate-ness is even knowable); only when under threshold does
 	an unresolved interstate state degrade this to unknown rather than False."""
 	threshold = frappe.db.get_single_value("DMS Sales Settings", "eway_bill_threshold_amount") or DEFAULT_EWAY_BILL_THRESHOLD
 	if flt(doc.grand_total) >= threshold:
 		return True
-	return is_interstate_delivery(doc.shipping_address_name, doc.company)
+	return is_interstate_delivery(doc.shipping_address_name, doc.company) if interstate is _UNSET else interstate
 
 
 def _drop_ship_purchase_orders(order: str) -> list[str]:
@@ -238,7 +370,7 @@ def _invoiced_qty_by_line(order: str) -> dict:
 	return {row.so_detail: flt(row.qty) for row in rows}
 
 
-def _serialize_line(row, qty_invoiced: float = 0) -> dict:
+def _serialize_line(row, qty_invoiced: float = 0, images: list | None = None) -> dict:
 	weight_per_box_kg = item_weight_per_box_kg(row.item_code)
 	pieces_per_box = item_pieces_per_box(row.item_code)
 	sqft_per_box = item_sqft_per_box(row.item_code)
@@ -255,7 +387,7 @@ def _serialize_line(row, qty_invoiced: float = 0) -> dict:
 		# did); itemName/images let it match the tap-to-zoom + item-name-links-to-
 		# detail-page treatment the Enquiry/Quotation/Invoice lines now all share.
 		"itemName": row.item_name,
-		"images": item_images(row.item_code),
+		"images": images if images is not None else item_images(row.item_code),
 		"qty": row.qty,
 		# qtyInvoiced/qtyPending exist so the UI can show a partially-invoiced
 		# line without re-deriving it from the order's invoice list itself;
@@ -436,21 +568,29 @@ def list_orders(
 		# invoices have no sales_order on their lines, so they never match here; they
 		# stay findable from the Invoices screen (invoice_api.list_sales_invoices).
 		pattern = ["like", f"%{search}%"]
-		matches = (
-			set(frappe.get_all("Sales Order", filters={"name": pattern}, pluck="name"))
-			| set(frappe.get_all("Sales Order", filters={"custom_vehicle": pattern}, pluck="name"))
-			| set(frappe.get_all("Sales Order", filters={"custom_driver_mobile": pattern}, pluck="name"))
-			# The order screen's search box also promises dealer and source (quotation / inquiry) -- these
-			# used to be matched only in the browser, on the orders already loaded.
-			| set(frappe.get_all("Sales Order", filters={"customer": pattern}, pluck="name"))
-			| set(frappe.get_all("Sales Order", filters={"customer_name": pattern}, pluck="name"))
-			| set(frappe.get_all("Sales Order", filters={"custom_source_ref": pattern}, pluck="name"))
-			| set(
-				frappe.get_all(
-					"Sales Invoice Item",
-					filters={"parent": pattern, "sales_order": ["is", "set"], "docstatus": ["!=", 2]},
-					pluck="sales_order",
-				)
+		# One query for the six fields on the order itself (an OR of LIKEs), one for the invoice number.
+		# They were seven queries, one per field. Every one is a leading-wildcard LIKE, which no index can
+		# serve, so each was a full scan of the order table: seven passes over it for one search box.
+		matches = set(
+			frappe.get_all(
+				"Sales Order",
+				or_filters={
+					"name": pattern,
+					"custom_vehicle": pattern,
+					"custom_driver_mobile": pattern,
+					# The order screen's search box also promises dealer and source (quotation / inquiry) --
+					# these used to be matched only in the browser, on the orders already loaded.
+					"customer": pattern,
+					"customer_name": pattern,
+					"custom_source_ref": pattern,
+				},
+				pluck="name",
+			)
+		) | set(
+			frappe.get_all(
+				"Sales Invoice Item",
+				filters={"parent": pattern, "sales_order": ["is", "set"], "docstatus": ["!=", 2]},
+				pluck="sales_order",
 			)
 		)
 		filters["name"] = ["in", list(matches) or [""]]
@@ -458,8 +598,10 @@ def list_orders(
 	names = frappe.get_all(
 		"Sales Order", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit
 	)
+	docs = [frappe.get_doc("Sales Order", name) for name in names]
+	context = _order_context(docs)
 	return {
-		"items": [_serialize(frappe.get_doc("Sales Order", name)) for name in names],
+		"items": [_serialize(doc, context) for doc in docs],
 		"total": total,
 		"limit": limit,
 		"offset": offset,

@@ -112,15 +112,25 @@ def item_images(item_code: str) -> list[dict]:
 	importing that private helper across modules -- catalog.api's own bulk
 	version (list_all_products_bulk) is the one to reach for instead if a
 	caller ever needs this for many items at once in a single response."""
-	return [
-		{"image": r.image, "imageType": r.image_type, "isPrimary": bool(r.is_primary)}
-		for r in frappe.get_all(
-			"Product Image",
-			filters={"parent": item_code, "parenttype": "Item", "parentfield": "custom_images"},
-			fields=["image", "image_type", "is_primary"],
-			order_by="idx asc",
-		)
-	]
+	return item_images_for([item_code]).get(item_code, [])
+
+
+def item_images_for(item_codes) -> dict[str, list[dict]]:
+	"""item_images for many items in one query, {item_code: [image, ...]}, each list in the item's own
+	image order. The Orders list serializes a page of orders and asked for every line's images one item at
+	a time; this is that same lookup made once for the page, so the two can never disagree on the shape."""
+	codes = sorted({c for c in item_codes if c})
+	out: dict[str, list[dict]] = {}
+	if not codes:
+		return out
+	for r in frappe.get_all(
+		"Product Image",
+		filters={"parent": ["in", codes], "parenttype": "Item", "parentfield": "custom_images"},
+		fields=["parent", "image", "image_type", "is_primary"],
+		order_by="idx asc",
+	):
+		out.setdefault(r.parent, []).append({"image": r.image, "imageType": r.image_type, "isPrimary": bool(r.is_primary)})
+	return out
 
 
 def item_default_supplier(item_code: str) -> str | None:

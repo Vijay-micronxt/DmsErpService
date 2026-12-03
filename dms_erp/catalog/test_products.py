@@ -1193,3 +1193,83 @@ class TestProducts(FrappeTestCase):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
 			catalog_api.create_item_group("Product Test Denied Category")
+
+
+class TestProductListBatching(FrappeTestCase):
+	"""The product lists serialize a page of items in a fixed number of queries, and the bulk serializer
+	returns exactly what the one-at-a-time serializer does. They once drifted apart (five fields missing
+	from the bulk one), which is what kept the paginated list on the slow path."""
+
+	def _some_items(self, n):
+		codes = frappe.get_all("Item", pluck="name", order_by="item_code asc", limit=n)
+		if len(codes) < n:
+			self.skipTest(f"needs {n} items on the site")
+		return codes
+
+	def test_the_bulk_serializer_matches_the_one_at_a_time_one_on_existing_items(self):
+		codes = self._some_items(8)
+		self.assertEqual(
+			catalog_api._serialize_many(codes), [catalog_api._serialize(frappe.get_doc("Item", c)) for c in codes]
+		)
+
+	def test_the_bulk_serializer_carries_every_key_the_one_at_a_time_one_does(self):
+		code = self._some_items(1)[0]
+		one = catalog_api._serialize(frappe.get_doc("Item", code))
+		self.assertEqual(set(catalog_api._serialize_many([code])[0]), set(one))
+
+	def test_a_page_of_products_costs_a_small_fixed_number_of_queries(self):
+		codes = self._some_items(20)
+		catalog_api._serialize_many(codes)  # warm the caches (meta, settings) so only the real lookups are counted
+		seen = []
+		real = frappe.db.sql
+
+		def spy(query, *args, **kwargs):
+			seen.append(query)
+			return real(query, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", spy):
+			catalog_api._serialize_many(codes)
+		# About a dozen however many items: one-at-a-time was around 18 queries an item (360 for a page of 20).
+		self.assertLessEqual(len(seen), 25, len(seen))
+
+	def test_list_products_never_loads_items_one_at_a_time(self):
+		self._some_items(3)
+		with patch.object(catalog_api, "_serialize", side_effect=AssertionError("the per-item path was used")):
+			page = catalog_api.list_products(limit=3)
+			everything = catalog_api.list_all_products()
+		self.assertTrue(page["items"])
+		self.assertEqual([p["id"] for p in page["items"]], [p["id"] for p in everything[:3]])
+
+	def test_in_transit_for_many_items_matches_the_open_po_lines_read_directly(self):
+		from dms_erp.purchase import po_api
+
+		lines = [r for r in po_api.list_pending_po_lines() if not r["dropShip"]]
+		if not lines:
+			self.skipTest("needs an open purchase order line")
+		wanted = sorted({r["itemCode"] for r in lines})[:5] + ["NO-SUCH-ITEM"]
+		got = po_api.in_transit_for_items(wanted)
+		for code in wanted:
+			mine = [r for r in lines if r["itemCode"] == code]
+			if not mine:
+				self.assertIsNone(got[code])
+				continue
+			self.assertEqual(got[code]["qty"], sum(r["pendingQty"] for r in mine))
+			self.assertEqual(got[code]["eta"], min((r["expectedReadyDate"] for r in mine if r["expectedReadyDate"]), default=None))
+			self.assertEqual(po_api.in_transit_for_item(code), got[code])
+
+	def test_the_bulk_and_one_at_a_time_serializers_agree_on_the_dealer_price_when_an_item_has_two_rates(self):
+		# The older row was edited more recently: get_dealer_price (and so the item's own page) reads the
+		# newest-modified rate, so the list must too -- it used to read the newest-created one.
+		code = self._some_items(1)[0]
+		self.addCleanup(frappe.db.rollback)
+		for rate, created, modified in ((111, "2026-06-01 00:00:00", "2026-06-02 00:00:00"), (999, "2026-07-01 00:00:00", "2026-06-03 00:00:00")):
+			frappe.get_doc(
+				{"doctype": "Item Price", "name": frappe.generate_hash(length=10), "item_code": code, "price_list": pricing_api.DEALER_PRICE_LIST,
+				 "price_list_rate": rate, "selling": 1, "creation": created, "modified": modified}
+			).db_insert()
+		self.assertEqual(catalog_api._serialize(frappe.get_doc("Item", code))["dealerPrice"], 999)
+		self.assertEqual(catalog_api._serialize_many([code])[0]["dealerPrice"], 999)
+		# and the reverse: the newer-created row is the older-modified one
+		frappe.db.sql("update `tabItem Price` set modified = '2026-05-01 00:00:00' where item_code = %s and price_list_rate = 999", code)
+		self.assertEqual(catalog_api._serialize(frappe.get_doc("Item", code))["dealerPrice"], 111)
+		self.assertEqual(catalog_api._serialize_many([code])[0]["dealerPrice"], 111)

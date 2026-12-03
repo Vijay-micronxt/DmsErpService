@@ -77,8 +77,9 @@ from dms_erp.catalog.utils import (
 	item_weight_per_box_kg,
 	status_label,
 )
+from dms_erp.loaded import Loaded, fetch_rows
 from dms_erp.pagination import clamp
-from dms_erp.pricing.api import get_price_for_dealer
+from dms_erp.pricing.api import get_price_for_dealer, get_prices_for_dealers
 from dms_erp.sales.utils import find_open_duplicate_inquiries, recent_inquiry_for
 from dms_erp.warehouse.utils import default_company, total_stock_for_item
 
@@ -148,7 +149,9 @@ def _serialize_item_row(row) -> dict:
 	}
 
 
-def _serialize(doc) -> dict:
+def _serialize(doc, prices: dict | None = None) -> dict:
+	"""`prices` is get_prices_for_dealers for a page of inquiries ({(item, dealer): rate}); without it (one
+	inquiry at a time) each row's price is looked up here."""
 	items = [_serialize_item_row(row) for row in doc.items]
 	return {
 		"id": doc.name,
@@ -164,7 +167,9 @@ def _serialize(doc) -> dict:
 		# get_price_for_dealer) as before, just moved alongside the rest of the
 		# per-item data rather than duplicated inside each items[] entry.
 		"prices": {
-			row.name: get_price_for_dealer(row.item, doc.dealer) for row in doc.items if row.item
+			row.name: (get_price_for_dealer(row.item, doc.dealer) if prices is None else prices.get((row.item, doc.dealer)))
+			for row in doc.items
+			if row.item
 		},
 		"status": doc.status,
 		"source": doc.source,
@@ -227,6 +232,60 @@ def _mirror_to_opportunity(doc) -> str | None:
 		return None
 
 
+_INQUIRY_FIELDS = [
+	"name",
+	"date",
+	"creation",
+	"dealer",
+	"status",
+	"source",
+	"expected_delivery",
+	"follow_up_date",
+	"dealer_requested_quote",
+	"dealer_requested_quote_at",
+	"assigned_to",
+	"remarks",
+	"contact_name",
+	"contact_phone",
+	"whatsapp_replied",
+	"customer_po",
+	"drop_reason",
+	"drop_reason_note",
+	"linked_sales_order",
+	"linked_quotation",
+	"linked_opportunity",
+]
+_INQUIRY_ITEM_FIELDS = [
+	"parent",
+	"name",
+	"item",
+	"custom_requested_style",
+	"qty",
+	"entered_qty",
+	"entered_uom",
+	"entered_boxes",
+	"damaged_stock",
+	"preferred_batch_no",
+	"availability_status",
+	"duplicate_flag",
+]
+
+
+def _serialize_page(names: list[str]) -> list[dict]:
+	"""The serialized inquiries `names` (in that order), for a list. Loading each as a document cost two
+	queries and then up to four more per item row for its price; here the headers are one query, every item
+	row another, and every price three for the whole page. Same _serialize as the single-inquiry endpoint."""
+	if not names:
+		return []
+	headers = {h.name: h for h in fetch_rows("Inquiry", _INQUIRY_FIELDS, {"name": ["in", names]})}
+	rows: dict[str, list] = {}
+	for row in fetch_rows("Inquiry Item", _INQUIRY_ITEM_FIELDS, {"parent": ["in", names], "parenttype": "Inquiry"}, order_by="idx asc"):
+		rows.setdefault(row.parent, []).append(row)
+	docs = [Loaded(**headers[name], items=rows.get(name, [])) for name in names if name in headers]
+	prices = get_prices_for_dealers((row.item, doc.dealer) for doc in docs for row in doc.items if row.item)
+	return [_serialize(doc, prices) for doc in docs]
+
+
 def _inquiry_filters(dealer: str | None, status: str | None, search: str | None) -> dict:
 	filters = {}
 	if dealer:
@@ -251,7 +310,7 @@ def list_all_inquiries(dealer: str | None = None, status: str | None = None, sea
 	not a page of it. list_inquiries (the whitelisted endpoint) is the paginated one."""
 	filters = _inquiry_filters(dealer, status, search)
 	names = frappe.get_all("Inquiry", filters=filters, pluck="name", order_by="creation desc")
-	return [_serialize(frappe.get_doc("Inquiry", name)) for name in names]
+	return _serialize_page(names)
 
 
 # What the staff list's Status filter offers. The first five are an Inquiry's *item* stock state,
@@ -342,7 +401,7 @@ def list_inquiries(
 		pluck=True,
 	)
 	return {
-		"items": [_serialize(frappe.get_doc("Inquiry", name)) for name in names],
+		"items": _serialize_page(names),
 		"total": total,
 		"limit": limit,
 		"offset": offset,

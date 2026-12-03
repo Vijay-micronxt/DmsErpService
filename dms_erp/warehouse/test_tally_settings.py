@@ -365,3 +365,38 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value(S.LOG, {"reference_name": "SINV-REP-1"}, "status"), "Success")
 		failed = frappe.db.get_value(S.LOG, {"reference_name": "SINV-REP-2"}, ["status", "message"], as_dict=True)
 		self.assertEqual((failed.status, failed.message), ("Failed", "Ledger 'X' does not exist!"))
+
+
+class TestStateFieldIndex(FrappeTestCase):
+	"""The agent polls `tally_sync_status = 'Pending'` on every switched-on type each minute; unindexed that is
+	a full scan of the document table every time."""
+
+	def test_a_new_state_field_is_created_with_an_index(self):
+		for doctype in ("Sales Invoice", "Delivery Note", "Journal Entry"):
+			field = next(f for f in S.state_fields(doctype) if f["fieldname"] == S.STATE_FIELD)
+			self.assertEqual(field.get("search_index"), 1, doctype)
+
+	def test_the_patch_indexes_a_field_a_site_made_without_one_and_keeps_it(self):
+		from dms_erp.patches import index_tally_sync_status
+		from dms_erp.patches._indexes import has_index
+
+		doctypes = frappe.get_all("Custom Field", filters={"fieldname": S.STATE_FIELD}, pluck="dt")
+		if not doctypes:
+			self.skipTest("no document type carries the Tally sync state field on this site")
+		doctype = doctypes[0]
+		field = frappe.db.get_value("Custom Field", {"dt": doctype, "fieldname": S.STATE_FIELD}, "name")
+		# the state of a site that made the field before it asked for an index
+		frappe.db.sql_ddl(f"alter table `tab{doctype}` drop index if exists `{S.STATE_FIELD}`")
+		frappe.db.sql_ddl(f"alter table `tab{doctype}` drop index if exists `{S.STATE_FIELD}_index`")
+		frappe.db.set_value("Custom Field", field, "search_index", 0, update_modified=False)
+		frappe.clear_cache(doctype=doctype)
+		self.assertFalse(has_index(doctype, S.STATE_FIELD))
+
+		index_tally_sync_status.execute()
+		index_tally_sync_status.execute()  # running it again changes nothing
+
+		self.assertTrue(has_index(doctype, S.STATE_FIELD))
+		self.assertEqual(frappe.db.get_value("Custom Field", field, "search_index"), 1)
+		# the next `bench migrate` syncs the table to its metadata and must not drop what the patch built
+		frappe.db.updatedb(doctype)
+		self.assertTrue(has_index(doctype, S.STATE_FIELD))

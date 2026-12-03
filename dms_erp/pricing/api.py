@@ -116,6 +116,42 @@ def get_price_for_dealer(item: str, dealer: str) -> float | None:
 	return get_dealer_price(item)
 
 
+def get_prices_for_dealers(pairs) -> dict[tuple[str, str], float | None]:
+	"""get_price_for_dealer for many (item, dealer) pairs at once: {(item, dealer): rate or None}, in three
+	queries however many pairs there are (the single form is three or four queries each, which put an
+	inquiry list at five per inquiry).
+
+	The same rules as get_price_for_dealer, which stays the reference and is not changed here: a dealer's own
+	Customer.default_price_list wins over the classification tier, the tier is Standard Dealer for a dealer
+	with none, a missing rate on that list falls back to the flat "Dealer" list, and a rate of 0 is a rate.
+	When an item has several rows on one list, the most recently modified wins, as `get_value` picks. A test
+	holds the two to the same answers."""
+	pairs = {(item, dealer) for item, dealer in pairs if item and dealer}
+	if not pairs:
+		return {}
+	dealers = sorted({dealer for _item, dealer in pairs})
+	tiers = {
+		row.name: row.default_price_list or row.custom_dealer_classification or DEALER_CLASSIFICATION_STANDARD
+		for row in frappe.get_all(
+			"Customer", filters={"name": ["in", dealers]}, fields=["name", "default_price_list", "custom_dealer_classification"]
+		)
+	}
+	own_list = {dealer: tiers.get(dealer, DEALER_CLASSIFICATION_STANDARD) for dealer in dealers}
+	rates: dict[tuple[str, str], float] = {}
+	for row in frappe.get_all(
+		"Item Price",
+		filters={"item_code": ["in", sorted({item for item, _dealer in pairs})], "price_list": ["in", sorted({*own_list.values(), DEALER_PRICE_LIST})]},
+		fields=["item_code", "price_list", "price_list_rate"],
+		order_by="modified desc",
+	):
+		rates.setdefault((row.item_code, row.price_list), row.price_list_rate)  # newest first, so the first seen wins
+	out = {}
+	for item, dealer in pairs:
+		rate = rates.get((item, own_list[dealer]))
+		out[(item, dealer)] = rate if rate is not None else rates.get((item, DEALER_PRICE_LIST))
+	return out
+
+
 def set_price_for_list(item: str, price_list: str, rate: float):
 	name = frappe.db.get_value("Item Price", {"item_code": item, "price_list": price_list}, "name")
 	if name:

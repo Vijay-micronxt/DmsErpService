@@ -62,6 +62,9 @@ CUSTOM_FIELDS = {
 			"label": "Drop-ship Sales Order",
 			"description": "Set when the supplier ships straight to the end customer and the goods never enter our warehouse. Such POs are left out of available stock.",
 			"insert_after": "custom_reorder_plan",
+			# Looked up for every order on the Orders list, and by Frappe whenever a Sales Order is cancelled
+			# or deleted (to see what links to it).
+			"search_index": 1,
 		},
 		{
 			"fieldname": "custom_customer_billing_address",

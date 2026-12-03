@@ -17,6 +17,7 @@ from frappe import _
 from frappe.utils import add_days, getdate, today
 
 from dms_erp.catalog.utils import SQFT_TO_SQM, item_default_supplier, item_weight_per_box_kg
+from dms_erp.loaded import Loaded, fetch_rows
 from dms_erp.pagination import clamp, date_range_filter
 from dms_erp.qr_utils import qr_data_uri
 from dms_erp.warehouse.allocation_api import _BOX_STICKER_CSS
@@ -83,6 +84,39 @@ def _serialize(doc) -> dict:
 	}
 
 
+_PO_FIELDS = [
+	"name",
+	"transaction_date",
+	"supplier",
+	"schedule_date",
+	"custom_remarks",
+	"custom_source_inquiry",
+	"custom_vendor_enquiry",
+	"custom_reorder_plan",
+	"custom_drop_ship_sales_order",
+	"custom_customer_billing_address",
+	"custom_customer_shipping_address",
+	"custom_payment_status",
+	"custom_paid_on",
+]
+_PO_ITEM_FIELDS = ["parent", "name", "item_code", "qty", "custom_ready_qty", "received_qty"]
+
+
+def _purchase_orders_by_name(names: list[str]) -> list[Loaded]:
+	"""The purchase orders `names` (in that order) with their lines, ready for _serialize: the headers in one
+	query and every line in another. Loading each as a full document read six tables apiece (the order, its
+	lines, taxes, payment schedule, supplied items and pricing rules), 80 queries for a page of 13."""
+	if not names:
+		return []
+	headers = {h.name: h for h in fetch_rows("Purchase Order", _PO_FIELDS, {"name": ["in", names]})}
+	lines: dict[str, list] = {}
+	for row in fetch_rows(
+		"Purchase Order Item", _PO_ITEM_FIELDS, {"parent": ["in", names], "parenttype": "Purchase Order"}, order_by="idx asc"
+	):
+		lines.setdefault(row.parent, []).append(row)
+	return [Loaded(**headers[name], items=lines.get(name, [])) for name in names if name in headers]
+
+
 @frappe.whitelist(methods=["GET"])
 def list_purchase_orders(
 	search: str | None = None,
@@ -115,7 +149,7 @@ def list_purchase_orders(
 		"Purchase Order", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit
 	)
 	return {
-		"items": [_serialize(frappe.get_doc("Purchase Order", name)) for name in names],
+		"items": [_serialize(doc) for doc in _purchase_orders_by_name(names)],
 		"total": total,
 		"limit": limit,
 		"offset": offset,
@@ -353,12 +387,27 @@ def in_transit_for_item(item_code: str) -> dict | None:
 	function's own default) -- they ship straight to the end customer and never
 	pass through Pacific's warehouse, so they're not "coming to stock." None (not
 	a zero dict) when nothing's in transit -- honest-stub convention."""
-	rows = [r for r in list_pending_po_lines() if r["itemCode"] == item_code and not r["dropShip"]]
-	if not rows:
-		return None
+	return in_transit_for_items([item_code]).get(item_code)
+
+
+def in_transit_for_items(item_codes) -> dict[str, dict | None]:
+	"""in_transit_for_item for many items from ONE read of the open PO lines, {item_code: {"qty", "eta"} or
+	None}. The single-item form re-read every open line of every open PO each time it was asked, so a page
+	of twenty products read them twenty times (and the whole catalogue, thousands)."""
+	codes = list(dict.fromkeys(c for c in item_codes if c))
+	rows_by_item: dict[str, list[dict]] = {c: [] for c in codes}
+	if codes:
+		for r in list_pending_po_lines():
+			if r["itemCode"] in rows_by_item and not r["dropShip"]:
+				rows_by_item[r["itemCode"]].append(r)
 	return {
-		"qty": sum(r["pendingQty"] for r in rows),
-		"eta": min((r["expectedReadyDate"] for r in rows if r["expectedReadyDate"]), default=None),
+		code: {
+			"qty": sum(r["pendingQty"] for r in rows),
+			"eta": min((r["expectedReadyDate"] for r in rows if r["expectedReadyDate"]), default=None),
+		}
+		if rows
+		else None
+		for code, rows in rows_by_item.items()
 	}
 
 
