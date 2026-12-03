@@ -245,3 +245,109 @@ class TestBayApi(FrappeTestCase):
 
 		by_parent = bay_api.list_bays(parent_warehouse=buffer_warehouse, search="FILTER-")
 		self.assertEqual({b["code"] for b in by_parent["items"]}, {"FILTER-BUFFER-01"})
+
+
+class TestBayUnitsApi(FrappeTestCase):
+	"""A bay's sizes are stored in millimetres whatever unit they were entered in; the unit is remembered
+	per field so the bay opens the way its owner wrote it."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		ensure_company()
+		setup_warehouse()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+
+	def _main(self):
+		return next(g["id"] for g in bay_api.list_warehouse_groups() if g["name"] == "Pacific Main — Morbi")
+
+	def _create(self, code, units=None, **sizes):
+		return bay_api.create_bay(
+			code=code, bay_type="main", parent_warehouse=self._main(), zone="Z", row="R1",
+			**{**bay_size_kwargs("40x6"), **sizes}, units=units,
+		)
+
+	def test_a_bay_made_without_units_opens_in_feet_and_millimetres(self):
+		bay = self._create("UNIT-A-01")
+		self.assertEqual(bay["units"], {"length": "ft", "width": "ft", "height": "ft", "slotGap": "mm", "topClearance": "mm"})
+		self.assertEqual(bay["sizeLabel"], "40x6 ft")
+
+	def test_each_size_keeps_the_unit_it_was_entered_in(self):
+		units = {"length": "m", "width": "inch", "height": "ft", "slotGap": "cm", "topClearance": "inch"}
+		bay = self._create("UNIT-A-02", units=units)
+		self.assertEqual(bay["units"], units)
+		self.assertEqual(bay["sizeLabel"], "12.192 m x 72 in")
+		# what is stored did not change with the unit: still millimetres
+		self.assertAlmostEqual(bay["lengthMm"], 12192, places=2)
+		self.assertAlmostEqual(bay["widthMm"], 1828.8, places=2)
+		stored = frappe.db.get_value("Warehouse", {"custom_bay_code": "UNIT-A-02"}, ["custom_length_unit", "custom_slot_gap_unit"], as_dict=True)
+		self.assertEqual((stored.custom_length_unit, stored.custom_slot_gap_unit), ("m", "cm"))
+
+	def test_a_unit_given_as_json_text_works_too(self):
+		bay = self._create("UNIT-A-03", units='{"length": "m"}')
+		self.assertEqual(bay["units"]["length"], "m")
+		self.assertEqual(bay["units"]["width"], "ft")
+
+	def test_the_same_physical_bay_has_the_same_capacity_in_any_unit(self):
+		# 40 x 6 ft typed in feet, in metres and in inches reaches the API as the same millimetres.
+		from dms_erp.warehouse.units import to_mm
+
+		capacities, labels = set(), set()
+		for n, (length, width, unit) in enumerate(((40, 6, "ft"), (12.192, 1.8288, "m"), (480, 72, "inch"))):
+			bay = self._create(
+				f"UNIT-A-1{n}", units={"length": unit, "width": unit},
+				length_mm=to_mm(length, unit), width_mm=to_mm(width, unit),
+			)
+			capacities.add(bay["capacityBoxes"])
+			labels.add(bay["dimensions"])  # the feet label older screens use
+		self.assertEqual(capacities, {2295})
+		self.assertEqual(labels, {"40x6"})
+
+	def test_changing_only_the_units_leaves_the_bay_as_it_was(self):
+		before = self._create("UNIT-A-04")
+		after = bay_api.update_bay("UNIT-A-04", {"units": {"length": "m"}})
+		self.assertEqual(after["units"]["length"], "m")
+		self.assertEqual(after["units"]["width"], "ft")  # not named, so kept
+		self.assertEqual(after["sizeLabel"], "12.192 m x 6 ft")
+		for key in ("lengthMm", "widthMm", "heightMm", "slotGapMm", "topClearanceMm", "capacityBoxes", "dimensions"):
+			self.assertEqual(after[key], before[key], key)
+
+	def test_changing_a_size_keeps_the_units_it_already_had(self):
+		self._create("UNIT-A-05", units={"length": "m"})
+		after = bay_api.update_bay("UNIT-A-05", {"lengthMm": 6096})
+		self.assertEqual(after["units"]["length"], "m")
+		self.assertEqual(after["sizeLabel"], "6.096 m x 6 ft")
+		self.assertEqual(after["capacityBoxes"], 8 * 135)
+
+	def test_a_size_and_its_unit_can_change_together(self):
+		self._create("UNIT-A-06")
+		after = bay_api.update_bay("UNIT-A-06", {"lengthMm": 6096, "units": {"length": "inch"}})
+		self.assertEqual(after["sizeLabel"], "240 in x 6 ft")
+
+	def test_an_unknown_unit_or_size_is_refused_and_no_bay_is_made(self):
+		for bad in ({"length": "yard"}, {"depth": "ft"}):
+			with self.subTest(bad=bad), self.assertRaises(frappe.ValidationError):
+				self._create("UNIT-A-07", units=bad)
+		self.assertFalse(frappe.db.exists("Warehouse", {"custom_bay_code": "UNIT-A-07"}))
+		self._create("UNIT-A-08")
+		with self.assertRaises(frappe.ValidationError):
+			bay_api.update_bay("UNIT-A-08", {"units": {"width": "furlong"}})
+
+	def test_a_bay_saved_before_units_existed_reads_the_defaults(self):
+		self._create("UNIT-A-09", units={"length": "m"})
+		for field in ("custom_length_unit", "custom_width_unit", "custom_height_unit", "custom_slot_gap_unit", "custom_top_clearance_unit"):
+			frappe.db.set_value("Warehouse", {"custom_bay_code": "UNIT-A-09"}, field, None)
+		bay = bay_api.get_bay_detail("UNIT-A-09")
+		self.assertEqual(bay["units"], {"length": "ft", "width": "ft", "height": "ft", "slotGap": "mm", "topClearance": "mm"})
+		self.assertEqual(bay["sizeLabel"], "40x6 ft")
+
+	def test_a_grid_of_bays_all_get_the_units(self):
+		created = bay_api.create_bay_grid(
+			prefix="UNITGRID", count=3, start_at=1, bay_type="main", parent_warehouse=self._main(), zone="Z",
+			units={"length": "m", "width": "m"}, **bay_size_kwargs("40x6"),
+		)
+		self.assertEqual(created["created"], 3)
+		for n in (1, 2, 3):
+			self.assertEqual(bay_api.get_bay_detail(f"UNITGRID-0{n}")["units"]["length"], "m")

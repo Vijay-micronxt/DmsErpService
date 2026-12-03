@@ -18,6 +18,20 @@ in this module.
   — reports and the warehouse dashboard need the whole result set, not a page of
   it, so they call the unpaginated `list_all_bays` instead of the whitelisted
   endpoint.
+
+- **Bay size units** (`units.py`) — a bay's length, width, height, slot gap and top clearance are
+  always *stored* in millimetres: the capacity maths, validation and every bay saved before
+  units existed work in mm, and a single stored unit means a bay can never be half in one unit
+  and half in another. Which unit each size was *entered* in (mm, cm, m, inch or ft) is stored
+  beside it, per field (`custom_length_unit` and its four siblings), as a display choice only,
+  so a bay opens the way its owner wrote it and the lists and map show "12.192 m x 72 in". The
+  API still takes millimetres (`create_bay`, `update_bay`, `create_bay_grid` also take an
+  optional `units`); converting is the staff app's job (`src/lib/units.ts` mirrors the factors
+  here: keep the two in step; the staff app has no unit-test framework). Changing a unit field — in the app or on the
+  Desk — never changes the bay; changing a size in mm (from the Desk, say) just shows the new
+  size in the same units. `dimensions` stays the feet label older screens append " ft" to;
+  `sizeLabel` is the unit-aware one. The Desk has no unit converter yet: it shows the millimetres
+  and the "Shown In" fields.
 - **Stock / lots** (`stock_api.py`, `utils.list_stock_lots`) — a live aggregate over
   `Stock Ledger Entry` grouped by item+warehouse+batch. Not a doctype — Bin has no
   batch dimension, so batch-wise on-hand qty is read straight from the ledger. Each
