@@ -127,13 +127,25 @@ EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES = DAMAGE_BAY_TYPES | {"display"}
 def sellable_stock_for_item(item_code: str) -> float:
 	"""total_stock_for_item minus whatever sits in a bay a dealer shouldn't see as
 	regular available stock (see EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES)."""
-	total = frappe.db.sql(
-		"""select sum(b.actual_qty) from `tabBin` b
+	return sellable_stock_for_items([item_code]).get(item_code, 0.0)
+
+
+def sellable_stock_for_items(item_codes) -> dict[str, float]:
+	"""sellable_stock_for_item for many items in one query, {item_code: qty} (0.0 for an item with none).
+	A product page asks for twenty items' availability together; asking twenty times was twenty queries."""
+	codes = list(dict.fromkeys(c for c in item_codes if c))
+	out = {c: 0.0 for c in codes}
+	if not codes:
+		return out
+	for item, total in frappe.db.sql(
+		"""select b.item_code, sum(b.actual_qty) from `tabBin` b
 		join `tabWarehouse` w on w.name = b.warehouse
-		where b.item_code = %(item)s and (w.custom_bay_type is null or w.custom_bay_type not in %(excluded)s)""",
-		{"item": item_code, "excluded": tuple(EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES)},
-	)[0][0]
-	return float(total or 0)
+		where b.item_code in %(items)s and (w.custom_bay_type is null or w.custom_bay_type not in %(excluded)s)
+		group by b.item_code""",
+		{"items": tuple(codes), "excluded": tuple(EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES)},
+	):
+		out[item] = float(total or 0)
+	return out
 
 
 def reserved_qty_for_item(item_code: str) -> float:
@@ -146,14 +158,25 @@ def reserved_qty_for_item(item_code: str) -> float:
 	Computed live from current order stages, not a stored ledger -- the moment an
 	order ships or is cancelled (including sales.reservation's own auto-cancel),
 	it simply stops counting here; there's no separate "release" step."""
-	total = frappe.db.sql(
-		"""select sum(soi.qty) from `tabSales Order Item` soi
+	return reserved_qty_for_items([item_code]).get(item_code, 0.0)
+
+
+def reserved_qty_for_items(item_codes) -> dict[str, float]:
+	"""reserved_qty_for_item for many items in one query, {item_code: qty} (0.0 for an item nothing holds)."""
+	codes = list(dict.fromkeys(c for c in item_codes if c))
+	out = {c: 0.0 for c in codes}
+	if not codes:
+		return out
+	for item, total in frappe.db.sql(
+		"""select soi.item_code, sum(soi.qty) from `tabSales Order Item` soi
 		join `tabSales Order` so on so.name = soi.parent
-		where soi.item_code = %(item)s and so.docstatus = 1
-			and so.custom_fulfillment_stage not in ('Dispatched', 'Delivered', 'Cancelled')""",
-		{"item": item_code},
-	)[0][0]
-	return float(total or 0)
+		where soi.item_code in %(items)s and so.docstatus = 1
+			and so.custom_fulfillment_stage not in ('Dispatched', 'Delivered', 'Cancelled')
+		group by soi.item_code""",
+		{"items": tuple(codes)},
+	):
+		out[item] = float(total or 0)
+	return out
 
 
 def reserving_orders_for_item(item_code: str) -> list[dict]:
@@ -185,7 +208,14 @@ def available_to_promise(item_code: str) -> float:
 	Never negative: an item already oversold (data predating this check, or a
 	damaged-stock claim eating into it) reads as 0 available, not a confusing
 	negative number."""
-	return max(0.0, sellable_stock_for_item(item_code) - reserved_qty_for_item(item_code))
+	return available_to_promise_for_items([item_code]).get(item_code, 0.0)
+
+
+def available_to_promise_for_items(item_codes) -> dict[str, float]:
+	"""available_to_promise for many items, in two queries however many there are."""
+	sellable = sellable_stock_for_items(item_codes)
+	reserved = reserved_qty_for_items(sellable)
+	return {code: max(0.0, qty - reserved[code]) for code, qty in sellable.items()}
 
 
 def excluded_stock_for_item(item_code: str) -> list[dict]:
@@ -407,6 +437,11 @@ def list_stock_lots_cached(bay: str | None = None, item: str | None = None) -> l
 
 	Deliberately not used where stock is checked before a write (transfers, allocation, picking):
 	those keep calling list_stock_lots directly and always read the ledger."""
+	if _after_commit_clear_queued():
+		# This transaction has already written stock the shared cache has not been told about (the clear is
+		# queued for the commit). Reading through the cache now would show lots without the later writes, and
+		# would store this transaction's uncommitted state for everyone else until the commit clears it.
+		return list_stock_lots(bay=bay, item=item)
 	key = f"{_LOTS_CACHE_PREFIX}:{bay or ''}:{item or ''}"
 	# expires=True: without it Frappe remembers a *miss* for the rest of the request, so the second
 	# call in one request (the Warehouse dashboard makes four) would never see the stored value.
@@ -418,12 +453,33 @@ def list_stock_lots_cached(bay: str | None = None, item: str | None = None) -> l
 	return lots
 
 
+def _clear_stock_lots_after_commit():
+	frappe.cache.delete_keys(_LOTS_CACHE_PREFIX)
+
+
 def clear_stock_lots_cache(doc=None, method=None):
 	"""Doc-event hook: any Stock Ledger Entry written, or Serial and Batch Bundle submitted or
 	cancelled, makes the cached lots stale. Cleared now and again after commit, so a read that
-	lands between the write and the commit can't re-cache the old figures."""
+	lands between the write and the commit can't re-cache the old figures.
+
+	Once per transaction, not once per call. Clearing is a Redis KEYS scan over the whole keyspace, and
+	this runs on both after_insert and on_update of every Stock Ledger Entry (an insert fires both), each
+	call also queueing its own after-commit scan: four scans per row, so a 30-line invoice cost 120.
+	The after-commit clear is what makes the cache correct, so while one is already queued every
+	further call in the same transaction has nothing left to do. A commit runs the queue and a
+	rollback empties it; either way the next write clears again."""
+	if _after_commit_clear_queued():
+		return
 	frappe.cache.delete_keys(_LOTS_CACHE_PREFIX)
-	frappe.db.after_commit.add(lambda: frappe.cache.delete_keys(_LOTS_CACHE_PREFIX))
+	frappe.db.after_commit.add(_clear_stock_lots_after_commit)
+
+
+def _after_commit_clear_queued() -> bool:
+	"""Whether this transaction has already queued its clear. Reads Frappe's callback queue, which has
+	no public lookup; if that internal ever changes shape this says False and every call clears, which
+	is the old (slow but correct) behaviour."""
+	queued = getattr(frappe.db.after_commit, "_functions", None)
+	return queued is not None and _clear_stock_lots_after_commit in queued
 
 
 def _ranked_batches(item: str) -> list[dict]:

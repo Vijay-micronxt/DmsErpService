@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -17,7 +19,10 @@ from dms_erp.warehouse.test_fixtures import (
 	make_supplier,
 )
 from dms_erp.warehouse.utils import (
+	_after_commit_clear_queued,
 	available_to_promise,
+	clear_stock_lots_cache,
+	list_stock_lots_cached,
 	excluded_stock_for_item,
 	reserved_qty_for_item,
 	sellable_stock_for_item,
@@ -176,3 +181,69 @@ class TestAvailableToPromise(FrappeTestCase):
 			customer_address=self.billing_address,
 			shipping_address_name=self.shipping_address,
 		)
+
+
+class TestClearStockLotsCache(FrappeTestCase):
+	"""The cache of displayed stock is cleared once per transaction, not once per Stock Ledger Entry hook
+	call (an insert fires two, each used to queue its own after-commit scan)."""
+
+	def setUp(self):
+		super().setUp()
+		frappe.db.after_commit.reset()
+		patcher = patch.object(frappe.cache, "delete_keys")
+		self.delete_keys = patcher.start()
+		self.addCleanup(patcher.stop)
+		self.addCleanup(frappe.db.after_commit.reset)
+
+	def test_many_writes_in_one_transaction_scan_once_now_and_once_after_commit(self):
+		for _ in range(30):  # a 30-line invoice: after_insert and on_update for each row
+			clear_stock_lots_cache()
+			clear_stock_lots_cache()
+		self.assertEqual(self.delete_keys.call_count, 1)
+		self.assertEqual(len(frappe.db.after_commit._functions), 1)
+		frappe.db.after_commit.run()
+		self.assertEqual(self.delete_keys.call_count, 2)
+
+	def test_the_next_transaction_after_a_commit_clears_again(self):
+		clear_stock_lots_cache()
+		frappe.db.after_commit.run()
+		self.delete_keys.reset_mock()
+		clear_stock_lots_cache()
+		self.assertEqual(self.delete_keys.call_count, 1)
+		self.assertEqual(len(frappe.db.after_commit._functions), 1)
+
+	def test_a_rolled_back_transaction_does_not_stop_the_next_one_clearing(self):
+		clear_stock_lots_cache()
+		frappe.db.after_commit.reset()  # what a rollback does to the queue
+		self.delete_keys.reset_mock()
+		clear_stock_lots_cache()
+		self.assertEqual(self.delete_keys.call_count, 1)
+		self.assertEqual(len(frappe.db.after_commit._functions), 1)
+
+	def test_a_queue_without_the_internal_list_falls_back_to_clearing_every_time(self):
+		with patch.object(frappe.db, "after_commit", object()):
+			self.assertFalse(_after_commit_clear_queued())
+
+	def test_a_read_inside_a_transaction_with_pending_stock_writes_skips_the_shared_cache(self):
+		# Once this transaction has written stock, the cache cannot be trusted to include its later writes, and
+		# a read must not store this transaction's uncommitted state for everyone else.
+		lots = [{"lot": "from the ledger"}]
+		clear_stock_lots_cache()  # a stock write: the clear is now queued for the commit
+		with patch("dms_erp.warehouse.utils.list_stock_lots", return_value=lots) as ledger, patch.object(frappe.cache, "get_value") as read, patch.object(
+			frappe.cache, "set_value"
+		) as store:
+			self.assertEqual(list_stock_lots_cached(), lots)
+			self.assertEqual(list_stock_lots_cached(), lots)
+		self.assertEqual(ledger.call_count, 2)  # straight from the ledger both times
+		read.assert_not_called()
+		store.assert_not_called()
+
+	def test_once_the_transaction_commits_reads_use_the_cache_again(self):
+		clear_stock_lots_cache()
+		frappe.db.after_commit.run()  # the commit
+		with patch("dms_erp.warehouse.utils.list_stock_lots", return_value=[]), patch.object(frappe.cache, "get_value", return_value=None) as read, patch.object(
+			frappe.cache, "set_value"
+		) as store:
+			list_stock_lots_cached()
+		read.assert_called_once()
+		store.assert_called_once()
