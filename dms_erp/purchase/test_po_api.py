@@ -80,15 +80,69 @@ class TestPoApi(FrappeTestCase):
 		self.assertAlmostEqual(po["lines"][0]["sqmPerBox"], 1.44, places=2)
 		self.assertAlmostEqual(po["lines"][0]["totalSqm"], 1440, places=2)
 
-	def test_set_line_ready_clamps_to_ordered_qty(self):
+	def test_set_line_ready_refuses_more_than_ordered(self):
 		po = po_api.create_purchase_order(item=self.item, ordered_qty=500, supplier=self.supplier, expected_ready_date=READY_BY)
 		line_id = po["lines"][0]["id"]
 
-		updated = po_api.set_line_ready(po["id"], line_id, 9999)
-		self.assertEqual(updated["readyQty"], 500)
+		updated = po_api.set_line_ready(po["id"], line_id, 500)
+		self.assertEqual(updated["readyQty"], 500)  # exactly the ordered qty is fine
+
+		# a typo of 2000 for 200 used to be cut to the ordered qty with nothing said; now it is refused and the
+		# saved number is left as it was
+		with self.assertRaises(frappe.ValidationError):
+			po_api.set_line_ready(po["id"], line_id, 9999)
+		self.assertEqual(frappe.db.get_value("Purchase Order Item", line_id, "custom_ready_qty"), 500)
 
 		updated = po_api.set_line_ready(po["id"], line_id, -10)
 		self.assertEqual(updated["readyQty"], 0)
+
+	def _user_with_role(self, email, role):
+		frappe.set_user("Administrator")
+		if frappe.db.exists("User", email):
+			frappe.delete_doc("User", email, force=True, ignore_permissions=True)
+		frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": role, "send_welcome_email": 0, "roles": [{"role": role}]}
+		).insert(ignore_permissions=True)
+		return email
+
+	def _ready_alerts(self, user, po_name):
+		return frappe.get_all(
+			"Notification Log",
+			filters={"for_user": user, "document_type": "Purchase Order", "document_name": po_name, "subject": ["like", "%boxes ready%"]},
+			pluck="subject",
+		)
+
+	def test_saving_a_ready_qty_tells_purchase_and_warehouse_but_not_others(self):
+		warehouse = self._user_with_role("ready-warehouse@example.com", "DMS Warehouse")
+		purchase = self._user_with_role("ready-purchase@example.com", "DMS Purchase")
+		sales = self._user_with_role("ready-sales@example.com", "DMS Sales")
+		po = po_api.create_purchase_order(item=self.item, ordered_qty=500, supplier=self.supplier, expected_ready_date=READY_BY)
+		line_id = po["lines"][0]["id"]
+
+		po_api.set_line_ready(po["id"], line_id, 120)
+
+		for user in (warehouse, purchase):
+			alerts = self._ready_alerts(user, po["id"])
+			self.assertEqual(len(alerts), 1, user)
+			self.assertIn(po["id"], alerts[0])
+			self.assertIn("120 boxes ready", alerts[0])
+			self.assertIn(self.supplier, alerts[0])
+		self.assertEqual(self._ready_alerts(sales, po["id"]), [])
+		# whoever typed it does not tell themselves
+		self.assertEqual(self._ready_alerts("Administrator", po["id"]), [])
+
+	def test_a_ready_qty_save_that_changes_nothing_or_clears_it_tells_nobody(self):
+		warehouse = self._user_with_role("ready-warehouse2@example.com", "DMS Warehouse")
+		po = po_api.create_purchase_order(item=self.item, ordered_qty=500, supplier=self.supplier, expected_ready_date=READY_BY)
+		line_id = po["lines"][0]["id"]
+
+		po_api.set_line_ready(po["id"], line_id, 100)
+		po_api.set_line_ready(po["id"], line_id, 100)  # same number again
+		self.assertEqual(len(self._ready_alerts(warehouse, po["id"])), 1)
+		po_api.set_line_ready(po["id"], line_id, 0)  # cleared: nothing is ready
+		self.assertEqual(len(self._ready_alerts(warehouse, po["id"])), 1)
+		po_api.set_line_ready(po["id"], line_id, 250)  # a new, different amount is news again
+		self.assertEqual(len(self._ready_alerts(warehouse, po["id"])), 2)
 
 	def test_line_progress_reflects_linked_trucks(self):
 		po = po_api.create_purchase_order(item=self.item, ordered_qty=1000, supplier=self.supplier, expected_ready_date=READY_BY)

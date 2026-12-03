@@ -200,3 +200,8 @@ instead of a `0` stub, now that Warehouse exists.
   it's a physical label only, replaced by the real post-allocation sticker once the goods are
   actually received and allocated. Gated by `PO_STICKER_ROLES` (Purchase or Warehouse), since
   either team may be the one tagging material before it reaches the bay.
+
+- **Ready quantity** (`po_api.set_line_ready`) — typed by hand once the supplier says material is ready; there is no
+  supplier-facing channel, so the app now tells the people who act on it: saving a new non-zero number sends a Notification Log
+  to every other Purchase and Warehouse user (not Management, not whoever saved it; the same number again or 0 tells nobody).
+  It must not exceed the line's ordered qty and is refused rather than quietly cut down, so a typo (2000 for 200) is visible.

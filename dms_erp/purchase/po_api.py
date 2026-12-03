@@ -299,9 +299,52 @@ def set_line_ready(po: str, line: str, ready_qty: float):
 	if not row:
 		frappe.throw(_("No such line on this Purchase Order."), frappe.DoesNotExistError)
 
-	row.custom_ready_qty = max(0, min(float(ready_qty), row.qty))
+	ready_qty = max(0.0, float(ready_qty))
+	if ready_qty > row.qty:
+		# Used to be quietly cut down to the ordered qty, so a typo of 2000 for 200 saved as 200 with nothing
+		# to say it had changed; the supplier cannot have more ready than was ordered, so say so.
+		frappe.throw(
+			_("Ready quantity ({0}) cannot be more than the ordered quantity ({1}) for {2}.").format(
+				ready_qty, row.qty, row.item_code
+			),
+			frappe.ValidationError,
+		)
+
+	before = row.custom_ready_qty or 0
+	row.custom_ready_qty = ready_qty
 	doc.save(ignore_permissions=True)
+	if ready_qty > 0 and ready_qty != before:
+		_notify_ready(doc, row, ready_qty)
 	return _serialize_line(row)
+
+
+# Who is told that material is ready: the people who plan the pickup and the people who will receive it.
+# Management is left out on purpose -- this is day-to-day, not an approval.
+READY_NOTIFY_ROLES = {"DMS Purchase", "DMS Warehouse"}
+
+
+def _notify_ready(doc, row, ready_qty: float):
+	"""A Notification Log per purchase / warehouse user when a line's Ready quantity is saved, so the pickup
+	can be planned without somebody phoning round. Skipped for whoever typed it (they know), and a save that
+	leaves the number unchanged or clears it to zero tells nobody anything."""
+	from dms_erp.approvals.api import _users_with_any_role
+
+	subject = _("{0} ({1}) — {2}: {3} boxes ready").format(
+		doc.name, doc.supplier, row.item_name or row.item_code, f"{ready_qty:g}"
+	)
+	for user in _users_with_any_role(READY_NOTIFY_ROLES):
+		if user == frappe.session.user:
+			continue
+		frappe.get_doc(
+			{
+				"doctype": "Notification Log",
+				"for_user": user,
+				"type": "Alert",
+				"document_type": "Purchase Order",
+				"document_name": doc.name,
+				"subject": subject,
+			}
+		).insert(ignore_permissions=True)
 
 
 @frappe.whitelist(methods=["GET"])
