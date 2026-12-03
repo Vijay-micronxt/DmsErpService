@@ -295,6 +295,12 @@ during which it answers nobody else.
 ago is missed by a 7-day window. Keep `from_days_back` longer than your longest normal backdating, or add
 a nightly run with a wide window (a second agent with its own config.ini, `from_days_back = 30`).
 
+**The window from the settings.** When the service runs it follows Tally Sync Settings: "Read vouchers dated from" (today when
+first switched on, so the history is not pulled by surprise) and optionally "dated up to" to stop short of today. An agent
+that only knows a number of days is sent the same start as `daysBack`. The end is applied by the agent after Tally answers,
+so the one Tally query is unchanged. A start date older than today makes every run read from it to today, a window that only
+grows, so move it forward now and then.
+
 **How it keeps Tally light** (measured on a year of 12,468 vouchers):
 
 - *Date window.* Tally ignores the from / to dates sent with a request and answers for the whole financial

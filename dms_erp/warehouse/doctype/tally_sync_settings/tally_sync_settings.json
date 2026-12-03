@@ -1,6 +1,6 @@
 {
  "creation": "2026-11-27 00:00:00.000000",
- "modified": "2026-11-27 00:00:00.000000",
+ "modified": "2026-12-03 21:30:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator",
  "module": "Warehouse",
@@ -46,12 +46,29 @@
    "description": "Makes the documents (delivery notes, invoices, receipts, payments, notes, purchase orders) from the Tally vouchers. A voucher type ticked under Submit automatically is submitted straight away; if the ERP refuses it, it stays a draft for you to check, with the reason in the log."
   },
   {
-   "fieldname": "import_from_days_back",
-   "fieldtype": "Int",
-   "label": "Look back (days)",
-   "default": "7",
-   "depends_on": "tally_to_erp_enabled",
-   "description": "Each run reads vouchers dated this many days back to today. Keep it longer than your longest normal backdating."
+   "fieldname": "import_window_section",
+   "fieldtype": "Section Break",
+   "depends_on": "tally_to_erp_enabled"
+  },
+  {
+   "fieldname": "import_from_date",
+   "fieldtype": "Date",
+   "label": "Read vouchers dated from",
+   "description": "Set to today when first switched on."
+  },
+  {
+   "fieldname": "import_window_column_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "import_to_date",
+   "fieldtype": "Date",
+   "label": "Read vouchers dated up to"
+  },
+  {
+   "fieldname": "import_types_section",
+   "fieldtype": "Section Break",
+   "depends_on": "tally_to_erp_enabled"
   },
   {
    "fieldname": "import_types",
@@ -183,11 +200,28 @@
    "description": "Off by default. When on, every submitted document of the ticked types below goes to Tally automatically."
   },
   {
+   "fieldname": "push_range_section",
+   "fieldtype": "Section Break",
+   "depends_on": "erp_to_tally_enabled"
+  },
+  {
    "fieldname": "push_from_date",
    "fieldtype": "Date",
-   "label": "Only documents dated from",
-   "depends_on": "erp_to_tally_enabled",
-   "description": "Set to today when you first switch this on, so older documents are never sent. Change it only if you mean to."
+   "label": "Send documents dated from",
+   "description": "Today when first switched on, so older documents never go."
+  },
+  {
+   "fieldname": "push_range_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "push_to_date",
+   "fieldtype": "Date",
+   "label": "Send documents dated up to"
+  },
+  {
+   "fieldname": "push_types_section",
+   "fieldtype": "Section Break"
   },
   {
    "fieldname": "push_types",
@@ -288,7 +322,11 @@
   "agent_version",
   "import_section",
   "tally_to_erp_enabled",
-  "import_from_days_back",
+  "import_window_section",
+  "import_from_date",
+  "import_window_column_1",
+  "import_to_date",
+  "import_types_section",
   "import_types",
   "import_column",
   "import_schedule_style",
@@ -309,7 +347,11 @@
   "import_log_html",
   "push_section",
   "erp_to_tally_enabled",
+  "push_range_section",
   "push_from_date",
+  "push_range_column",
+  "push_to_date",
+  "push_types_section",
   "push_types",
   "push_status_section",
   "push_last_run",

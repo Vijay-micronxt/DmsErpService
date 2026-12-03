@@ -568,17 +568,30 @@ def tally_item_groups(cfg):
 	return groups
 
 
-def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progress=None):
+def window_text(since, until=None):
+	"""The import window in words, for the log and the progress line."""
+	if since and until:
+		return f"dated {since} to {until}"
+	if until:
+		return f"dated up to {until}"
+	return f"dated {since} or later" if since else "this year"
+
+
+def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progress=None, until=None):
 	say = progress or (lambda *a, **k: None)
-	say(f"Reading the voucher list from Tally (dated {since or 'the start of the year'} or later)...")
+	say(f"Reading the voucher list from Tally ({window_text(since, until) if (since or until) else 'from the start of the year'})...")
 	index = tally_voucher_index(cfg, since)
+	if until:
+		# The end of the window is applied here, not asked of Tally: the list is already cut at `since`, and filtering the
+		# rest locally keeps the one Tally query (heavy ones stall Tally) exactly as it was.
+		index = [v for v in index if v["date"] <= until]
 	by_type = {}
 	for v in index:
 		by_type[v["type"]] = by_type.get(v["type"], 0) + 1
 	log.info(
 		"Tally has %d voucher(s) %s: %s",
 		len(index),
-		f"dated {since} or later" if since else "this year",
+		window_text(since, until),
 		", ".join(f"{t} {n}" for t, n in sorted(by_type.items(), key=lambda x: -x[1])[:8]),
 	)
 	kinds = tuple(types) if types else VOUCHER_TYPES
@@ -876,15 +889,21 @@ def service_tick(cfg, state, clock=datetime.datetime.now):
 	due = bool(imp.get("runRequestedOn")) or bool(state.get("next_import") and clock() >= state["next_import"])
 	if not due:
 		return
-	since = (datetime.date.today() - datetime.timedelta(days=max(0, int(imp.get("daysBack") or 0)))).strftime("%Y%m%d")
+	# Staff can set a fixed window; without a from date it is "this many days back", as before.
+	if imp.get("fromDate"):
+		since = _yyyymmdd(imp["fromDate"])
+	else:
+		since = (datetime.date.today() - datetime.timedelta(days=max(0, int(imp.get("daysBack") or 0)))).strftime("%Y%m%d")
+	until = _yyyymmdd(imp["toDate"]) if imp.get("toDate") else None
+	window = {"until": until} if until else {}
 	types = imp.get("types") or []
 	if not types:
 		summary = "No voucher types are ticked, so nothing was pulled."
 	else:
-		log.info("Tally -> ERP run: vouchers dated %s or later", since)
-		report_progress(cfg, "import", f"Run started on the Tally PC: vouchers dated {since} or later.", start=True)
+		log.info("Tally -> ERP run: vouchers %s", window_text(since, until))
+		report_progress(cfg, "import", f"Run started on the Tally PC: vouchers {window_text(since, until)}.", start=True)
 		try:
-			summary = send_vouchers(cfg, False, since, None, types, progress=lambda m, done=None, total=None: report_progress(cfg, "import", m, done, total))
+			summary = send_vouchers(cfg, False, since, None, types, progress=lambda m, done=None, total=None: report_progress(cfg, "import", m, done, total), **window)
 		except urllib.error.HTTPError as e:
 			summary = f"The ERP refused ({e.code}): {e.read()[:200].decode('utf-8', 'replace')}"
 			log.error(summary)
@@ -1020,6 +1039,7 @@ def main():
 	ap.add_argument("--dry-run", action="store_true", help="with --vouchers: show what is new, send nothing")
 	ap.add_argument("--limit", type=int, help="with --vouchers: only the first N new vouchers (a quick trial)")
 	ap.add_argument("--vouchers", action="store_true", help="read new Sales / Delivery Note / Purchase / receipt / payment / contra / credit and debit note vouchers from Tally and send them to the ERP as drafts (Delivery Note, Sales / Purchase Invoice and their returns, Payment Entry, Journal Entry), exit")
+	ap.add_argument("--until", metavar="YYYYMMDD", help="with --vouchers: only vouchers dated this day or earlier (default: no end)")
 	ap.add_argument("--since", metavar="YYYYMMDD", help="with --vouchers: only vouchers dated this day or later (default: config.ini [vouchers] from_date / from_days_back)")
 	ap.add_argument("--check-masters", action="store_true", help="list the Tally customers, suppliers, ledgers, stock items and godowns the ERP lacks, wrong account types and missing settings (read-only; run before the first --vouchers)")
 	ap.add_argument("--out", metavar="FILE", help="with --check-masters: the CSV to write (default masters_report.csv)")
@@ -1043,7 +1063,7 @@ def main():
 		try:
 			since = _yyyymmdd(args.since) if args.since else resolve_since(cfg)
 			types = _canon_types(args.types) if args.types else cfg.voucher_types
-			send_vouchers(cfg, args.dry_run, since, args.limit, types)
+			send_vouchers(cfg, args.dry_run, since, args.limit, types, until=_yyyymmdd(args.until) if args.until else None)
 		except urllib.error.HTTPError as e:
 			hint = " -- the API key/secret in config.ini isn't valid on this ERP site" if e.code in (401, 403) else ""
 			sys.exit(f"ERP {cfg.erp_url} answered {e.code}{hint}: {e.read()[:300].decode('utf-8', 'replace')}")

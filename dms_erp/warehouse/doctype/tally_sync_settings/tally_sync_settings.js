@@ -5,6 +5,10 @@
 const DIRECTIONS = { import: "Tally to ERP", push: "ERP to Tally" };
 const COLOURS = { Success: "green", Failed: "red", "Not placed": "orange", Skipped: "gray" };
 
+// Whether each direction's log is open. The log is collapsed until asked for (it is long and the page has
+// more to show above it), and a refresh -- the page reloading, or a run finishing -- keeps it as it was left.
+const log_open = {};
+
 function render_log(frm, direction, fieldname) {
 	frappe.call({
 		method: "dms_erp.warehouse.tally_settings.recent_log",
@@ -27,7 +31,16 @@ function render_log(frm, direction, fieldname) {
 				  `</tbody></table>`
 				: `<p class="text-muted">Nothing logged yet.</p>`;
 			html += `<a href="/app/tally-sync-log?direction=${encodeURIComponent(DIRECTIONS[direction])}">Open the full ${DIRECTIONS[direction]} log</a>`;
-			frm.fields_dict[fieldname].$wrapper.html(html);
+			const failed = rows.filter((x) => x.status === "Failed").length;
+			const summary =
+				`<summary style="cursor:pointer;font-weight:600;padding:6px 0;user-select:none">${__("Recent log")} (${rows.length})` +
+				(failed ? ` <span class="indicator-pill red" style="margin-left:6px">${failed} ${__("failed")}</span>` : "") +
+				`</summary>`;
+			const $wrapper = frm.fields_dict[fieldname].$wrapper;
+			$wrapper.html(`<details class="tally-log-toggle"${log_open[direction] ? " open" : ""}>${summary}${html}</details>`);
+			$wrapper.find("details").on("toggle", function () {
+				log_open[direction] = this.open;
+			});
 		},
 	});
 }
@@ -86,6 +99,37 @@ function show_progress(frm, direction, keep_polling) {
 				stop_polling(direction);
 				render_log(frm, direction, direction === "import" ? "import_log_html" : "push_log_html"); // the finished run is in the log now
 			}
+		},
+	});
+}
+
+// "Sync now" first says what it is about to send, and only asks the agent once that is confirmed.
+function confirm_push(frm) {
+	frappe.call({
+		method: "dms_erp.warehouse.tally_settings.push_preview",
+		freeze: true,
+		callback(r) {
+			const p = r.message || {};
+			if (!p.total) {
+				frappe.msgprint({ title: __("Nothing to send"), message: __("No submitted document is waiting to go to Tally."), indicator: "blue" });
+				return;
+			}
+			const user = (d) => frappe.datetime.str_to_user(d);
+			const range = p.fromDate
+				? p.toDate
+					? __("dated {0} to {1}", [user(p.fromDate), user(p.toDate)])
+					: __("dated {0} onwards", [user(p.fromDate)])
+				: p.toDate
+					? __("dated up to {0}", [user(p.toDate)])
+					: __("of any date");
+			const rows = p.types
+				.map((t) => `<tr><td>${frappe.utils.escape_html(t.type)}</td><td style="text-align:right">${t.count}</td><td>${t.first === t.last ? user(t.first) : user(t.first) + " – " + user(t.last)}</td></tr>`)
+				.join("");
+			const message =
+				`<p><b>${p.total === 1 ? __("1 document") : __("{0} documents", [p.total])} ${p.types.length === 1 ? __("of 1 type") : __("of {0} types", [p.types.length])}</b> ${__("will be sent to Tally")} (${range}).</p>` +
+				`<table class="table table-bordered" style="font-size:12px"><thead><tr><th>${__("Document type")}</th><th style="text-align:right">${__("Documents")}</th><th>${__("Dated")}</th></tr></thead><tbody>${rows}</tbody></table>` +
+				`<p class="text-muted">${__("Send them?")}</p>`;
+			frappe.confirm(message, () => run_now(frm, "push"));
 		},
 	});
 }
@@ -175,13 +219,19 @@ frappe.ui.form.on("Tally Sync Settings", {
 				frm.add_custom_button(__("Run now"), () => run_now(frm, "import"), __("Tally to ERP"));
 			}
 			if (cint(frm.doc.erp_to_tally_enabled)) {
-				frm.add_custom_button(__("Sync now"), () => run_now(frm, "push"), __("ERP to Tally"));
+				frm.add_custom_button(__("Sync now"), () => confirm_push(frm), __("ERP to Tally"));
 			}
 		}
 		render_log(frm, "import", "import_log_html");
 		render_log(frm, "push", "push_log_html");
 		show_progress(frm, "import", true);
 		show_progress(frm, "push", true);
+	},
+	tally_to_erp_enabled(frm) {
+		if (cint(frm.doc.tally_to_erp_enabled) && !frm.doc.import_from_date) {
+			frm.set_value("import_from_date", frappe.datetime.get_today());
+			frappe.show_alert({ message: __("Only vouchers dated from today will be pulled. Change the date only if you mean to pull older ones."), indicator: "orange" });
+		}
 	},
 	erp_to_tally_enabled(frm) {
 		if (cint(frm.doc.erp_to_tally_enabled) && !frm.doc.push_from_date) {
