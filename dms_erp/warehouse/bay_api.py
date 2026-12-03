@@ -11,6 +11,7 @@ import frappe
 from frappe import _
 
 from dms_erp.pagination import clamp
+from dms_erp.warehouse.units import clean_units, unit_field_values, units_of
 from dms_erp.warehouse.utils import (
 	DEFAULT_BACK_MARGIN_BOXES,
 	DEFAULT_FRONT_MARGIN_BOXES,
@@ -273,7 +274,11 @@ def create_bay(
 	suitable_categories: list[str] | None = None,
 	status: str = "active",
 	linked_main_bay: str | None = None,
+	units: dict | str | None = None,
 ):
+	"""`units` is which unit each size was entered in ({"length": "ft", "width": "ft", "height": "ft",
+	"slotGap": "mm", "topClearance": "mm"}, any subset). Display only: the sizes above are always
+	millimetres, and a missing unit takes its default (see warehouse/units.py)."""
 	_assert_can_manage_bays()
 
 	if frappe.db.exists("Warehouse", {"custom_bay_code": code}):
@@ -282,6 +287,7 @@ def create_bay(
 	geometry = _geometry_values(
 		length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm
 	)
+	unit_values = unit_field_values(clean_units(frappe.parse_json(units) if isinstance(units, str) else units))
 
 	bay = frappe.get_doc(
 		{
@@ -293,6 +299,7 @@ def create_bay(
 			"custom_bay_code": code,
 			"custom_bay_type": bay_type,
 			**geometry,
+			**unit_values,
 			"custom_zone": zone,
 			"custom_row": row,
 			"custom_bay_status": "blocked" if bay_type == "blocked" else status,
@@ -320,6 +327,7 @@ def create_bay_grid(
 	front_margin_boxes: int,
 	top_clearance_mm: float,
 	categories: list[str] | None = None,
+	units: dict | str | None = None,
 ):
 	_assert_can_manage_bays()
 
@@ -343,6 +351,7 @@ def create_bay_grid(
 			front_margin_boxes=front_margin_boxes,
 			top_clearance_mm=top_clearance_mm,
 			suitable_categories=categories,
+			units=units,
 		)
 		created += 1
 	return {"created": created}
@@ -369,6 +378,11 @@ def update_bay(code: str, patch: dict):
 		_assert_valid_main_bay_link(patch["linkedMainBay"])
 
 	bay = get_bay(code)
+	if "units" in patch:
+		# What each size is shown in; changes nothing about the bay itself. Kept as stored for any unit not named.
+		given = frappe.parse_json(patch["units"]) if isinstance(patch["units"], str) else patch["units"]
+		for fieldname, unit in unit_field_values(clean_units(given, units_of(bay))).items():
+			bay.set(fieldname, unit)
 	if any(key in patch for key in GEOMETRY_FIELDS):
 		# Re-validate and recompute from the full set (what's stored, overlaid by what's
 		# patched) so changing one size can't leave capacity worked out from the old ones.

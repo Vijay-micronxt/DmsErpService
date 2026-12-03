@@ -18,7 +18,7 @@
  ],
  "fields": [
   {
-   "description": "ISS-2026-00636 / MOM 3.6 -- not reqd: a Custom Style request (custom_requested_style set instead) has no real catalog item behind it. Exactly one of item/custom_requested_style must be set -- enforced in sales.inquiry_api._create_inquiry, not here.",
+   "description": "The catalogue item. Empty for a custom style request, which has no catalogue item. Exactly one of Item or Custom requested style must be filled.",
    "fieldname": "item",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -26,7 +26,7 @@
    "options": "Item"
   },
   {
-   "description": "ISS-2026-00636 / MOM 3.6 -- WhatsApp's \"Custom Style\" option: a dealer describes a design that isn't in the item master at all, free text, rather than this app inventing a placeholder Item. Set instead of `item`, never alongside it.",
+   "description": "A design the dealer describes in their own words because it isn't in the item master (WhatsApp \"Custom Style\"). Filled instead of Item, never together with it.",
    "fieldname": "custom_requested_style",
    "fieldtype": "Data",
    "label": "Requested Style (Custom)",
@@ -40,14 +40,14 @@
    "reqd": 1
   },
   {
-   "description": "Client request, 2 Nov 2026 -- the dealer portal's own \"Boxes\" field value when entered together with pieces (entered_qty/entered_uom below then hold the Pcs side). Null whenever the dealer entered only boxes.",
+   "description": "The Boxes value the dealer typed when they also gave pieces. Empty when only boxes were entered.",
    "fieldname": "entered_boxes",
    "fieldtype": "Float",
    "label": "Entered Boxes",
    "read_only": 1
   },
   {
-   "description": "Client request, 2 Nov 2026 -- the qty/unit the dealer actually entered, when it wasn't Box. `qty` itself always stays in boxes; these are display-only.",
+   "description": "The quantity and unit the dealer actually typed, when it wasn't Box. The quantity itself is always kept in boxes; these two are for display only.",
    "fieldname": "entered_qty",
    "fieldtype": "Float",
    "label": "Entered Qty",
@@ -61,7 +61,7 @@
    "read_only": 1
   },
   {
-   "description": "ISS-2026-00678 -- the dealer explicitly asked for this against damaged/insurance-claim bay stock. Carries through to Quotation Item/Sales Order Item (custom_damaged_stock) so picking routes to the Damages Bay.",
+   "description": "Ticked when the dealer asked specifically for damaged or insurance-claim stock. Carries onto the quotation and order line so picking goes to the Damages Bay.",
    "default": "0",
    "fieldname": "damaged_stock",
    "fieldtype": "Check",
@@ -69,7 +69,7 @@
    "label": "Damaged Stock"
   },
   {
-   "description": "ISS-2026-00712 -- the dealer's own batch choice at enquiry time, carried onto the resulting Sales Order line if/when this converts. Left unset (\"Auto\"), order_api._resolve_delivery_picks draws whichever batch(es) are on hand, largest lot first.",
+   "description": "The batch the dealer chose at inquiry time; carried onto the Sales Order line if it converts. Left empty (\"Auto\"), whichever batches are on hand are used, largest lot first.",
    "fieldname": "preferred_batch_no",
    "fieldtype": "Link",
    "label": "Preferred Batch",
@@ -98,7 +98,7 @@
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-11-12 00:00:00.000000",
+ "modified": "2026-12-03 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "Inquiry Item",

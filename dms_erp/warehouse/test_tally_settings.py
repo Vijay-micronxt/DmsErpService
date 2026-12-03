@@ -92,16 +92,16 @@ class TestSettings(FrappeTestCase):
 			S.report_agent_run("import", "done")
 			S.request_run("import")
 		self.assertEqual(self._modified(), before)
-		opened.import_from_days_back = 33
+		opened.import_every_minutes = 33
 		opened.save(ignore_permissions=True)  # no "Document has been modified after you have opened it"
-		self.assertEqual(frappe.db.get_single_value(S.SETTINGS, "import_from_days_back"), 33)
+		self.assertEqual(frappe.db.get_single_value(S.SETTINGS, "import_every_minutes"), 33)
 
 	def test_a_save_from_an_older_form_does_not_wind_the_agents_bookkeeping_back(self):
 		_save()
 		opened = frappe.get_doc(S.SETTINGS)
 		S.get_agent_settings("dms tally agent test")
 		S.report_progress("import", "Reading vouchers 1 to 25", done=25, total=394, start=1)
-		opened.import_from_days_back = 44
+		opened.import_every_minutes = 44
 		opened.save(ignore_permissions=True)
 		now = frappe.get_doc(S.SETTINGS)
 		self.assertEqual(now.agent_version, "dms tally agent test")
@@ -111,9 +111,9 @@ class TestSettings(FrappeTestCase):
 	def test_two_people_saving_the_settings_are_still_caught(self):
 		_save()
 		first, second = frappe.get_doc(S.SETTINGS), frappe.get_doc(S.SETTINGS)
-		first.import_from_days_back = 10
+		first.import_every_minutes = 10
 		first.save(ignore_permissions=True)
-		second.import_from_days_back = 20
+		second.import_every_minutes = 20
 		frappe.db.sql("update `tabSingles` set value = %s where doctype = %s and field = 'modified'", (frappe.utils.add_to_date(None, minutes=1).isoformat(sep=" "), S.SETTINGS))
 		with self.assertRaises(frappe.TimestampMismatchError):
 			second.save(ignore_permissions=True)
@@ -166,13 +166,70 @@ class TestSettings(FrappeTestCase):
 		self.assertFalse(S.auto_push_applies("Sales Invoice", add_days(nowdate(), -1)))
 		self.assertFalse(S.auto_push_applies("Delivery Note", nowdate()))
 
+	def test_documents_after_the_to_date_are_not_sent_automatically(self):
+		self.addCleanup(_save, push_to_date=None)  # the settings are one shared record: leave the end open for the next test
+		doc = _save(erp_to_tally_enabled=1, push_from_date=add_days(nowdate(), -5), push_to_date=add_days(nowdate(), 2))
+		_tick(doc, "Sales Invoice")
+		self.assertTrue(S.auto_push_applies("Sales Invoice", add_days(nowdate(), -5)))  # the first day is in
+		self.assertTrue(S.auto_push_applies("Sales Invoice", nowdate()))
+		self.assertTrue(S.auto_push_applies("Sales Invoice", add_days(nowdate(), 2)))  # the last day is in
+		self.assertFalse(S.auto_push_applies("Sales Invoice", add_days(nowdate(), 3)))
+		self.assertFalse(S.auto_push_applies("Sales Invoice", add_days(nowdate(), -6)))
+
+	def test_an_empty_to_date_leaves_the_end_open_and_a_backwards_range_is_refused(self):
+		self.addCleanup(_save, push_to_date=None)
+		doc = _save(erp_to_tally_enabled=1, push_from_date=nowdate(), push_to_date=None)
+		_tick(doc, "Sales Invoice")
+		self.assertTrue(S.auto_push_applies("Sales Invoice", add_days(nowdate(), 400)))
+		with self.assertRaises(frappe.ValidationError):
+			_save(erp_to_tally_enabled=1, push_from_date=nowdate(), push_to_date=add_days(nowdate(), -1))
+
+	def test_a_fixed_import_window_is_passed_to_the_agent_and_a_backwards_one_refused(self):
+		self.addCleanup(_save, import_from_date=None, import_to_date=None)
+		_save(import_from_date="2026-08-01", import_to_date="2026-08-15")
+		out = S.get_agent_settings()
+		self.assertEqual((out["import"]["fromDate"], out["import"]["toDate"]), ("2026-08-01", "2026-08-15"))
+		with self.assertRaises(frappe.ValidationError):
+			_save(import_from_date="2026-08-15", import_to_date="2026-08-01")
+		doc = _save(import_from_date=None, import_to_date=add_days(nowdate(), 5))  # no start given: it starts today, as sending does
+		self.assertEqual(str(doc.import_from_date), nowdate())
+		self.assertEqual(S.get_agent_settings()["import"]["daysBack"], 0)  # an older agent that only knows days gets today too
+
+	def test_the_sync_now_preview_counts_the_queue_by_type_and_skips_empty_types(self):
+		_save(erp_to_tally_enabled=1, push_from_date="2026-12-01", push_to_date="2026-12-31")
+		self.addCleanup(_save, push_to_date=None)
+		asked = []
+
+		def fake_get_all(doctype, filters=None, fields=None, **kw):
+			asked.append((doctype, dict(filters)))
+			n = {("Sales Invoice", 0): 3, ("Sales Invoice", 1): 0, ("Delivery Note", None): 2}[(doctype, filters.get("is_return"))]
+			return [frappe._dict({"n": n, "first": "2026-12-01", "last": "2026-12-02" if n else None})]
+
+		with (
+			patch.object(S, "enabled_push_types", return_value=["Sales Invoice", "Credit Note", "Delivery Note"]),
+			patch.object(S.frappe, "get_all", side_effect=fake_get_all),
+		):
+			out = S.push_preview()
+		self.assertEqual([t["type"] for t in out["types"]], ["Sales Invoice", "Delivery Note"])  # Credit Note has none queued
+		self.assertEqual([t["count"] for t in out["types"]], [3, 2])
+		self.assertEqual(out["total"], 5)
+		self.assertEqual((out["fromDate"], out["toDate"]), ("2026-12-01", "2026-12-31"))
+		# only what is queued is counted, and an invoice and a credit note are told apart
+		self.assertTrue(all(f["tally_sync_status"] == "Pending" and f["docstatus"] == 1 for _, f in asked))
+		self.assertEqual({(d, f.get("is_return")) for d, f in asked}, {("Sales Invoice", 0), ("Sales Invoice", 1), ("Delivery Note", None)})
+
+	def test_the_preview_is_empty_when_sending_is_off(self):
+		_save(erp_to_tally_enabled=0)
+		self.assertEqual(S.push_preview()["total"], 0)
+
 	# ------------------------------------------------------------ what the agent is told
 	def test_the_agent_is_told_what_to_do_and_its_visit_is_recorded(self):
-		doc = _save(erp_to_tally_enabled=1, import_from_days_back=10, import_daily_time="21:30:00")
+		doc = _save(erp_to_tally_enabled=1, import_from_date=add_days(nowdate(), -10), import_daily_time="21:30:00")
 		_tick(doc, "Sales Invoice")
 		out = S.get_agent_settings(agent_version="agent 2026.11")
 		self.assertTrue(out["importEnabled"])
 		self.assertEqual(out["import"]["daysBack"], 10)
+		self.assertEqual((out["import"]["fromDate"], out["import"]["toDate"]), (str(add_days(nowdate(), -10)), None))
 		self.assertEqual(out["import"]["schedule"], {"run_daily_at": "21:30"})
 		self.assertEqual(out["import"]["types"], list(S.DEFAULT_IMPORT_TYPES))
 		self.assertTrue(out["pushEnabled"])

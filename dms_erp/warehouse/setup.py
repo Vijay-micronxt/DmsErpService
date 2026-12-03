@@ -71,7 +71,23 @@ CUSTOM_FIELDS = {
 		{"fieldname": "custom_back_margin_boxes", "fieldtype": "Int", "label": "Upper Stack Back Margin (boxes)", "insert_after": "custom_slot_gap_mm"},
 		{"fieldname": "custom_front_margin_boxes", "fieldtype": "Int", "label": "Upper Stack Front Margin (boxes)", "insert_after": "custom_back_margin_boxes"},
 		{"fieldname": "custom_top_clearance_mm", "fieldtype": "Float", "label": "Top Clearance (mm)", "insert_after": "custom_front_margin_boxes"},
-		{"fieldname": "custom_zone", "fieldtype": "Data", "label": "Zone", "insert_after": "custom_top_clearance_mm"},
+		# Which unit each size above was entered in, so the bay opens in the units its owner used. The sizes
+		# themselves are always millimetres (see warehouse/units.py): changing one of these changes only how
+		# the number is shown, never the bay.
+		{
+			"fieldname": "custom_length_unit",
+			"fieldtype": "Select",
+			"label": "Length Shown In",
+			"options": "mm\ncm\nm\ninch\nft",
+			"default": "ft",
+			"description": "Display only: the unit the bay length was entered in. The size is stored in millimetres.",
+			"insert_after": "custom_top_clearance_mm",
+		},
+		{"fieldname": "custom_width_unit", "fieldtype": "Select", "label": "Width Shown In", "options": "mm\ncm\nm\ninch\nft", "default": "ft", "insert_after": "custom_length_unit"},
+		{"fieldname": "custom_height_unit", "fieldtype": "Select", "label": "Height Shown In", "options": "mm\ncm\nm\ninch\nft", "default": "ft", "insert_after": "custom_width_unit"},
+		{"fieldname": "custom_slot_gap_unit", "fieldtype": "Select", "label": "Slot Gap Shown In", "options": "mm\ncm\nm\ninch\nft", "default": "mm", "insert_after": "custom_height_unit"},
+		{"fieldname": "custom_top_clearance_unit", "fieldtype": "Select", "label": "Top Clearance Shown In", "options": "mm\ncm\nm\ninch\nft", "default": "mm", "insert_after": "custom_slot_gap_unit"},
+		{"fieldname": "custom_zone", "fieldtype": "Data", "label": "Zone", "insert_after": "custom_top_clearance_unit"},
 		{"fieldname": "custom_row", "fieldtype": "Data", "label": "Row", "insert_after": "custom_zone"},
 		{
 			"fieldname": "custom_suitable_categories",

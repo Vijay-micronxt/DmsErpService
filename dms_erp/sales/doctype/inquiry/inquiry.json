@@ -50,7 +50,7 @@
    "reqd": 1
   },
   {
-   "description": "Which of the dealer's own sales staff phoned this in -- a dealer can have several people inquiring about different items at once (client requirement 8.9). Free text, not a link: this app has no separate dealer-contacts master.",
+   "description": "Which of the dealer's own staff made this inquiry. Free text, because a dealer can have several people inquiring at once.",
    "fieldname": "contact_name",
    "fieldtype": "Data",
    "label": "Contact Name"
@@ -105,7 +105,7 @@
    "label": "Follow-up Date"
   },
   {
-   "description": "Client request, 28 Oct 2026 -- the dealer portal's own \"Ask for quotation\" button on an enquiry still waiting on one (dealer_portal_api.request_quotation). Distinct from follow_up_date, which staff set for their own planning; this is the dealer actively asking. Never cleared automatically -- status moving to Quoted/Converted/Rejected/Closed is what the portal checks to stop offering the button again, not this flag.",
+   "description": "Set when the dealer presses \"Ask for quotation\" in the dealer portal. Different from the follow-up date, which staff set for themselves. Not cleared automatically; the portal stops offering the button once the status moves to Quoted, Converted, Rejected or Closed.",
    "default": "0",
    "fieldname": "dealer_requested_quote",
    "fieldtype": "Check",
@@ -169,7 +169,7 @@
    "read_only": 1
   },
   {
-   "description": "Set once, at the same moment status moves to \"Quoted\" (sales.quotation_api.create_quotation). 12 Nov 2026 rebuild: one Inquiry now converts to exactly one combined, multi-line Quotation, so this single field is the complete record of it -- no longer one-per-item, and no longer several inquiries merging into one quotation (each Inquiry already holds every item it needs to).",
+   "description": "The quotation made from this inquiry. Set once, when the status moves to Quoted. One inquiry becomes one combined quotation covering all its items.",
    "fieldname": "linked_quotation",
    "search_index": 1,
    "fieldtype": "Link",
@@ -178,7 +178,7 @@
    "read_only": 1
   },
   {
-   "description": "Set once, at creation (sales.inquiry_api._mirror_to_opportunity) — the native ERPNext Opportunity this Inquiry was mirrored into, so desk staff have one list to work from instead of a separate Inquiry list. One-way, create-time only; later status changes on this Inquiry are not pushed to the Opportunity.",
+   "description": "The ERPNext Opportunity created from this inquiry, so desk staff have one list to work from. Set once at creation; later status changes on the inquiry don't update it.",
    "fieldname": "linked_opportunity",
    "fieldtype": "Link",
    "label": "Linked Opportunity",
@@ -193,7 +193,7 @@
    "link_fieldname": "inquiry"
   }
  ],
- "modified": "2026-12-03 12:00:00.000000",
+ "modified": "2026-12-03 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "Inquiry",

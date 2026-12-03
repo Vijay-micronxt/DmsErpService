@@ -3,7 +3,7 @@
     Tally -> ERP   ON by default.  Makes a draft per voucher and submits it for the types ticked "Submit
                    automatically" (all of them by default); a refused one stays a draft.
     ERP -> Tally   OFF by default. When on, every submitted document of the ticked types goes
-                   to Tally automatically, from the "only documents dated from" day on.
+                   to Tally automatically, dated within the "send documents dated from / up to" range.
 
 Both directions are carried by the agent on the Tally PC, because the cloud ERP cannot reach
 Tally and Tally cannot call out. The agent asks `get_agent_settings` (about once a minute, which
@@ -168,14 +168,23 @@ def push_from_date():
 	return getdate(value) if value else None
 
 
+def push_to_date():
+	value = _value("push_to_date")
+	return getdate(value) if value else None
+
+
 def auto_push_applies(label: str, posting_date=None) -> bool:
 	"""Should a document of this type, dated `posting_date`, be queued for Tally by itself? Only when the
-	type is ticked and the document is dated on or after the "only documents dated from" day, so switching
-	this on never sends the history."""
+	type is ticked and the document is dated inside the range set in the settings: on or after the "from"
+	day, so switching this on never sends the history, and, when a "to" day is set, not after it. Either end
+	may be left open."""
 	if not push_enabled(label):
 		return False
-	start = push_from_date()
-	return not (start and posting_date and getdate(posting_date) < start)
+	if not posting_date:
+		return True
+	day = getdate(posting_date)
+	start, end = push_from_date(), push_to_date()
+	return not ((start and day < start) or (end and day > end))
 
 
 def enabled_import_types() -> list[str]:
@@ -231,6 +240,13 @@ def import_schedule() -> dict:
 # ------------------------------------------------------------------ the agent's calls
 
 
+def _days_back() -> int:
+	start = _value("import_from_date")
+	if start:
+		return max(0, (getdate(nowdate()) - getdate(start)).days)
+	return max(0, cint(_value("import_from_days_back", 7)))
+
+
 @frappe.whitelist(methods=["POST"])
 def get_agent_settings(agent_version: str | None = None):
 	"""What the agent should do now. Also its heartbeat: staff see "Tally last seen" on the settings form."""
@@ -239,7 +255,11 @@ def get_agent_settings(agent_version: str | None = None):
 	return {
 		"importEnabled": import_enabled(),
 		"import": {
-			"daysBack": max(0, cint(_value("import_from_days_back", 7))),
+			# The window starts on "from". daysBack is the same start as a number of days, for an agent that only
+			# knows that (before the form had a date it was set by hand; that old value is used until a date is saved).
+			"daysBack": _days_back(),
+			"fromDate": str(_value("import_from_date") or "") or None,
+			"toDate": str(_value("import_to_date") or "") or None,
 			"types": enabled_import_types(),
 			"schedule": import_schedule(),
 			"runRequestedOn": str(_value("import_run_requested_on") or "") or None,
@@ -326,6 +346,30 @@ def request_run(direction: str):
 	_set_single({f"{direction}_run_requested_on": now_datetime(), f"{direction}_run_state": "Requested", f"{direction}_progress_done": 0, f"{direction}_progress_total": 0})
 	_append_log(direction, f"Run requested by {frappe.session.user}; waiting for the agent on the Tally PC to pick it up (within about a minute).", reset=True)
 	return {"requestedOn": str(now_datetime())}
+
+
+@frappe.whitelist()
+def push_preview():
+	"""What "Sync now" is about to hand the agent: the submitted documents already queued as Pending, by type, with
+	the dates they span and the range set in the settings, so the button can ask "send these?" first. Counted
+	here, not by the agent: the ERP knows the queue, whereas how many vouchers Tally would give (the other
+	direction) is only known once the agent has read Tally."""
+	frappe.only_for(MANAGE_ROLES)
+	types = []
+	for label in enabled_push_types():
+		doctype = push_doctype(label)
+		filters = {"docstatus": 1, "sync_to_tally": 1, "tally_sync_status": "Pending"}
+		if doctype == "Sales Invoice":  # an invoice and its credit note are two types on one doctype
+			filters["is_return"] = 1 if label == "Credit Note" else 0
+		row = frappe.get_all(doctype, filters=filters, fields=["count(name) as n", "min(posting_date) as first", "max(posting_date) as last"])[0]
+		if cint(row.n):
+			types.append({"type": label, "count": cint(row.n), "first": str(row["first"]), "last": str(row["last"])})
+	return {
+		"total": sum(t["count"] for t in types),
+		"types": types,
+		"fromDate": str(push_from_date() or "") or None,
+		"toDate": str(push_to_date() or "") or None,
+	}
 
 
 @frappe.whitelist()
@@ -426,13 +470,18 @@ class TallySyncSettingsController(Document):
 			if not self.push_from_date:
 				# Switching on must never send the history: start from today unless told otherwise.
 				self.push_from_date = nowdate()
+			if self.push_to_date and getdate(self.push_to_date) < getdate(self.push_from_date):
+				frappe.throw(_("\"Send documents dated up to\" cannot be earlier than \"Send documents dated from\"."))
 			for row in self.push_types or []:
 				if cint(row.enabled):
 					ensure_state_fields(push_doctype(row.document_type))
 		if self.import_schedule_style == "Every few minutes" and cint(self.import_every_minutes) < 1:
 			frappe.throw(_("Every (minutes) must be 1 or more."))
-		if cint(self.import_from_days_back) < 0:
-			frappe.throw(_("Look back (days) cannot be negative."))
+		if cint(self.tally_to_erp_enabled) and not self.import_from_date:
+			# Same rule as sending: switching on starts from today, so the history is not pulled by surprise.
+			self.import_from_date = nowdate()
+		if self.import_from_date and self.import_to_date and getdate(self.import_to_date) < getdate(self.import_from_date):
+			frappe.throw(_("\"Read vouchers dated up to\" cannot be earlier than \"Read vouchers dated from\"."))
 
 	def ensure_rows(self):
 		"""Every voucher type and every document type is always listed, so a type added later shows up on the form

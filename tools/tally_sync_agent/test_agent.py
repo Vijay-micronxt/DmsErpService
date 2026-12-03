@@ -212,6 +212,23 @@ class TestSendVouchers(unittest.TestCase):
 		idx.assert_called_once_with(self.cfg, "20260813")
 		self.assertEqual([g for batch in self.sent for g in batch], ["g3", "g4", "g5"])
 
+	def test_the_window_end_is_applied_here_and_the_tally_query_is_unchanged(self):
+		with mock.patch.object(agent, "tally_voucher_index", side_effect=lambda cfg, since=None: self.index) as idx:
+			agent.send_vouchers(self.cfg, since="20260812", until="20260814", types=["Sales"])
+		idx.assert_called_once_with(self.cfg, "20260812")  # still just the start, as before
+		self.assertEqual([g for batch in self.sent for g in batch], ["g2", "g3", "g4"])  # g1 is before, g5 after
+
+		self.sent.clear()
+		with mock.patch.object(agent, "tally_voucher_index", side_effect=lambda cfg, since=None: self.index):
+			agent.send_vouchers(self.cfg, until="20260813", types=["Sales"])  # an end with no start
+		self.assertEqual([g for batch in self.sent for g in batch], ["g1", "g2", "g3"])
+
+	def test_the_window_reads_in_words(self):
+		self.assertEqual(agent.window_text("20260801", "20260815"), "dated 20260801 to 20260815")
+		self.assertEqual(agent.window_text("20260801"), "dated 20260801 or later")
+		self.assertEqual(agent.window_text(None, "20260815"), "dated up to 20260815")
+		self.assertEqual(agent.window_text(None), "this year")
+
 	def test_a_voucher_tally_does_not_return_is_left_for_the_next_run_not_lost(self):
 		self.tally.missing = {"g2"}
 		agent.send_vouchers(self.cfg, types=["Sales"])
@@ -446,6 +463,16 @@ class TestService(unittest.TestCase):
 	def test_a_tally_that_is_closed_is_reported_and_retried(self):
 		_, _, report, _ = self.tick(_settings(pushEnabled=True, pushTypes=["Sales Invoice"]), sent={"sent": 0, "failed": 0, "waiting": True}, now=self.NOW)
 		report.assert_not_called()  # nothing sent, nobody asked: it just tries again next look
+
+	def test_a_fixed_window_from_the_settings_wins_over_the_days_back(self):
+		settings = _settings(**{"import": {"fromDate": "2026-08-01", "toDate": "2026-08-15", "runRequestedOn": "2026-08-20 20:59:00"}})
+		_, pull, _, _ = self.tick(settings, now=DT(2026, 8, 20, 21, 0))
+		pull.assert_called_once_with(mock.ANY, False, "20260801", None, ["Sales", "Contra"], progress=mock.ANY, until="20260815")
+
+	def test_a_from_date_alone_has_no_end_and_only_daysBack_is_the_old_behaviour(self):
+		settings = _settings(**{"import": {"fromDate": "2026-08-01", "runRequestedOn": "2026-08-20 20:59:00"}})
+		_, pull, _, _ = self.tick(settings, now=DT(2026, 8, 20, 21, 0))
+		pull.assert_called_once_with(mock.ANY, False, "20260801", None, ["Sales", "Contra"], progress=mock.ANY)
 
 	def test_the_import_waits_for_its_time_then_runs_the_window_of_the_ticked_types(self):
 		state = {}

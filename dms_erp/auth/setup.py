@@ -21,7 +21,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_dealer_phone",
 			"fieldtype": "Data",
 			"label": "Dealer Phone",
-			"description": "Which of the dealer's numbers this portal account signs in with (24 Nov 2026) -- the number's role decides what the person may do. Blank on accounts created before roles existed: those are the dealer's main number.",
+			"description": "The dealer number this portal account signs in with. Its role decides what the person can do. Empty means the dealer's main number.",
 			"insert_after": "custom_dealer",
 			"read_only": 1,
 		},

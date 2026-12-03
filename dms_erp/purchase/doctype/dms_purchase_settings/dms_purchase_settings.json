@@ -44,7 +44,7 @@
    "label": "Route Planning"
   },
   {
-   "description": "The Morbi/Bengaluru warehouse's own GPS pin -- the fixed start/end point every Route Plan's leg-distance computation measures from. Business data (client-adjustable if the depot moves), not a credential -- deliberately not a site_config.json key, same reasoning as every other field on this Single.",
+   "description": "Latitude of the warehouse where every route plan starts and ends. Used to work out leg distances.",
    "fieldname": "route_origin_latitude",
    "fieldtype": "Float",
    "label": "Route Origin Latitude",
@@ -87,7 +87,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-10-26 00:00:00.000000",
+ "modified": "2026-12-03 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "DMS Purchase Settings",

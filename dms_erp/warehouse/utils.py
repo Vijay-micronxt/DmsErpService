@@ -7,6 +7,7 @@ batch), not a doctype of its own.
 import frappe
 
 from dms_erp.catalog.utils import SQFT_TO_SQM
+from dms_erp.warehouse.units import size_label, units_of
 
 DAMAGE_BAY_TYPES = {"damage", "insurance_claim"}
 
@@ -260,6 +261,12 @@ def serialize_bay(bay) -> dict:
 		"warehouse": parent_name,
 		"type": bay.custom_bay_type,
 		"dimensions": bay.custom_dimensions,
+		# The length and width as the bay's owner entered them ("36x8 ft", "10.973 m x 8 ft"), and the unit each
+		# size was entered in. `dimensions` above stays the feet label older screens append " ft" to.
+		"sizeLabel": size_label(bay.get("custom_length_mm"), bay.get("custom_width_mm"), units_of(bay))
+		if bay.get("custom_length_mm") and bay.get("custom_width_mm")
+		else None,
+		"units": units_of(bay),
 		# Approximate: worked out for the reference item (see REFERENCE_TILE_WIDTH_MM).
 		"capacityBoxes": bay.custom_capacity_boxes,
 		# None on a bay created before these fields existed.
