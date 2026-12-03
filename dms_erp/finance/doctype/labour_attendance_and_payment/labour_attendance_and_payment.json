@@ -127,6 +127,7 @@
   {
    "description": "Set only when DMS Accounting Settings has Post Accounting Entries checked — otherwise recording a payment is a pure status/amount update, same pattern as Unloading Charge.",
    "fieldname": "payment_entry",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Payment Entry",
    "options": "Payment Entry",
@@ -140,7 +141,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-09-18 00:00:00.000000",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Finance",
  "name": "Labour Attendance And Payment",

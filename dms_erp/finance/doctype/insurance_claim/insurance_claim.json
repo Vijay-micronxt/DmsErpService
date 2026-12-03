@@ -47,6 +47,7 @@
   },
   {
    "fieldname": "stock_entry",
+   "search_index": 1,
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Stock Entry",
@@ -57,6 +58,7 @@
   {
    "description": "The goods receipt this claim refers to. The supplier's invoice reference is read from it.",
    "fieldname": "purchase_receipt",
+   "search_index": 1,
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Purchase Receipt",
@@ -132,6 +134,7 @@
   {
    "description": "Set only when DMS Accounting Settings has Post Accounting Entries checked — otherwise settlement is a pure status/amount update, same as before this field existed.",
    "fieldname": "settlement_journal_entry",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Settlement Journal Entry",
    "options": "Journal Entry",
@@ -152,7 +155,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-08-25 00:00:00.000000",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Finance",
  "name": "Insurance Claim",

@@ -478,6 +478,9 @@ TALLY_SYNC_CUSTOM_FIELDS = {
 			"read_only": 1,
 			"allow_on_submit": 1,
 			"in_standard_filter": 1,
+			# The agent looks for "Pending" every minute (tally_sync.get_pending_invoices and its siblings);
+			# without an index each look is a full scan of the document table.
+			"search_index": 1,
 			"no_copy": 1,
 			"depends_on": "eval:doc.sync_to_tally || doc.tally_sync_status",
 			"insert_after": "sync_to_tally",

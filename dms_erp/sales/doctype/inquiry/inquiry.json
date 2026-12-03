@@ -162,6 +162,7 @@
   {
    "description": "The Sales Order this inquiry was converted into. Filled in when the status becomes Converted to Order.",
    "fieldname": "linked_sales_order",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Linked Sales Order",
    "options": "Sales Order",
@@ -170,6 +171,7 @@
   {
    "description": "Set once, at the same moment status moves to \"Quoted\" (sales.quotation_api.create_quotation). 12 Nov 2026 rebuild: one Inquiry now converts to exactly one combined, multi-line Quotation, so this single field is the complete record of it -- no longer one-per-item, and no longer several inquiries merging into one quotation (each Inquiry already holds every item it needs to).",
    "fieldname": "linked_quotation",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Linked Quotation",
    "options": "Quotation",
@@ -191,7 +193,7 @@
    "link_fieldname": "inquiry"
   }
  ],
- "modified": "2026-11-12 00:00:00.000000",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "Inquiry",

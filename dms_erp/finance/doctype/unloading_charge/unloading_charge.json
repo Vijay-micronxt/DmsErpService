@@ -109,6 +109,7 @@
   {
    "description": "Set only when DMS Accounting Settings has Post Accounting Entries checked — otherwise marking paid is a pure status update, same as before this field existed.",
    "fieldname": "payment_entry",
+   "search_index": 1,
    "fieldtype": "Link",
    "label": "Payment Entry",
    "options": "Payment Entry",
@@ -122,7 +123,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-08-25 00:00:00.000000",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Finance",
  "name": "Unloading Charge",
