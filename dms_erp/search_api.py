@@ -79,16 +79,20 @@ def _existing(meta, fields: list[str]) -> list[str]:
 
 def _visible_sources() -> list[dict]:
 	roles = set(frappe.get_roles())
+	# One query for which of the doctypes exist on this site, not one `exists` per source (seventeen).
+	existing = set(frappe.get_all("DocType", filters={"name": ["in", [s["doctype"] for s in SOURCES]]}, pluck="name"))
 
 	def allowed(s: dict) -> bool:
 		if s["kind"] == "desk":
 			return frappe.has_permission(s["doctype"], "read")
 		return bool(roles & s.get("roles", STAFF_ROLES))
 
-	return [s for s in SOURCES if frappe.db.exists("DocType", s["doctype"]) and allowed(s)]
+	return [s for s in SOURCES if s["doctype"] in existing and allowed(s)]
 
 
 def _search_source(source: dict, query: str) -> list[dict]:
+	"""One source searched on its own. global_search runs every source in a single query (_search_all); this
+	is the same search for one, kept as the reference that query is tested against."""
 	meta = frappe.get_meta(source["doctype"])
 	search_fields = _existing(meta, source["search"])
 	subtitle_fields = _existing(meta, source["subtitle"])
@@ -112,6 +116,49 @@ def _search_source(source: dict, query: str) -> list[dict]:
 	]
 
 
+def _search_all(sources: list[dict], query: str) -> dict[str, list[dict]]:
+	"""Every source's matches ({doctype: [result, ...]}) from ONE query, a UNION ALL of the per-source
+	searches. Each branch is _search_source's own: the same LIKE over the same fields, newest first, the first
+	RESULTS_PER_DOCTYPE. Seventeen sources were seventeen round trips to the database for one keystroke.
+	Field names are never user input (they come from SOURCES, checked against the doctype's meta); the
+	search text is a bound parameter."""
+	plans, branches = [], []
+	for source in sources:
+		meta = frappe.get_meta(source["doctype"])
+		subtitle = _existing(meta, source["subtitle"])
+		title = source["title"] if source["title"] == "name" or meta.has_field(source["title"]) else "name"
+		search_fields = _existing(meta, source["search"])
+		if search_fields:  # a source this site has none of the search fields for has nothing to match
+			plans.append((source, title, subtitle, search_fields))
+	width = max((len(subtitle) for _s, _t, subtitle, _f in plans), default=0)
+	for index, (source, title, subtitle, search_fields) in enumerate(plans):
+		matches = " or ".join(f"`{f}` like %(pattern)s" for f in search_fields)
+		columns = [f"`{f}`" for f in subtitle] + ["null"] * (width - len(subtitle))
+		select = ", ".join([f"{index} as src", "`name`", f"`{title}` as title_", *(f"{c} as s{k}" for k, c in enumerate(columns)), "`modified`"])
+		branches.append(
+			f"(select {select} from `tab{source['doctype']}` where {matches} order by `modified` desc limit {int(RESULTS_PER_DOCTYPE)})"
+		)
+	out: dict[str, list[dict]] = {}
+	if not branches:
+		return out
+	rows = frappe.db.sql(
+		f"select * from ({' union all '.join(branches)}) matched order by src, modified desc",
+		{"pattern": f"%{query}%"},
+		as_dict=True,
+	)
+	for row in rows:
+		source, _title, subtitle, _fields = plans[row.src]
+		out.setdefault(source["doctype"], []).append(
+			{
+				"doctype": source["doctype"],
+				"name": row.name,
+				"title": str(row.title_ or row.name),
+				"subtitle": " · ".join(str(row[f"s{k}"]) for k in range(len(subtitle)) if row[f"s{k}"]),
+			}
+		)
+	return out
+
+
 @frappe.whitelist(methods=["GET"])
 def global_search(query: str):
 	if not set(frappe.get_roles()) & STAFF_ROLES and not any(
@@ -130,9 +177,10 @@ def global_search(query: str):
 	if len(query) < MIN_QUERY_LENGTH:
 		return {"doctypes": doctypes, "groups": []}
 
-	groups = []
-	for source in sources:
-		results = _search_source(source, query)
-		if results:
-			groups.append({"doctype": source["doctype"], "label": source["label"], "kind": source["kind"], "results": results})
+	found = _search_all(sources, query)
+	groups = [
+		{"doctype": s["doctype"], "label": s["label"], "kind": s["kind"], "results": found[s["doctype"]]}
+		for s in sources
+		if found.get(s["doctype"])
+	]
 	return {"doctypes": doctypes, "groups": groups}

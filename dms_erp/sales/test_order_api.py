@@ -1,9 +1,12 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, today
 
 from dms_erp.catalog import series_api
 from dms_erp.catalog.setup import setup_catalog
+from dms_erp.loaded import Loaded
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.dealer_classification import DEALER_CLASSIFICATION_MASTER
 from dms_erp.pricing.setup import setup_pricing
@@ -820,3 +823,62 @@ class TestOrderApi(FrappeTestCase):
 		invoice_doc = frappe.get_doc("Sales Invoice", invoice["id"])
 		self.assertEqual(invoice_doc.customer_address, self.billing_address)
 		self.assertEqual(invoice_doc.shipping_address_name, self.shipping_address)
+
+
+class TestOrderSearchQueries(FrappeTestCase):
+	"""The Orders search box is one leading-wildcard LIKE per field, none of which an index can serve, so
+	each is a full pass over the order table. It was seven queries; it must stay two (the order's own six
+	fields in one OR, and the invoice number)."""
+
+	def test_a_search_runs_two_like_queries_not_seven(self):
+		seen = []
+		real = frappe.db.sql
+
+		def spy(query, *args, **kwargs):
+			if isinstance(query, str) and " like " in query.lower():
+				seen.append(query)
+			return real(query, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", spy):
+			order_api.list_orders(search="zz-no-such-order", limit=20)
+		self.assertEqual(len(seen), 2, seen)
+
+
+class TestOrderPageContext(FrappeTestCase):
+	"""One page of orders looks up its invoices, delivery notes, drop-ship POs and item images in a fixed
+	number of queries, however many orders the page holds. Each used to be looked up per order (about 36
+	queries an order, 700 for a page of twenty)."""
+
+	@staticmethod
+	def _orders(n):
+		return [Loaded(name=f"SO-NONE-{i}", items=[frappe._dict(item_code=f"NO-ITEM-{i}")]) for i in range(n)]
+
+	def _count_queries(self, fn):
+		seen = []
+		real = frappe.db.sql
+
+		def spy(query, *args, **kwargs):
+			seen.append(query)
+			return real(query, *args, **kwargs)
+
+		with patch.object(frappe.db, "sql", spy):
+			fn()
+		return len(seen)
+
+	def test_the_page_lookups_run_and_find_nothing_for_orders_that_do_not_exist(self):
+		context = order_api._order_context(self._orders(3))
+		self.assertEqual(context, {"invoiced": {}, "invoices": {}, "notes": {}, "drop_ship": {}, "images": {}})
+
+	def test_an_empty_page_asks_nothing(self):
+		self.assertEqual(self._count_queries(lambda: order_api._order_context([])), 0)
+
+	def test_the_query_count_does_not_grow_with_the_number_of_orders(self):
+		one = self._count_queries(lambda: order_api._order_context(self._orders(1)))
+		many = self._count_queries(lambda: order_api._order_context(self._orders(25)))
+		self.assertEqual(one, many)
+
+	def test_the_one_at_a_time_path_still_answers_without_a_context(self):
+		# get_order and the dealer portal serialize a single order with no page context.
+		self.assertEqual(order_api._invoiced_qty_by_line("SO-NONE-0"), {})
+		self.assertEqual(order_api._order_invoices("SO-NONE-0"), [])
+		self.assertEqual(order_api._order_delivery_notes("SO-NONE-0"), [])

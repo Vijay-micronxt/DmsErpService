@@ -57,8 +57,12 @@ from dms_erp.catalog.utils import (
 )
 from dms_erp.pagination import clamp
 from dms_erp.pricing import api as pricing_api
-from dms_erp.purchase.po_api import in_transit_for_item
-from dms_erp.warehouse.utils import available_to_promise, total_stock_for_item
+from dms_erp.purchase.po_api import in_transit_for_item, in_transit_for_items
+from dms_erp.warehouse.utils import (
+	available_to_promise,
+	available_to_promise_for_items,
+	total_stock_for_item,
+)
 
 CATALOG_WRITE_ROLES = {"DMS Purchase", "DMS Management", "System Manager"}
 DEFAULT_STOCK_UOM = "Box"
@@ -280,7 +284,7 @@ def list_all_products(
 		dealer, search, category, status, supplier, color, colour_attribute_1, colour_attribute_2, design_attribute_1, design_attribute_2
 	)
 	codes = frappe.get_all("Item", filters=filters, pluck="name", order_by="item_code asc")
-	return [_serialize(frappe.get_doc("Item", code)) for code in codes]
+	return _serialize_many(codes)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -307,7 +311,7 @@ def list_products(
 		"Item", filters=filters, pluck="name", order_by="item_code asc", limit_start=offset, limit_page_length=limit
 	)
 	return {
-		"items": [_serialize(frappe.get_doc("Item", code)) for code in codes],
+		"items": _serialize_many(codes),
 		"total": total,
 		"limit": limit,
 		"offset": offset,
@@ -338,6 +342,8 @@ _BULK_ITEM_FIELDS = (
 	"custom_pieces_per_box",
 	"custom_sqft_per_box",
 	"custom_weight_per_box_kg",
+	"custom_height_mm",
+	"custom_width_mm",
 	"custom_default_supplier",
 	"custom_moq",
 	"custom_production_moq",
@@ -391,7 +397,10 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 		"Item Price",
 		filters={"item_code": ["in", codes], "price_list": pricing_api.DEALER_PRICE_LIST},
 		fields=["item_code", "price_list_rate"],
-		order_by="creation desc",
+		# Newest *modified* first, which is the row get_dealer_price (and so the one-item serializer) reads.
+		# It was ordered by creation, so an item with two rates on the list could show one rate in a list
+		# and another on its own page.
+		order_by="modified desc",
 	):
 		dealer_price.setdefault(r.item_code, r.price_list_rate)
 
@@ -434,6 +443,12 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 	# would reintroduce exactly the N-query blowup this function exists to avoid.
 	label_map = {s: status_label(s) for s in DISCONTINUATION_STATUSES}
 
+	# Availability and what is on order, for every item in two stock queries and one read of the open PO
+	# lines. These two were missing from this function while _serialize carried them, which is why the
+	# paginated list could not use it: the per-item form read every open PO line once per product.
+	available = available_to_promise_for_items(codes)
+	in_transit = in_transit_for_items(codes)
+
 	out = []
 	for code in codes:
 		row = items.get(code)
@@ -461,6 +476,9 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"category": row.item_group,
 				"swatch": row.get("custom_swatch_color"),
 				"stockQty": stock.get(code, 0.0),
+				"availableStockQty": available.get(code, 0.0),
+				"inTransitQty": in_transit[code]["qty"] if in_transit.get(code) else None,
+				"inTransitEta": in_transit[code]["eta"] if in_transit.get(code) else None,
 				"bay": "—",
 				"lastSoldDays": 0,
 				"dealerPrice": dealer_price.get(code),
@@ -471,6 +489,8 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"piecesPerBox": row.get("custom_pieces_per_box"),
 				"sqftPerBox": row.get("custom_sqft_per_box"),
 				"weightPerBoxKg": row.get("custom_weight_per_box_kg"),
+				"heightMm": row.get("custom_height_mm"),
+				"widthMm": row.get("custom_width_mm"),
 				"defaultSupplier": row.get("custom_default_supplier")
 				or (series_supplier.get(row.custom_series_ref) if row.get("custom_series_ref") else None),
 				"leadTimeDays": row.lead_time_days,
