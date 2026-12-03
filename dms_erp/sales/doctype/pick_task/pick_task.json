@@ -44,7 +44,7 @@
    "reqd": 1
   },
   {
-   "description": "ISS-2026-00678 -- copied from the Sales Order Item's own custom_damaged_stock at creation (sales.picking_api.ensure_pick_tasks), which is also what decided suggested_bay below (a Damages Bay instead of a normal one). Shown so a picker doesn't need to cross-reference the order line to know why this task points where it does.",
+   "description": "Copied from the order line when the pick task is created. It decides the suggested bay (a Damages Bay instead of a normal one), so a picker can see why the task points there.",
    "default": "0",
    "fieldname": "damaged_stock",
    "fieldtype": "Check",
@@ -99,7 +99,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-03 12:00:00.000000",
+ "modified": "2026-12-03 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "Pick Task",

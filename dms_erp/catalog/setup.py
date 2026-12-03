@@ -44,7 +44,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_colour_attribute_1",
 			"fieldtype": "Data",
 			"label": "Colour Attribute 1",
-			"description": "ISS-2026-00632 -- a secondary colour descriptor alongside Base Colour (e.g. a shade, tone or accent colour), filterable in the dealer portal catalogue.",
+			"description": "A second colour descriptor beside Base Colour (for example a shade, tone or accent). Dealers can filter the portal catalogue by it.",
 			"insert_after": "custom_base_colour",
 		},
 		{
@@ -57,7 +57,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_design_attribute_1",
 			"fieldtype": "Data",
 			"label": "Design Attribute 1",
-			"description": "ISS-2026-00632 -- a design/pattern descriptor (e.g. Marble-look, Wood-look, Geometric), filterable in the dealer portal catalogue.",
+			"description": "A design or pattern descriptor (for example Marble-look, Wood-look, Geometric). Dealers can filter the portal catalogue by it.",
 			"insert_after": "custom_colour_attribute_2",
 		},
 		{

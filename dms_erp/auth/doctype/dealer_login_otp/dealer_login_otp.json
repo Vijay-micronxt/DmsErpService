@@ -57,7 +57,7 @@
   },
   {
    "default": "0",
-   "description": "Failed verify_otp attempts against this code. Locked out at 5 (see auth.dealer_api).",
+   "description": "Failed attempts to enter this code. After 5 the code is locked.",
    "fieldname": "attempts",
    "fieldtype": "Int",
    "label": "Attempts"
@@ -65,7 +65,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-09-24 00:00:00.000000",
+ "modified": "2026-12-03 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Auth",
  "name": "Dealer Login OTP",

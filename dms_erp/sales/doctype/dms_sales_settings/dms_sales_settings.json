@@ -43,13 +43,13 @@
   },
   {
    "default": "90",
-   "description": "MOM 07-Oct-2026 §3.7 / action item #6 -- \"a 3-month inactivity threshold will be applied to dealer accounts.\" A dealer with no Sales Order, Sales Invoice, Inquiry or inbound WhatsApp message in this many days is flagged Inactive by sales.dealer_activity.flag_inactive_dealers (daily).",
+   "description": "A dealer with no Sales Order, Sales Invoice, Inquiry or incoming WhatsApp message for this many days is flagged Inactive. Checked daily.",
    "fieldname": "dealer_inactivity_days",
    "fieldtype": "Int",
    "label": "Dealer Inactivity Threshold (Days)"
   },
   {
-   "description": "MOM §3.7 -- \"inactive dealers will be flagged and Prashant Sir will be notified.\" The one user notified when dealers go inactive, plus the monthly active-dealer-number digest. Left blank, every enabled DMS Management user is notified instead -- a named person is per-client config, never hardcoded.",
+   "description": "Who is told when dealers go inactive, and who gets the monthly active-dealers digest. If empty, every enabled DMS Management user is told.",
    "fieldname": "inactive_dealer_notify_user",
    "fieldtype": "Link",
    "label": "Notify on Dealer Inactivity",
@@ -57,14 +57,14 @@
   },
   {
    "default": "14",
-   "description": "ISS-2026-00711 (supersedes ISS-2026-00635's 21-day flag-only window) -- an open Sales Order (not yet Dispatched/Delivered/Cancelled) older than this many days is auto-cancelled by sales.reservation.review_reservations (daily).",
+   "description": "An open Sales Order (not yet dispatched, delivered or cancelled) older than this many days is cancelled automatically. Checked daily.",
    "fieldname": "reservation_max_days",
    "fieldtype": "Int",
    "label": "Reservation Window (Days)"
   },
   {
    "default": "7",
-   "description": "ISS-2026-00711 -- once an open Sales Order is this many days old, its dealer's salesperson (or Management, if none) gets one reminder that it'll be auto-cancelled on the Reservation Window date if not dispatched. Must be less than the Reservation Window.",
+   "description": "Once an open Sales Order is this many days old, the dealer's salesperson (or Management if there is none) gets one reminder that it will be cancelled on the Reservation Window date unless dispatched. Must be less than the Reservation Window.",
    "fieldname": "reservation_reminder_day",
    "fieldtype": "Int",
    "label": "Reservation Reminder Day"
@@ -163,7 +163,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-24 00:00:00.000000",
+ "modified": "2026-12-03 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "DMS Sales Settings",
