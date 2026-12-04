@@ -106,6 +106,19 @@ class TestPickingApi(FrappeTestCase):
 		self.assertEqual(updated["picker"], "Administrator")
 		self.assertEqual(updated["status"], "Picked")
 
+	def test_asking_for_a_status_gives_only_that_status_newest_first_with_a_time(self):
+		order = self._make_order_in_picking(qty=5)
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		self.assertEqual(picking_api.list_pick_tasks(order["id"], status="Picked")["items"], [])
+
+		picking_api.patch_task(task["id"], {"picker": "Administrator", "status": "Picked"})
+		done = picking_api.list_pick_tasks(order["id"], status="Picked")
+		self.assertEqual([t["id"] for t in done["items"]], [task["id"]])
+		self.assertEqual(done["total"], 1)
+		self.assertTrue(done["items"][0]["updatedAt"])  # when it was picked, for the Scan page's history
+		# the plain list still gives every status, oldest first, as before
+		self.assertEqual(len(picking_api.list_pick_tasks(order["id"])["items"]), 1)
+
 	def test_write_requires_warehouse_or_management_role(self):
 		order = self._make_order_in_picking(qty=5)
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]

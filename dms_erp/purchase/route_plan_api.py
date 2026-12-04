@@ -3,8 +3,8 @@ across the Morbi->Bengaluru corridor, distinct from the existing single-
 supplier `Pickup Run` (pickup_run_api.py), which stays exactly as-is for the
 simple "book one truck to one supplier" case. A Route Plan instead groups
 several suppliers' ready PO lines into one truck/container run, with each
-stop's sequence and leg distance/time computed by `routing_client` (Google
-Maps Routes API) rather than typed in by hand.
+stop's sequence and leg distance/time computed by `routing_client`
+(openrouteservice, or Google Routes) rather than typed in by hand.
 
 Follows the unguarded-core/whitelisted-wrapper split used throughout
 `sales/*_api.py` (CLAUDE.md: new mutating endpoints likely to need
@@ -24,7 +24,7 @@ C.1.7 tonnage/mode fleet master, not Pickup Run's disconnected box-capacity
 Each Route Plan Stop snapshots its Supplier's GPS at the time it's added
 (never a live read) so a later correction to a Supplier's pin never silently
 rewrites a dispatched plan's own historical route. Initial sequencing comes
-from `optimize_route` (Google picks the order); `resequence_route_stops`
+from `optimize_route` (the routing provider picks the order); `resequence_route_stops`
 lets staff manually override that order afterward, recomputing legs for the
 now-fixed order rather than leaving totals stale.
 
@@ -73,6 +73,23 @@ def _route_origin() -> tuple[float, float]:
 			frappe.ValidationError,
 		)
 	return (settings.route_origin_latitude, settings.route_origin_longitude)
+
+
+def _origin_info() -> dict | None:
+	"""The fixed start point as the screens show it, or None while no location is set. Read live from
+	settings rather than copied onto each plan: there is one depot, and correcting its pin should
+	correct every plan's map."""
+	settings = frappe.get_cached_doc("DMS Purchase Settings")
+	latitude, longitude = settings.route_origin_latitude, settings.route_origin_longitude
+	if not latitude and not longitude:
+		return None
+	return {"address": settings.get("route_origin_address") or "", "latitude": latitude, "longitude": longitude}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_route_origin() -> dict | None:
+	_assert_can_manage_route_plans()
+	return _origin_info()
 
 
 def _snapshot_stop(supplier: str, sequence_no: int) -> dict:
@@ -208,10 +225,16 @@ def _serialize(doc) -> dict:
 		"status": doc.status,
 		"totalDistanceKm": doc.total_distance_km,
 		"totalDurationMinutes": doc.total_duration_minutes,
+		# Null on a plan measured before the return drive was recorded, or never measured.
+		"returnLeg": {"distanceKm": doc.return_leg_distance_km, "durationMinutes": doc.return_leg_duration_minutes}
+		if doc.return_leg_distance_km or doc.return_leg_duration_minutes
+		else None,
 		"totalWeightKg": doc.total_weight_kg,
-		# Google's encoded-polyline string for the real road path -- opaque here, the frontend
+		# Encoded-polyline string for the real road path -- opaque here, the frontend
 		# map decodes it. Null until optimize_route/resequence_route_stops has run at least once.
 		"routePolyline": doc.route_polyline,
+		"origin": _origin_info(),
+		"routingAttribution": routing_client.attribution(),
 		"stops": [_serialize_stop(row) for row in sorted(doc.stops, key=lambda r: r.sequence_no)],
 		"lines": [_serialize_line(row) for row in doc.lines],
 	}
@@ -262,7 +285,21 @@ def list_available_pickup_lines():
 	Draft Pickup Run/Route Plan reservations, so the route-plan picker matches
 	create/dispatch validation instead of showing raw ready_qty."""
 	_assert_can_manage_route_plans()
-	return list_materials_ready_for_pickup()
+	lines = list_materials_ready_for_pickup()
+	# Named and weighed here so the New route plan dialog can list every ready item under its stop
+	# without needing that Purchase Order among the pages the app happens to have loaded.
+	names = dict(
+		frappe.get_all(
+			"Purchase Order Item",
+			filters={"name": ["in", [line["line"] for line in lines] or [""]]},
+			fields=["name", "item_name"],
+			as_list=True,
+		)
+	)
+	for line in lines:
+		line["itemName"] = names.get(line["line"]) or line["itemCode"]
+		line["weightPerBoxKg"] = item_weight_per_box_kg(line["itemCode"])
+	return lines
 
 
 @frappe.whitelist(methods=["POST"])
@@ -313,6 +350,8 @@ def _add_route_plan_stop(route_plan: str, supplier: str) -> dict:
 		frappe.throw(_("{0} already has a stop on this route.").format(supplier), frappe.ValidationError)
 
 	doc.append("stops", _snapshot_stop(supplier, len(doc.stops) + 1))
+	# Every distance on the plan, the return drive included, describes the run without this stop.
+	_clear_measurements(doc)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 
@@ -340,12 +379,34 @@ def _add_route_plan_line(route_plan: str, purchase_order_item: str, qty: int) ->
 	return _serialize(doc)
 
 
+def _apply_measurements(doc, result: dict):
+	"""Totals cover the whole round trip, since that is what the truck drives and what the stop
+	order was chosen to shorten."""
+	back = result.get("return_leg") or {}
+	doc.return_leg_distance_km = back.get("distance_km") or 0
+	doc.return_leg_duration_minutes = back.get("duration_minutes") or 0
+	doc.total_distance_km = round(sum(row.leg_distance_km for row in doc.stops) + doc.return_leg_distance_km, 2)
+	doc.total_duration_minutes = sum(row.leg_duration_minutes for row in doc.stops) + doc.return_leg_duration_minutes
+	doc.route_polyline = result.get("polyline")
+
+
+def _clear_measurements(doc):
+	for row in doc.stops:
+		row.leg_distance_km = 0
+		row.leg_duration_minutes = 0
+	doc.return_leg_distance_km = 0
+	doc.return_leg_duration_minutes = 0
+	doc.total_distance_km = 0
+	doc.total_duration_minutes = 0
+	doc.route_polyline = None
+
+
 @frappe.whitelist(methods=["POST"])
 def optimize_route(route_plan: str):
-	"""Calls routing_client.optimize_waypoints (lets Google choose the stop
+	"""Calls routing_client.optimize_waypoints (lets the provider choose the stop
 	order) for a Draft plan's current stops, overwriting their
 	sequence_no/leg_distance_km/leg_duration_minutes and the parent's total_*
-	fields. Raises routing_client.RouteOptimizationFailed on any Maps-API
+	fields. Raises routing_client.RouteOptimizationFailed on any routing-API
 	failure -- this is a synchronous staff button-click, unlike
 	comms/whats91.py's fire-and-log OTP pattern, so the failure must surface."""
 	_assert_can_manage_route_plans()
@@ -379,9 +440,7 @@ def _optimize_route(route_plan: str) -> dict:
 		)
 
 	doc.set("stops", new_stops)
-	doc.total_distance_km = sum(s["leg_distance_km"] for s in new_stops)
-	doc.total_duration_minutes = sum(s["leg_duration_minutes"] for s in new_stops)
-	doc.route_polyline = result.get("polyline")
+	_apply_measurements(doc, result)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 
@@ -391,9 +450,9 @@ def resequence_route_stops(route_plan: str, stop_order: list[str]):
 	"""`stop_order` is the staff-chosen ordering, given as the ordered list of
 	Route Plan Stop row names (same "row name as reference" convention used
 	elsewhere in this app). Recomputes legs via
-	routing_client.compute_fixed_order_legs — the Directions API for a
-	caller-FIXED order — rather than re-optimizing, since the order is now
-	staff's to keep, not Google's to re-decide."""
+	routing_client.compute_fixed_order_legs, which measures a caller-FIXED
+	order, rather than re-optimizing, since the order is now staff's to keep,
+	not the provider's to re-decide."""
 	_assert_can_manage_route_plans()
 	return _resequence_route_stops(route_plan, stop_order)
 
@@ -425,9 +484,7 @@ def _resequence_route_stops(route_plan: str, stop_order: list[str]) -> dict:
 		)
 
 	doc.set("stops", new_stops)
-	doc.total_distance_km = sum(s["leg_distance_km"] for s in new_stops)
-	doc.total_duration_minutes = sum(s["leg_duration_minutes"] for s in new_stops)
-	doc.route_polyline = result.get("polyline")
+	_apply_measurements(doc, result)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 

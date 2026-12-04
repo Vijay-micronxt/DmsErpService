@@ -505,6 +505,21 @@ GET /api/method/dms_erp.sales.dealer_api.get_dealer?dealer=Sharma Tiles
 
 ---
 
+### 2.6a cancel & amend (`dms_erp.document_api`)
+
+```
+GET  /api/method/dms_erp.document_api.get_document_actions?doctype=Sales Order&name=SAL-ORD-2026-00001
+POST /api/method/dms_erp.document_api.cancel_document      {doctype, name, reason}
+POST /api/method/dms_erp.document_api.amend_document       {doctype, name}            # name = the cancelled document
+GET  /api/method/dms_erp.document_api.get_amendment?doctype=...&name=...              # name = the draft
+POST /api/method/dms_erp.document_api.save_amendment       {doctype, name, lines: [{rowId?, item, qty, rate}], date?}
+POST /api/method/dms_erp.document_api.discard_amendment    {doctype, name}
+POST /api/method/dms_erp.document_api.submit_amendment     {doctype, name}
+```
+`cancel_document` and `submit_amendment` return `{approvalRequired: true, approval}` unless the caller is Management.
+
+---
+
 ### 2.7 finance (`claims_api`, `unloading_api`)
 
 **`claims_api.list_claims`** — GET, optional `?status=` — ✅

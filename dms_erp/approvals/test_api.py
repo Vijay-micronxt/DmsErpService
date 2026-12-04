@@ -375,6 +375,22 @@ class TestApprovalsApi(FrappeTestCase):
 
 		self.assertEqual(frappe.db.get_value("Sales Order", order["id"], "custom_fulfillment_stage"), "Cancelled")
 
+	def test_a_second_cancel_request_is_refused_while_one_is_pending(self):
+		order = self._make_order(qty=19)
+
+		frappe.set_user(self.sales_user)
+		first = order_api.advance_order_stage(order["id"], "Cancelled")
+		with self.assertRaises(frappe.ValidationError):
+			order_api.advance_order_stage(order["id"], "Cancelled")
+
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.count("Approval Request", {"reference_name": order["id"], "status": "Pending"}), 1)
+
+		# Once decided, the order can be asked about again.
+		approvals_api.decide_approval(first["approval"]["id"], "Rejected")
+		frappe.set_user(self.sales_user)
+		self.assertTrue(order_api.advance_order_stage(order["id"], "Cancelled")["approvalRequired"])
+
 	# ---------------- gate_discount_over_price_list, exercised via create_quotation/create_order (trigger #4) ----------------
 
 	def test_authorized_user_discount_applies_immediately_and_logs_an_approved_request(self):

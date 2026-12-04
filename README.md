@@ -130,15 +130,23 @@ recorded, but nothing goes out over WhatsApp — this is logged, not raised, so
 a WhatsApp outage or a not-yet-configured site never changes the endpoint's
 response shape.
 
-BRD C.5's route planning (`dms_erp/purchase/routing_client.py`) calls the
-Google Maps Routes API to sequence and measure a multi-stop pickup run:
+BRD C.5's route planning (`dms_erp/purchase/routing_client.py`) sequences and
+measures a multi-stop pickup run with openrouteservice (free plan, key from
+openrouteservice.org, served from `api.heigit.org`):
 
 ```bash
-bench --site <site-name> set-config dms_erp_google_maps_api_key "<Google Maps Platform API key, Routes API enabled>"
+bench --site <site-name> set-config dms_erp_openrouteservice_api_key "<openrouteservice key>"
+# optional: "driving-hgv" (truck, default) or "driving-car"
+bench --site <site-name> set-config dms_erp_openrouteservice_profile "driving-hgv"
 ```
 
+A site with only `dms_erp_google_maps_api_key` (Google Maps Platform, Routes
+API enabled) uses Google instead. When both keys are set, openrouteservice is
+used. openrouteservice has no live traffic, so drive times are estimates, and
+the warehouse and supplier coordinates are sent to it.
+
 Unlike `send_otp_template`'s silent-degrade pattern above, a missing or
-failing Maps key is a **hard error** on `route_plan_api.optimize_route`/
+failing routing key is a **hard error** on `route_plan_api.optimize_route`/
 `resequence_route_stops` (`routing_client.RouteOptimizationFailed`) rather
 than degrading silently — these are synchronous staff actions with no safe
 default route to fall back to. The route's fixed start/end point (the
@@ -339,6 +347,30 @@ Manager`). Everyone reads.
 | `picking_api.list_pick_tasks` | paginated (`limit`/`offset`, `{items, total}`); optional `order` filter |
 | `picking_api.auto_allocate` | write-restricted; allocates `min(qty, available)` from live stock across non-blocked bays |
 | `picking_api.patch_task` | write-restricted; assign picker / adjust status / batch / bay |
+
+## Draft invoices & payment terms API
+
+`order_api.create_sales_invoice` saves a draft. `invoice_api.submit_sales_invoice`,
+`update_draft_sales_invoice` and `delete_draft_sales_invoice` act on it;
+`list_sales_invoices(drafts=1)` lists drafts. `payment_terms` is accepted by the quotation,
+order and quotation-conversion endpoints. See `dms_erp/sales/README.md`.
+
+## Cancel & amend API
+
+All under `/api/method/dms_erp.document_api.<method>`, for `Quotation`, `Sales Order`, `Delivery Note`,
+`Sales Invoice`, `Purchase Order` and `Purchase Invoice` (`doctype`, `name`). The module's own staff role
+or Management may ask; anyone but Management gets `{approvalRequired, approval}` from the two gated calls.
+
+| Method | Notes |
+|---|---|
+| `get_document_actions` | what is on offer: `state`, `allowed`, `blockers`, `pending`, `amendment`, `amendedFrom`, `tallyNote` |
+| `cancel_document` | gated; `reason` required; refused while submitted documents are linked. Never changes Tally |
+| `amend_document` | draft copy of a cancelled document (`amended_from`); returns the existing draft if there is one |
+| `get_amendment` / `save_amendment` | read / replace the draft's lines (`rowId` keeps an existing line) and header date |
+| `discard_amendment` | delete the draft |
+| `submit_amendment` | gated; submits the draft |
+
+`sales.invoice_api.list_sales_invoices` takes `cancelled=1` to list cancelled invoices.
 
 ## Finance API (Phase 6)
 

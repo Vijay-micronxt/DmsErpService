@@ -39,11 +39,16 @@ class TestRoutingClient(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
+		# The site running these may have a real openrouteservice key, which would take over from
+		# the Google path under test.
+		cls.saved_ors_key = frappe.conf.pop("dms_erp_openrouteservice_api_key", None)
 		frappe.conf.dms_erp_google_maps_api_key = TEST_API_KEY
 
 	@classmethod
 	def tearDownClass(cls):
 		frappe.conf.pop("dms_erp_google_maps_api_key", None)
+		if cls.saved_ors_key:
+			frappe.conf.dms_erp_openrouteservice_api_key = cls.saved_ors_key
 		super().tearDownClass()
 
 	def test_unconfigured_key_raises_without_calling_the_api(self):
@@ -115,3 +120,59 @@ class TestRoutingClient(FrappeTestCase):
 			mock_post.side_effect = requests.RequestException("boom")
 			with self.assertRaises(routing_client.RouteOptimizationFailed):
 				routing_client.optimize_waypoints(_ORIGIN, [_STOP_A])
+
+
+def _directions_response(*segments, geometry="ors-line"):
+	return {"routes": [{"geometry": geometry, "segments": [{"distance": d, "duration": s} for d, s in segments]}]}
+
+
+def _optimization_response(*job_ids):
+	jobs = [{"type": "job", "id": i} for i in job_ids]
+	return {"code": 0, "routes": [{"steps": [{"type": "start"}, *jobs, {"type": "end"}]}]}
+
+
+class TestOpenRouteService(FrappeTestCase):
+	def setUp(self):
+		patcher = patch.dict(frappe.conf, {"dms_erp_openrouteservice_api_key": TEST_API_KEY, "dms_erp_openrouteservice_profile": None})
+		patcher.start()
+		self.addCleanup(patcher.stop)
+
+	def test_optimize_orders_the_stops_then_measures_that_order(self):
+		with patch("dms_erp.purchase.routing_client.requests.post") as mock_post:
+			mock_post.side_effect = [
+				_FakeResponse(200, _optimization_response(2, 1)),
+				_FakeResponse(200, _directions_response((100000, 7200), (80000, 5400), (50000, 3600))),
+			]
+			result = routing_client.optimize_waypoints(_ORIGIN, [_STOP_A, _STOP_B])
+
+		optimize, measure = mock_post.call_args_list
+		self.assertEqual(optimize.kwargs["headers"]["Authorization"], TEST_API_KEY)
+		self.assertEqual(optimize.kwargs["json"]["vehicles"][0]["profile"], "driving-hgv")
+		# Longitude first, and the measured run goes out and back in the optimised order.
+		points = [[p[1], p[0]] for p in (_ORIGIN, _STOP_B, _STOP_A, _ORIGIN)]
+		self.assertEqual(measure.kwargs["json"]["coordinates"], points)
+		self.assertEqual(result["order"], [1, 0])
+		self.assertEqual(result["legs"], [{"distance_km": 100.0, "duration_minutes": 120}, {"distance_km": 80.0, "duration_minutes": 90}])
+		self.assertEqual(result["return_leg"], {"distance_km": 50.0, "duration_minutes": 60})
+		self.assertEqual(result["polyline"], "ors-line")
+
+	def test_a_stop_left_unassigned_is_an_error_not_a_dropped_stop(self):
+		with patch("dms_erp.purchase.routing_client.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(200, _optimization_response(1))
+			with self.assertRaises(routing_client.RouteOptimizationFailed):
+				routing_client.optimize_waypoints(_ORIGIN, [_STOP_A, _STOP_B])
+
+	def test_fixed_order_only_measures(self):
+		with patch("dms_erp.purchase.routing_client.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(200, _directions_response((50000, 3600), (50000, 3600)))
+			result = routing_client.compute_fixed_order_legs(_ORIGIN, [_STOP_A])
+
+		mock_post.assert_called_once()
+		self.assertIn("api.heigit.org/openrouteservice/v2/directions/driving-hgv", mock_post.call_args.args[0])
+		self.assertEqual(result["legs"], [{"distance_km": 50.0, "duration_minutes": 60}])
+
+	def test_a_rejected_key_raises(self):
+		with patch("dms_erp.purchase.routing_client.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(403, {"error": "forbidden"})
+			with self.assertRaises(routing_client.RouteOptimizationFailed):
+				routing_client.compute_fixed_order_legs(_ORIGIN, [_STOP_A])

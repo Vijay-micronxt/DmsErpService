@@ -104,6 +104,26 @@ class TestSampleApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			sample_api.issue_sample(request["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
 
+	def test_issue_sources_offers_only_bays_holding_the_item_with_their_batches(self):
+		make_bay("SAMPLE-EMPTY-01", bay_type="main", categories=["Vitrified"])
+		sources = sample_api.list_issue_sources([self._approved_request()["id"]])
+
+		self.assertEqual([b["code"] for b in sources["bays"]], ["SAMPLE-MAIN-01"])
+		self.assertEqual(sources["requiredQty"], 1)
+		self.assertTrue(sources["bays"][0]["enough"])
+		self.assertEqual([b["batchNumber"] for b in sources["bays"][0]["batches"]], ["SAMPLE-BATCH-1"])
+
+	def test_issue_sources_marks_a_bay_short_of_the_requested_quantity(self):
+		sources = sample_api.list_issue_sources([self._approved_request(qty=100000)["id"]])
+
+		self.assertFalse(sources["bays"][0]["enough"])
+
+	def test_issue_sources_requires_warehouse_or_management_role(self):
+		request = self._approved_request()
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			sample_api.list_issue_sources([request["id"]])
+
 	def test_record_reconciliation_defaults_action_from_response(self):
 		result = sample_api.issue_sample(self._approved_request()["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
 		slip = result["placement"]["id"]

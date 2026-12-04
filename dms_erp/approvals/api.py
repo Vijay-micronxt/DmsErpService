@@ -108,7 +108,23 @@ def _notify_decision(doc):
 	).insert(ignore_permissions=True)
 
 
+def _party_name(doc, payload: dict) -> str | None:
+	"""Whose request this is, in words. `requested_by` is often a dealer portal login
+	(dealer-<hash>@...), which told Management nothing about the dealer. Read off the document
+	being changed, or, for one not created yet, off the payload that will create it."""
+	if doc.reference_doctype in ("Sales Order", "Quotation") and doc.reference_name:
+		name = frappe.db.get_value(doc.reference_doctype, doc.reference_name, "customer_name")
+		if name:
+			return name
+	if payload.get("dealer"):
+		return frappe.db.get_value("Customer", payload["dealer"], "customer_name") or payload["dealer"]
+	if payload.get("quotation"):
+		return frappe.db.get_value("Quotation", payload["quotation"], "customer_name")
+	return None
+
+
 def _serialize(doc) -> dict:
+	payload = json.loads(doc.payload or "{}")
 	return {
 		"id": doc.name,
 		"triggerType": doc.trigger_type,
@@ -116,9 +132,11 @@ def _serialize(doc) -> dict:
 		"referenceDoctype": doc.reference_doctype,
 		"referenceName": doc.reference_name,
 		"requestedBy": doc.requested_by,
+		"requestedByName": frappe.db.get_value("User", doc.requested_by, "full_name") or doc.requested_by,
+		"partyName": _party_name(doc, payload),
 		"requestedAt": doc.requested_at,
 		"reason": doc.reason,
-		"payload": json.loads(doc.payload or "{}"),
+		"payload": payload,
 		"decidedBy": doc.decided_by,
 		"decidedAt": doc.decided_at,
 		"decisionNote": doc.decision_note,
@@ -210,6 +228,10 @@ def preview_approval(name: str):
 	payload = dict(json.loads(doc.payload or "{}"))
 	action = payload.pop("action", None)
 
+	from dms_erp.document_api import APPROVAL_ACTIONS, preview
+
+	if action in APPROVAL_ACTIONS:
+		return preview(action, doc.reference_doctype, doc.reference_name)
 	if doc.reference_doctype == "Quotation":
 		from dms_erp.sales.quotation_api import preview_amend
 
@@ -260,6 +282,34 @@ def decide_approval(name: str, decision: str, note: str | None = None):
 				doc.save(ignore_permissions=True)
 
 	return _serialize(doc)
+
+
+def _refuse_if_already_pending(trigger_type: str, reference_doctype: str, reference_name: str, payload: dict):
+	"""One Pending request per document, action and line. Without this every press of Cancel
+	queued another identical request, and Management saw a list of repeats (reported from the
+	dealer portal). A second, different quantity for the same line is refused too: two pending
+	versions of one line would apply in whatever order they happened to be approved.
+
+	Both reads lock, so two presses arriving together can't each find nothing pending."""
+	frappe.db.get_value(reference_doctype, reference_name, "name", for_update=True)
+	pending = frappe.db.sql(
+		"""select payload from `tabApproval Request`
+		where status = 'Pending' and trigger_type = %s and reference_doctype = %s and reference_name = %s
+		for update""",
+		(trigger_type, reference_doctype, reference_name),
+		pluck=True,
+	)
+	target = (payload.get("action"), payload.get("item"))
+	for raw in pending:
+		other = json.loads(raw or "{}")
+		if (other.get("action"), other.get("item")) != target:
+			continue
+		# Shown to dealers as well as staff: names only their own document.
+		if payload.get("action") in ("cancel", "cancel_document"):
+			message = _("A request to cancel {0} is already waiting for approval.")
+		else:
+			message = _("This change to {0} is already waiting for approval.")
+		frappe.throw(message.format(reference_name), frappe.ValidationError)
 
 
 def gate_authorized_action(
@@ -316,6 +366,7 @@ def gate_authorized_action(
 		)
 		return result
 
+	_refuse_if_already_pending(trigger_type, reference_doctype, reference_name, payload)
 	approval = raise_approval_request(
 		trigger_type=trigger_type,
 		reason=reason + " Needs Management approval before this takes effect.",
@@ -469,7 +520,11 @@ def _apply_amend_or_cancel(doc) -> dict:
 	payload = dict(json.loads(doc.payload or "{}"))
 	action = payload.pop("action", None)
 
-	if doc.reference_doctype == "Quotation":
+	from dms_erp.document_api import APPROVAL_ACTIONS
+
+	if action in APPROVAL_ACTIONS:
+		action_fn = APPROVAL_ACTIONS[action]
+	elif doc.reference_doctype == "Quotation":
 		from dms_erp.sales.quotation_api import AMEND_ACTIONS
 
 		action_fn = AMEND_ACTIONS.get(action)

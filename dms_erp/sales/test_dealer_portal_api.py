@@ -10,6 +10,7 @@ from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
 from dms_erp.sales import dealer_portal_api, inquiry_api, order_api, quotation_api
+from dms_erp.sales import invoice_api
 from dms_erp.warehouse.test_fixtures import (
 	ensure_company,
 	make_dealer,
@@ -754,7 +755,9 @@ class TestDealerPortalApi(FrappeTestCase):
 			)
 			frappe.db.set_value("Sales Order", order["id"], "custom_fulfillment_stage", "Dispatched")
 			invoice = order_api.create_sales_invoice(order["id"])
-			return invoice["invoices"][0]["id"] if "invoices" in invoice else invoice["id"]
+			# A dealer only ever sees submitted invoices.
+			invoice_api.submit_sales_invoice(invoice["id"])
+			return invoice["id"]
 		finally:
 			frappe.set_user(self.dealer_user)
 

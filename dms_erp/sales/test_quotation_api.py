@@ -6,7 +6,7 @@ from dms_erp.catalog import dealer_catalog_api
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
-from dms_erp.sales import inquiry_api, quotation_api
+from dms_erp.sales import inquiry_api, order_api, quotation_api
 from dms_erp.sales.dealer_address_api import create_dealer_address
 from dms_erp.warehouse.test_fixtures import (
 	ensure_company,
@@ -350,6 +350,27 @@ class TestQuotationApi(FrappeTestCase):
 
 		with self.assertRaises(frappe.ValidationError):
 			quotation_api.update_quotation_status(quotation["id"], "Open")
+
+	def test_converting_as_a_draft_places_nothing_and_submitting_it_keeps_the_quoted_prices(self):
+		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.priced_item, qty=30, source="Phone")
+		quotation = self._create_quotation(
+			dealer=self.dealer, lines=[{"item": self.priced_item, "qty": 30}], markup_pct=15, inquiries=[inquiry["id"]]
+		)
+
+		draft = quotation_api.convert_to_order(quotation["id"], expected_dispatch=DISPATCH, save_as_draft=1)
+		self.assertEqual(frappe.db.get_value("Sales Order", draft["id"], "docstatus"), 0)
+		self.assertNotEqual(frappe.db.get_value("Inquiry", inquiry["id"], "status"), "Converted to Order")
+		quoted = frappe.db.get_value("Sales Order", draft["id"], "grand_total")
+		with self.assertRaises(frappe.ValidationError):  # not a second draft
+			quotation_api.convert_to_order(quotation["id"], expected_dispatch=DISPATCH, save_as_draft=1)
+		with self.assertRaises(frappe.ValidationError):  # rebuilding it would re-price the lines
+			order_api.update_draft_order(draft["id"], [{"item": self.priced_item, "qty": 1}], DISPATCH, "x", "x")
+
+		placed = order_api.submit_draft_order(draft["id"])
+		self.assertEqual(placed["id"], draft["id"])
+		self.assertEqual(frappe.db.get_value("Sales Order", draft["id"], "docstatus"), 1)
+		self.assertEqual(frappe.db.get_value("Sales Order", draft["id"], "grand_total"), quoted)
+		self.assertEqual(frappe.db.get_value("Inquiry", inquiry["id"], "status"), "Converted to Order")
 
 	def test_convert_to_order_creates_sales_order_and_closes_inquiry(self):
 		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.priced_item, qty=30, source="Phone")
