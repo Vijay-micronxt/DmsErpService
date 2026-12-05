@@ -1,5 +1,6 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_days, today
 
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
@@ -140,3 +141,24 @@ class TestTransfer(FrappeTestCase):
 
 		all_transfers = transfer_api.list_all_transfers()
 		self.assertEqual(len(all_transfers), baseline_total + 3)
+
+	def test_list_transfers_searches_by_item_and_filters_by_date(self):
+		made = transfer_api.transfer_stock(
+			from_bay="XFER-MAIN-01",
+			to_bay="XFER-BUF-01",
+			item=self.item,
+			batch_no="XFER-BATCH-1",
+			qty=1,
+			transfer_type="Main→Buffer",
+			reason="Consolidation",
+		)
+
+		by_item = transfer_api.list_transfers(search=self.item, limit=100)
+		self.assertIn(made["id"], [row["id"] for row in by_item["items"]])
+		self.assertEqual(transfer_api.list_transfers(search="no-such-text-zzq")["total"], 0)
+		self.assertEqual(transfer_api.list_transfers(from_date=add_days(today(), 1))["total"], 0)
+
+		allocations = allocation_api.list_allocations(search=self.item, limit=100)
+		self.assertGreaterEqual(allocations["total"], 1)
+		self.assertEqual({row["itemCode"] for row in allocations["items"]}, {self.item})
+

@@ -36,16 +36,22 @@ a soft warning returned alongside the dispatch response, not a hard block --
 BRD says "overload warnings", not "overload prevention".
 """
 
+import hashlib
+import json
+
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from dms_erp.catalog.utils import item_weight_per_box_kg
 from dms_erp.pagination import clamp, date_range_filter
-from dms_erp.purchase import routing_client
+from dms_erp.purchase import pickup_combos, routing_client
 from dms_erp.purchase.po_api import list_materials_ready_for_pickup, remaining_ready_qty_for_line
 from dms_erp.warehouse import inward_api
 
 ROUTE_PLAN_WRITE_ROLES = {"DMS Purchase", "DMS Warehouse", "DMS Management", "System Manager"}
+MAX_PREVIEW_STOPS = 25
+PREVIEW_CACHE_SECONDS = 24 * 60 * 60
 ROUTE_PLAN_TRANSITIONS = {
 	"Draft": {"Dispatched", "Cancelled"},
 	"Dispatched": {"Completed"},
@@ -314,20 +320,137 @@ def list_available_pickup_lines():
 	create/dispatch validation instead of showing raw ready_qty."""
 	_assert_can_manage_route_plans()
 	lines = list_materials_ready_for_pickup()
-	# Named and weighed here so the New route plan dialog can list every ready item under its stop
-	# without needing that Purchase Order among the pages the app happens to have loaded.
-	names = dict(
-		frappe.get_all(
+	# Named, weighed, dated and placed here so the New pickup dialog can list every ready order under
+	# its supplier without needing that Purchase Order among the pages the app happens to have loaded.
+	rows = {
+		row.name: row
+		for row in frappe.get_all(
 			"Purchase Order Item",
 			filters={"name": ["in", [line["line"] for line in lines] or [""]]},
-			fields=["name", "item_name"],
-			as_list=True,
+			fields=["name", "item_name", "schedule_date"],
 		)
-	)
+	}
+	suppliers = {
+		row.name: row
+		for row in frappe.get_all(
+			"Supplier",
+			filters={"name": ["in", [line["supplier"] for line in lines] or [""]]},
+			fields=["name", "supplier_name", "custom_latitude", "custom_longitude"],
+		)
+	}
 	for line in lines:
-		line["itemName"] = names.get(line["line"]) or line["itemCode"]
+		row, supplier = rows.get(line["line"]), suppliers.get(line["supplier"])
+		line["itemName"] = (row and row.item_name) or line["itemCode"]
 		line["weightPerBoxKg"] = item_weight_per_box_kg(line["itemCode"])
+		line["neededBy"] = str(row.schedule_date) if row and row.schedule_date else None
+		line["supplierName"] = (supplier and supplier.supplier_name) or line["supplier"]
+		line["hasLocation"] = bool(supplier and supplier.custom_latitude and supplier.custom_longitude)
 	return lines
+
+
+@frappe.whitelist(methods=["POST"])
+def preview_route(suppliers: list[str] | str, loads: dict | str | None = None):
+	"""The road route a pickup from these suppliers would take, measured without saving anything, for
+	the map and distance shown while a pickup is still being put together. Never fails for want of a
+	route: whatever is missing is said in `message` and the stops come back unmeasured, so the map
+	can still show where they are. `loads` is the kilograms to collect per supplier, used to choose
+	which way round the trip goes."""
+	_assert_can_manage_route_plans()
+	loads = (frappe.parse_json(loads) if isinstance(loads, str) else loads) or {}
+	if isinstance(suppliers, str):
+		suppliers = frappe.parse_json(suppliers)
+	suppliers = sorted(set(suppliers or []))
+	if len(suppliers) > MAX_PREVIEW_STOPS:
+		frappe.throw(_("A route can be previewed for up to {0} suppliers.").format(MAX_PREVIEW_STOPS), frappe.ValidationError)
+
+	located, without = [], []
+	for supplier in suppliers:
+		lat, lng = frappe.db.get_value("Supplier", supplier, ["custom_latitude", "custom_longitude"]) or (None, None)
+		if lat and lng:
+			located.append({"supplier": supplier, "latitude": lat, "longitude": lng})
+		else:
+			without.append(supplier)
+	origin = _origin_info()
+	preview = {
+		"origin": origin,
+		"stops": [_preview_stop(stop, position) for position, stop in enumerate(located)],
+		"withoutLocation": without,
+		"measured": False,
+		"message": None,
+		"totalDistanceKm": None,
+		"totalDurationMinutes": None,
+		"returnLeg": None,
+		"routePolyline": None,
+		"routingAttribution": routing_client.attribution(),
+	}
+	if not located:
+		preview["message"] = _("No location is set for these suppliers, so there is no route to show.")
+		return preview
+	if not origin:
+		preview["message"] = _("Set the starting point in DMS Purchase Settings to measure the route.")
+		return preview
+
+	try:
+		result = _best_route(
+			(origin["latitude"], origin["longitude"]),
+			[(s["latitude"], s["longitude"]) for s in located],
+			[flt(loads.get(s["supplier"])) for s in located],
+		)
+	except routing_client.RouteOptimizationFailed:
+		# frappe.throw queued the provider's own text for the screen; the map below says enough.
+		frappe.clear_last_message()
+		preview["message"] = _("The road route couldn't be measured just now. The map shows where the stops are.")
+		return preview
+
+	stops = [_preview_stop(located[index], position, result["legs"][position]) for position, index in enumerate(result["order"])]
+	back = result.get("return_leg") or {}
+	preview.update(
+		{
+			"stops": stops,
+			"measured": True,
+			"returnLeg": {"distanceKm": back.get("distance_km") or 0, "durationMinutes": back.get("duration_minutes") or 0},
+			"totalDistanceKm": round(sum(s["legDistanceKm"] for s in stops) + (back.get("distance_km") or 0), 2),
+			"totalDurationMinutes": sum(s["legDurationMinutes"] for s in stops) + (back.get("duration_minutes") or 0),
+			"routePolyline": result.get("polyline"),
+		}
+	)
+	if without:
+		preview["message"] = _("Not on this route, no location set: {0}.").format(", ".join(without))
+	return preview
+
+
+def _preview_stop(stop: dict, position: int, leg: dict | None = None) -> dict:
+	return {
+		"id": stop["supplier"],
+		"sequenceNo": position + 1,
+		**stop,
+		"legDistanceKm": leg["distance_km"] if leg else None,
+		"legDurationMinutes": leg["duration_minutes"] if leg else None,
+	}
+
+
+def _best_route(origin: tuple[float, float], points: list[tuple[float, float]], loads: list[float]) -> dict:
+	"""The routing service's order for these places, turned the way homeward_order prefers. One stop
+	needs measuring only, which is one call rather than two."""
+	if len(points) == 1:
+		return _remembered([origin, points], lambda: {"order": [0], **routing_client.compute_fixed_order_legs(origin, points)})
+	result = _remembered([origin, points], lambda: routing_client.optimize_waypoints(origin, points))
+	order = pickup_combos.homeward_order(origin, points, loads, result["order"])
+	if order == result["order"]:
+		return result
+	turned = [points[i] for i in order]
+	return {"order": order, **_remembered(["fixed", origin, turned], lambda: routing_client.compute_fixed_order_legs(origin, turned))}
+
+
+def _remembered(parts: list, ask) -> dict:
+	"""A routing answer kept for a day: the suggestion list asks for the same routes every time it is
+	opened, and the routing service allows only so many calls."""
+	key = "dms_erp:route_preview:" + hashlib.sha1(json.dumps([routing_client.attribution(), *parts]).encode()).hexdigest()
+	result = frappe.cache.get_value(key, expires=True)
+	if not result:
+		result = ask()
+		frappe.cache.set_value(key, result, expires_in_sec=PREVIEW_CACHE_SECONDS)
+	return result
 
 
 @frappe.whitelist(methods=["POST"])
@@ -483,7 +606,11 @@ def _optimize_route(route_plan: str) -> dict:
 
 	origin = _route_origin()
 	stops = sorted(doc.stops, key=lambda r: r.sequence_no)
-	result = routing_client.optimize_waypoints(origin, [(s.latitude, s.longitude) for s in stops])
+	points = [(s.latitude, s.longitude) for s in stops]
+	result = routing_client.optimize_waypoints(origin, points)
+	order = pickup_combos.homeward_order(origin, points, _stop_loads(doc, stops), result["order"])
+	if order != result["order"]:
+		result = {"order": order, **routing_client.compute_fixed_order_legs(origin, [points[i] for i in order])}
 
 	new_stops = []
 	for position, original_index in enumerate(result["order"]):
@@ -504,6 +631,17 @@ def _optimize_route(route_plan: str) -> dict:
 	_apply_measurements(doc, result)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
+
+
+def _stop_loads(doc, stops) -> list[float] | None:
+	"""Kilograms collected at each stop, or None when any line's item has no weight."""
+	loads = {stop.supplier: 0.0 for stop in stops}
+	for line in doc.lines:
+		weight = item_weight_per_box_kg(line.item)
+		if not weight:
+			return None
+		loads[line.supplier] += weight * line.qty
+	return [loads[stop.supplier] for stop in stops]
 
 
 @frappe.whitelist(methods=["POST", "PUT"])

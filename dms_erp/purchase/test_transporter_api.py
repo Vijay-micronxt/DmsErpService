@@ -121,6 +121,11 @@ class TestTransporterApi(FrappeTestCase):
 		self.assertEqual(res["total"], 1)
 		self.assertEqual(res["items"][0]["transporterName"], "Test Transporter O")
 
+	def test_list_transporters_search_matches_contact(self):
+		transporter_api.create_transporter(transporter_name="Test Transporter Q", contact="Zubin Contact")
+		res = transporter_api.list_transporters(search="Zubin")
+		self.assertEqual([t["transporterName"] for t in res["items"]], ["Test Transporter Q"])
+
 	def test_write_requires_purchase_or_system_manager_role(self):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):

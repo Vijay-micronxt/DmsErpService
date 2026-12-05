@@ -13,7 +13,7 @@ from dms_erp.catalog.utils import (
 	item_sqm_per_box,
 	item_weight_per_box_kg,
 )
-from dms_erp.pagination import clamp
+from dms_erp.pagination import clamp, date_range_filter
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
 from dms_erp.warehouse.utils import bay_occupancy, default_company, get_bay, list_stock_lots
 
@@ -77,11 +77,40 @@ def list_all_transfers() -> list[dict]:
 
 
 @frappe.whitelist(methods=["GET"])
-def list_transfers(search: str | None = None, limit: int = 20, offset: int = 0):
+def list_transfers(
+	search: str | None = None,
+	limit: int = 20,
+	offset: int = 0,
+	from_date: str | None = None,
+	to_date: str | None = None,
+):
+	"""One page of the transfer history. `search` matches what the history table shows --
+	reference, item, batch, type, reason or who moved it -- rather than only the Stock Entry
+	number: the screen used to search those in the browser, over the page it had loaded."""
 	limit, offset = clamp(limit, offset)
 	filters = dict(_TRANSFER_FILTERS)
-	if search:
-		filters["name"] = ["like", f"%{search}%"]
+	date_range_filter(filters, "posting_date", from_date, to_date)
+	if search and search.strip():
+		pattern = ["like", f"%{search.strip()}%"]
+		matches = set(
+			frappe.get_all(
+				"Stock Entry",
+				filters=filters,
+				or_filters={
+					"name": pattern,
+					"custom_transfer_type": pattern,
+					"custom_transfer_reason": pattern,
+					"owner": pattern,
+				},
+				pluck="name",
+			)
+		)
+		for field in ("item_code", "batch_no"):
+			matches |= set(
+				frappe.get_all("Stock Entry Detail", filters={"parenttype": "Stock Entry", field: pattern}, pluck="parent")
+			)
+		# The base filters stay on, so a matching line of some other kind of Stock Entry is dropped.
+		filters["name"] = ["in", list(matches) or [""]]
 	total = frappe.db.count("Stock Entry", filters=filters)
 	names = frappe.get_all(
 		"Stock Entry", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit

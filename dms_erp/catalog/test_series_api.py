@@ -48,6 +48,24 @@ class TestSeriesApi(FrappeTestCase):
 		results = series_api.list_series(search="Marbello")
 		self.assertEqual([r["id"] for r in results["items"]], ["Series Test Marbello"])
 
+	def test_list_series_filters_by_attributes_and_offers_only_values_in_use(self):
+		series_api.create_series(series_name="Series Test Marbello", supplier=self.supplier, size="ST-111", finish="ST-Matt", design_attribute_2="ST-Veined")
+		series_api.create_series(series_name="Series Test Granito", size="ST-111", finish="ST-Gloss", withdrawal_automation_enabled=True)
+
+		def ids(**filters):
+			return [r["id"] for r in series_api.list_series(**filters)["items"]]
+
+		self.assertEqual(ids(size="ST-111"), ["Series Test Granito", "Series Test Marbello"])
+		self.assertEqual(ids(size="ST-111", finish="ST-Matt"), ["Series Test Marbello"])
+		self.assertEqual(ids(design="ST-Veined"), ["Series Test Marbello"])
+		self.assertEqual(ids(size="ST-111", withdrawal="on"), ["Series Test Granito"])
+		self.assertEqual(ids(search="ST-Veined"), ["Series Test Marbello"])
+		self.assertEqual(ids(search="Granito", design="ST-Veined"), [])
+		self.assertEqual(series_api.list_series(size="ST-111", limit=1)["total"], 2)
+		options = series_api.list_series_filter_options()
+		self.assertIn("ST-Veined", options["designs"])
+		self.assertIn(self.supplier, [s["value"] for s in options["suppliers"]])
+
 	def test_update_series_patches_thresholds_and_rates(self):
 		series_api.create_series(series_name="Series Test Marbello", bulk_qty_threshold=100)
 

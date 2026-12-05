@@ -19,6 +19,7 @@
   "section_break_pickup_msme",
   "urgent_transport_days",
   "combine_suppliers_within_km",
+  "full_load_min_fill_pct",
   "column_break_msme",
   "msme_reminder_days"
  ],
@@ -115,6 +116,13 @@
    "description": "Suppliers this close to each other (straight line) can be suggested together as one trip."
   },
   {
+   "fieldname": "full_load_min_fill_pct",
+   "fieldtype": "Int",
+   "label": "Full Load Starts At (% of Capacity)",
+   "default": "70",
+   "description": "Purchase orders that together weigh at least this much of a transporter's vehicle are suggested as a load for it."
+  },
+  {
    "fieldname": "column_break_msme",
    "fieldtype": "Column Break"
   },
@@ -129,7 +137,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-05 14:00:00.000000",
+ "modified": "2026-12-05 19:30:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "DMS Purchase Settings",

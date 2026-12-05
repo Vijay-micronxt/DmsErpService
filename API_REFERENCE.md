@@ -221,6 +221,14 @@ POST /api/method/dms_erp.pricing.api.save_cost_inputs
 
 ---
 
+**Series prices** (`dms_erp.pricing.series_prices`, Purchase or Management)
+
+| Endpoint | Params | Does |
+|---|---|---|
+| `preview_series_prices` (GET) | `series` | `{series, rates, itemCount, items: [{item, itemName, current, changes, landingCost, belowCost}]}`, items that differ only |
+| `save_series_prices` | `series`, `rates: {price list: rate or null}` | saves the series rates, changes no item; returns the preview |
+| `apply_series_prices` | `series`, `items`, `rates` (as shown) | puts the rates on those items; `{applied, preview}` |
+
 ### 2.4 warehouse (`bay_api`, `stock_api`, `inward_api`, `allocation_api`, `transfer_api`)
 
 **`bay_api.list_bays`** — GET — ✅
@@ -317,6 +325,8 @@ POST /api/method/dms_erp.warehouse.allocation_api.create_allocation
 ```
 
 **`allocation_api.list_allocations`** — GET — ⬜
+`inward_truck?`, `status?`, `item?`, `search?` (allocation number or item code), `limit`, `offset`
+
 **`allocation_api.get_allocation`** — GET — ⬜
 **`allocation_api.mark_allocation_printed`** — POST — ⬜
 **`allocation_api.get_allocation_qr_codes`** — GET — ⬜
@@ -328,6 +338,7 @@ POST /api/method/dms_erp.warehouse.allocation_api.confirm_putaway
 ```
 
 **`transfer_api.list_transfers`** — GET — ⬜
+`search?` (reference, item, batch, type, reason or user), `from_date?`, `to_date?`, `limit`, `offset`
 
 **`transfer_api.transfer_stock`** — POST — 🚧 **BLOCKED (bug)**
 ```json
@@ -373,6 +384,8 @@ POST /api/method/dms_erp.purchase.po_api.create_purchase_order
 All three refuse submitted, cancelled and amendment-draft orders.
 
 **`po_api.list_purchase_orders`** — GET — ⬜
+`search?`, `status?`, `payment_status?`, `supplier?`, `from_date?`, `to_date?`, `limit`, `offset`
+
 **`po_api.get_purchase_order`** — GET — ⬜
 ```
 GET /api/method/dms_erp.purchase.po_api.get_purchase_order?po=PUR-ORD-2026-00001
@@ -529,12 +542,42 @@ POST /api/method/dms_erp.document_api.submit_amendment     {doctype, name}
 
 ---
 
+Also `Purchase Receipt` and `Payment Entry`. A payment amendment is edited with
+`finance.payment_entry_api.update_draft_payment`, not `save_amendment`.
+
+### 2.6a-2 receipts, purchase invoices, payments (draft then submit)
+
+```
+# dms_erp.purchase.receipt_api
+GET  list_purchase_receipts {search?, purchase_order?, state?, limit?, offset?}
+GET  get_purchase_receipt {receipt}          GET get_receipt_options {po}
+POST create_purchase_receipt {po, lines: [{poItem, qty, bay, batchNo}], posting_date?, supplier_invoice_no?, supplier_invoice_date?}
+POST update_draft_purchase_receipt {receipt, ...same}   submit_purchase_receipt {receipt}   delete_draft_purchase_receipt {receipt}
+
+# dms_erp.purchase.purchase_invoice_api
+GET  get_purchase_invoice_options {source_doctype: "Purchase Order"|"Purchase Receipt", source}
+POST create_purchase_invoice {source_doctype, source, bill_no?, bill_date?, due_date?, expense_account?}
+POST update_draft_purchase_invoice {purchase_invoice, lines: [{rowId, qty, rate}], bill_no?, bill_date?, due_date?, expense_account?}
+POST submit_purchase_invoice {purchase_invoice}   delete_draft_purchase_invoice {purchase_invoice}
+
+# dms_erp.finance.payment_entry_api  (Finance / Management)
+GET  get_payment_options {doctype: Sales Order|Sales Invoice|Purchase Order|Purchase Invoice, name}
+GET  get_payment_choices {payment}           GET list_draft_payments
+POST create_payment {doctype, name, amount, account, mode?, reference_no?, reference_date?, posting_date?, remarks?}
+POST update_draft_payment {payment, ...same}   submit_payment {payment}   delete_draft_payment {payment}
+```
+
 ### 2.6b discounts, bulk sheets, pickup suggestions, PO follow-up
+
+- `catalog.series_api.list_series(search?, limit, offset, supplier?, size?, thickness?, finish?, sub_finish?, color?, base_colour?, design?, reorder_frequency?, withdrawal?: "on"|"off")` GET → series with `itemCount`
+- `catalog.series_api.list_series_filter_options()` GET → `{suppliers: [{value, label}], sizes, thicknesses, finishes, subFinishes, colours, baseColours, designs, reorderFrequencies}`
 
 - `sales.discounts.list_discount_presets()` GET → `number[]`
 - `bulk_sheet_api.download_sheet(kind: "series"|"items"|"bays", missing_only=False)` GET → `{fileName, content, rows}`
 - `bulk_sheet_api.upload_sheet(kind, check_only=True)` POST multipart `file` → `{applied, rows, created, updated, unchanged, problemCount, problems: [{row, message}]}`
-- `purchase.pickup_run_api.suggest_pickups()` GET → `{urgentDays, suggestions: [{supplier, supplierName, mode, daysLeft, neededBy, boxes, weightKg, lines}]}`
+- `purchase.pickup_run_api.suggest_pickups()` GET → `{urgentDays, suggestions: [{supplier, supplierName, mode, daysLeft, neededBy, boxes, weightKg, lines, vehicle}], combineWithinKm, combined: [trip], fullLoadMinFillPct, fullLoads: [trip & {orders}], withoutLocation}`; a trip is `{mode, daysLeft, neededBy, boxes, weightKg, spreadKm, vehicle, stops}`. Pickup run lines now carry `id`
+- `purchase.route_plan_api.list_available_pickup_lines()` GET → `[{line, po, supplier, supplierName, hasLocation, itemCode, itemName, readyQty, weightPerBoxKg, neededBy}]`
+- `purchase.route_plan_api.preview_route(suppliers, loads={supplier: kg}?)` POST (saves nothing) → `{origin, stops (visiting order), withoutLocation, measured, message, totalDistanceKm, totalDurationMinutes, returnLeg, routePolyline, routingAttribution}`
 - `sales.customer_po.list_dealer_pos(..., follow_up=None)`; `set_po_follow_up(name, status: "Open"|"Followed up"|"Not needed", note=None)` POST
 - `sales.quotation_api.submit_draft_quotation(quotation)` may now return `{approvalRequired: true, approval}` when the draft carries a discount over the threshold
 - Supplier and dealer payloads carry `msme`; staff inquiry payloads `draftQuotation`; dealer inquiry items `factoryCheckBoxes`

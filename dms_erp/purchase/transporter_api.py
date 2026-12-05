@@ -136,7 +136,14 @@ def _validate_vehicle(vehicle: dict, exclude_row_name: str | None = None) -> dic
 @frappe.whitelist(methods=["GET"])
 def list_transporters(search: str | None = None, limit: int = 20, offset: int = 0):
 	limit, offset = clamp(limit, offset)
-	filters = {"transporter_name": ["like", f"%{search}%"]} if search else {}
+	filters = {}
+	if search and search.strip():
+		pattern = ["like", f"%{search.strip()}%"]
+		# Name or contact: the screen's search box offers both.
+		matches = frappe.get_all(
+			"Transporter", or_filters={"transporter_name": pattern, "contact": pattern}, pluck="name"
+		)
+		filters["name"] = ["in", matches or [""]]
 	total = frappe.db.count("Transporter", filters=filters)
 	names = frappe.get_all(
 		"Transporter", filters=filters, pluck="name", order_by="transporter_name", limit_start=offset, limit_page_length=limit

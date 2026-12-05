@@ -55,3 +55,16 @@ actually differentiated a dealer into "Dealer"/"Master Dealer" yet, so there's n
 tier-tagged sales history to derive three separate margins from. Returns `None`
 (never a guessed number) for an item with fewer than 2 real data points on either
 side — most commonly a brand-new item with no Tally history at all.
+
+## Series prices applied to items
+
+`series_prices.py` sets a series' Standard Dealer, Dealer and Master Dealer rates and applies them
+to its items. Saving the series changes no item: `preview_series_prices` lists every item whose
+price differs, and `apply_series_prices` changes only the ones chosen, refusing if the series rates
+moved since they were shown. A list the series leaves blank is left alone on the items.
+
+Applying is a price approval. An item with a price proposal gets a history row (and is marked
+Approved when its Dealer price is applied); most migrated items have none, and get the price plus a
+comment on the Item instead of a proposal with an invented cost. Rates below landing cost are
+pointed out, not blocked. A new item in the series appears in the preview until applied; approving
+its Dealer price still copies the series' Standard and Master rates, as before.

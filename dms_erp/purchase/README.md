@@ -222,3 +222,31 @@ instead of a `0` stub, now that Warehouse exists.
 - `suggest_pickups` only suggests: days are counted to the PO line's Required By date, under
   `urgent_transport_days` is a truck, otherwise a container. Load fit and waiting for a full
   container are not decided here.
+- `fullLoads` works from the truck outward (`pickup_combos.fill_registered`): whole orders, from one
+  supplier or from suppliers near each other, that come closest to a registered transporter vehicle's
+  tonnage. Per-supplier suggestions can't show this, since a supplier's backlog may be far more than
+  a small truck while two of its orders fill it exactly. Only registered vehicles, only two or more
+  orders, only from `full_load_min_fill_pct` (default 70); an order with an unweighed item is left out.
+- A round trip is about as long in either direction, so `pickup_combos.homeward_order` turns the
+  routing service's order to the one that carries less weight over less distance: out to the far stop
+  empty, collecting on the way back. Applies to `optimize_route` and the preview, never to an order
+  staff dragged by hand. It only reverses; it doesn't trade extra kilometres for a lighter run.
+- `route_plan_api.preview_route` measures a route without saving a plan, for the map shown while
+  planning, on suggestions and on a single-supplier run. Answers are cached for a day because the
+  suggestion list asks for the same routes each time it opens and the routing service is metered.
+  Unlike `optimize_route` it never raises for want of a route: the stops come back with a message.
+
+## Purchase receipts and purchase invoices raised here
+
+- Draft, submit, then cancel / amend through `document_api`, on ERPNext's own documents and mappers.
+- A receipt (`receipt_api.py`) is the second way goods come in; truck put-away stays the first. An order
+  with a truck still on its way is refused a receipt, and ERPNext refuses receiving more than ordered,
+  so the same boxes aren't counted twice. Submitting writes Bay Allocation records, as put-away does;
+  cancelling removes them (and reopens the truck, if put-away made the receipt). The pickup planner
+  offers no more than is still outstanding on the line.
+- A purchase invoice is raised from an order or a receipt only. Lines needing a purchase account take
+  the one last used for the item (then the company default, then the last used at all), shown before
+  saving. A supplier bill number is required to submit.
+- Only drafts raised from an order or receipt are listed or editable: Tally and Desk drafts are not.
+- Risk to know: a bill entered in Tally and also raised here is booked twice, and with ERP to Tally
+  switched on for the type, one raised here is queued to be sent.

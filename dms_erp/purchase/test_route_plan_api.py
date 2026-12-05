@@ -7,7 +7,7 @@ from frappe.utils import add_days, today
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
-from dms_erp.purchase import pickup_run_api, po_api, route_plan_api, transporter_api
+from dms_erp.purchase import pickup_run_api, po_api, route_plan_api, routing_client, transporter_api
 from dms_erp.purchase.setup import setup_purchase
 from dms_erp.sales import order_api
 from dms_erp.warehouse.test_fixtures import (
@@ -108,6 +108,58 @@ class TestRoutePlanApi(FrappeTestCase):
 				{"purchase_order_item": line_b, "qty": qty_b},
 			],
 		)
+
+	def test_preview_measures_the_route_once_and_saves_nothing(self):
+		frappe.cache.delete_keys("dms_erp:route_preview")
+		suppliers = [self.supplier_b, self.supplier_a]
+		before = frappe.db.count("Route Plan")
+		with patch("dms_erp.purchase.routing_client.optimize_waypoints", return_value=_fake_optimize_result([1, 0], [(10, 15), (20, 30)])) as routed:
+			preview = route_plan_api.preview_route(suppliers)
+			route_plan_api.preview_route(suppliers)
+		self.assertEqual(routed.call_count, 1)
+		self.assertTrue(preview["measured"])
+		self.assertEqual([s["supplier"] for s in preview["stops"]], [self.supplier_b, self.supplier_a])
+		self.assertEqual((preview["totalDistanceKm"], preview["totalDurationMinutes"]), (30, 45))
+		self.assertEqual(frappe.db.count("Route Plan"), before)
+
+	def test_the_round_trip_is_turned_so_the_far_stop_comes_first(self):
+		frappe.cache.delete_keys("dms_erp:route_preview")
+		near = make_supplier("Route Plan Test Supplier Near")
+		far = make_supplier("Route Plan Test Supplier Far")
+		_set_supplier_gps(near, 12.98, 77.60)
+		_set_supplier_gps(far, 14.50, 79.00)
+		suppliers = sorted([near, far])
+		near_first = [suppliers.index(near), suppliers.index(far)]
+		with (
+			patch("dms_erp.purchase.routing_client.optimize_waypoints", return_value=_fake_optimize_result(near_first, [(10, 15), (200, 240)])),
+			patch("dms_erp.purchase.routing_client.compute_fixed_order_legs", return_value=_fake_legs([(210, 250), (200, 240)])),
+		):
+			preview = route_plan_api.preview_route(suppliers, loads={near: 250, far: 250})
+		self.assertEqual([s["supplier"] for s in preview["stops"]], [far, near])
+		self.assertEqual(preview["stops"][0]["legDistanceKm"], 210)
+
+	def test_preview_of_one_supplier_only_measures(self):
+		frappe.cache.delete_keys("dms_erp:route_preview")
+		measured = {**_fake_legs([(100, 120)]), "return_leg": {"distance_km": 110, "duration_minutes": 130}}
+		with patch("dms_erp.purchase.routing_client.compute_fixed_order_legs", return_value=measured):
+			preview = route_plan_api.preview_route([self.supplier_a])
+		self.assertEqual((preview["totalDistanceKm"], preview["returnLeg"]["distanceKm"]), (210, 110))
+
+	def test_preview_without_a_route_still_places_the_stops(self):
+		frappe.cache.delete_keys("dms_erp:route_preview")
+		nowhere = make_supplier("Route Plan Test Supplier Nowhere")
+		with patch("dms_erp.purchase.routing_client.compute_fixed_order_legs", side_effect=routing_client.RouteOptimizationFailed("down")):
+			preview = route_plan_api.preview_route([self.supplier_a, nowhere])
+		self.assertFalse(preview["measured"])
+		self.assertIsNone(preview["totalDistanceKm"])
+		self.assertEqual(([s["supplier"] for s in preview["stops"]], preview["withoutLocation"]), ([self.supplier_a], [nowhere]))
+		self.assertTrue(preview["message"])
+
+	def test_available_lines_say_who_when_and_whether_it_can_be_routed(self):
+		line = self._ready_line(self.supplier_a)
+		row = next(r for r in route_plan_api.list_available_pickup_lines() if r["line"] == line)
+		self.assertEqual((row["supplierName"], row["hasLocation"]), (self.supplier_a, True))
+		self.assertEqual(row["neededBy"], str(add_days(today(), 30)))
 
 	def test_create_route_plan_with_multiple_stops_and_suppliers(self):
 		plan = self._two_stop_plan()
