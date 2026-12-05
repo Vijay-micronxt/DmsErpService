@@ -67,7 +67,8 @@ def _resolve_vehicle_row(transporter: str, transporter_vehicle: str):
 
 def _route_origin() -> tuple[float, float]:
 	settings = frappe.get_single("DMS Purchase Settings")
-	if settings.route_origin_latitude is None or settings.route_origin_longitude is None:
+	# An unset Float reads as 0, so "no location" is 0, 0 as much as it is empty.
+	if not settings.route_origin_latitude and not settings.route_origin_longitude:
 		frappe.throw(
 			_("The route origin (warehouse GPS) isn't configured yet — set it on DMS Purchase Settings."),
 			frappe.ValidationError,
@@ -94,7 +95,8 @@ def get_route_origin() -> dict | None:
 
 def _snapshot_stop(supplier: str, sequence_no: int) -> dict:
 	lat, lng = frappe.db.get_value("Supplier", supplier, ["custom_latitude", "custom_longitude"]) or (None, None)
-	if lat is None or lng is None:
+	# An unset Float reads as 0: routing to 0, 0 would measure a drive to the Atlantic.
+	if not lat or not lng:
 		frappe.throw(_("Supplier {0} has no GPS coordinates set — required for route planning.").format(supplier), frappe.ValidationError)
 	return {
 		"sequence_no": sequence_no,
@@ -190,6 +192,20 @@ def _validate_lines(stop_suppliers: set[str], lines: list[dict], exclude_route_p
 	return total_weight_kg, enriched
 
 
+def _vehicle_of(doc) -> dict:
+	"""The truck a plan runs on, whichever way it was chosen: a registered transporter vehicle, or a
+	vehicle type with the number typed in."""
+	if doc.transporter_vehicle:
+		row = _resolve_vehicle_row(doc.transporter, doc.transporter_vehicle)
+		return {"number": row.vehicle_number, "capacity_tonnes": row.capacity_tonnes or 0, "capacity_boxes": 0}
+	capacity = (
+		frappe.db.get_value("Vehicle Type", doc.get("vehicle_type"), ["capacity_tonnes", "capacity_boxes"], as_dict=True)
+		if doc.get("vehicle_type")
+		else None
+	) or {}
+	return {"number": doc.get("vehicle_number"), "capacity_tonnes": capacity.get("capacity_tonnes") or 0, "capacity_boxes": capacity.get("capacity_boxes") or 0}
+
+
 def _serialize_line(row) -> dict:
 	weight_per_box_kg = item_weight_per_box_kg(row.item)
 	return {
@@ -218,8 +234,11 @@ def _serialize_stop(row) -> dict:
 def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
-		"transporter": doc.transporter,
-		"transporterVehicle": doc.transporter_vehicle,
+		"transporter": doc.transporter or None,
+		"transporterVehicle": doc.transporter_vehicle or None,
+		"vehicleType": doc.get("vehicle_type") or None,
+		"vehicleNumber": doc.get("vehicle_number") or None,
+		"driver": doc.get("driver") or None,
 		"vehicleKind": doc.vehicle_kind,
 		"scheduledDate": doc.scheduled_date,
 		"status": doc.status,
@@ -240,18 +259,7 @@ def _serialize(doc) -> dict:
 	}
 
 
-@frappe.whitelist(methods=["GET"])
-def list_route_plans(
-	status: str | None = None,
-	search: str | None = None,
-	limit: int = 20,
-	offset: int = 0,
-	from_date: str | None = None,
-	to_date: str | None = None,
-):
-	"""One page of route plans: status, scheduled-date range and search (plan number, transporter or
-	vehicle) all applied here."""
-	limit, offset = clamp(limit, offset)
+def plan_filters(status=None, search=None, from_date=None, to_date=None) -> dict:
 	filters = {}
 	if status:
 		filters["status"] = status
@@ -262,8 +270,28 @@ def list_route_plans(
 			set(frappe.get_all("Route Plan", filters={**filters, "name": pattern}, pluck="name"))
 			| set(frappe.get_all("Route Plan", filters={**filters, "transporter": pattern}, pluck="name"))
 			| set(frappe.get_all("Route Plan", filters={**filters, "transporter_vehicle": pattern}, pluck="name"))
+			| set(frappe.get_all("Route Plan", filters={**filters, "vehicle_kind": pattern}, pluck="name"))
+			| set(frappe.get_all("Route Plan", filters={**filters, "vehicle_number": pattern}, pluck="name"))
+			| set(frappe.get_all("Route Plan", filters={**filters, "driver": pattern}, pluck="name"))
+			| set(frappe.get_all("Route Plan Stop", filters={"supplier": pattern, "parenttype": "Route Plan"}, pluck="parent"))
 		)
 		filters["name"] = ["in", list(matches) or [""]]
+	return filters
+
+
+@frappe.whitelist(methods=["GET"])
+def list_route_plans(
+	status: str | None = None,
+	search: str | None = None,
+	limit: int = 20,
+	offset: int = 0,
+	from_date: str | None = None,
+	to_date: str | None = None,
+):
+	"""One page of route plans: status, scheduled-date range and search (plan number, transporter,
+	vehicle or a stop's supplier) all applied here."""
+	limit, offset = clamp(limit, offset)
+	filters = plan_filters(status, search, from_date, to_date)
 	total = frappe.db.count("Route Plan", filters=filters)
 	names = frappe.get_all("Route Plan", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit)
 	return {
@@ -303,16 +331,46 @@ def list_available_pickup_lines():
 
 
 @frappe.whitelist(methods=["POST"])
-def create_route_plan(transporter: str, transporter_vehicle: str, stops: list[dict], lines: list[dict], scheduled_date=None):
+def create_route_plan(
+	stops: list[dict],
+	lines: list[dict],
+	transporter: str | None = None,
+	transporter_vehicle: str | None = None,
+	scheduled_date=None,
+	vehicle_type: str | None = None,
+	vehicle_number: str | None = None,
+	driver: str | None = None,
+):
+	"""The truck is either a transporter's registered vehicle (`transporter` + `transporter_vehicle`)
+	or a `vehicle_type` with its `vehicle_number` typed in, the same two ways a Pickup Run takes it."""
 	_assert_can_manage_route_plans()
-	return _create_route_plan(transporter, transporter_vehicle, stops, lines, scheduled_date)
+	return _create_route_plan(stops, lines, transporter, transporter_vehicle, scheduled_date, vehicle_type, vehicle_number, driver)
 
 
-def _create_route_plan(transporter: str, transporter_vehicle: str, stops: list[dict], lines: list[dict], scheduled_date=None) -> dict:
+def _create_route_plan(
+	stops: list[dict],
+	lines: list[dict],
+	transporter: str | None = None,
+	transporter_vehicle: str | None = None,
+	scheduled_date=None,
+	vehicle_type: str | None = None,
+	vehicle_number: str | None = None,
+	driver: str | None = None,
+) -> dict:
 	if not lines:
 		frappe.throw(_("A Route Plan needs at least one line."), frappe.ValidationError)
 
-	vehicle_row = _resolve_vehicle_row(transporter, transporter_vehicle)
+	if transporter_vehicle:
+		vehicle_row = _resolve_vehicle_row(transporter, transporter_vehicle)
+		vehicle_type, kind, vehicle_number = None, vehicle_row.vehicle_type, vehicle_row.vehicle_number
+	else:
+		vehicle_number = (vehicle_number or "").strip()
+		if not vehicle_type or not vehicle_number:
+			frappe.throw(_("Choose a registered vehicle, or give a vehicle type and the vehicle number."), frappe.ValidationError)
+		kind = frappe.db.get_value("Vehicle Type", vehicle_type, "vehicle_type_name")
+		if not kind:
+			frappe.throw(_("Vehicle type {0} does not exist.").format(vehicle_type), frappe.ValidationError)
+		transporter = None
 	built_stops = _build_stops(stops)
 	stop_suppliers = {s["supplier"] for s in built_stops}
 	total_weight_kg, enriched_lines = _validate_lines(stop_suppliers, lines)
@@ -322,7 +380,10 @@ def _create_route_plan(transporter: str, transporter_vehicle: str, stops: list[d
 			"doctype": "Route Plan",
 			"transporter": transporter,
 			"transporter_vehicle": transporter_vehicle,
-			"vehicle_kind": vehicle_row.vehicle_type,
+			"vehicle_kind": kind,
+			"vehicle_type": vehicle_type,
+			"vehicle_number": vehicle_number,
+			"driver": (driver or "").strip() or None,
 			"scheduled_date": scheduled_date,
 			"status": "Draft",
 			"total_weight_kg": total_weight_kg,
@@ -509,21 +570,26 @@ def _advance_route_plan_status(route_plan: str, next_status: str) -> dict:
 		proposed = [{"purchase_order_item": row.purchase_order_item, "qty": row.qty} for row in doc.lines]
 		total_weight_kg, _enriched = _validate_lines(stop_suppliers, proposed, exclude_route_plan=doc.name)
 
-		vehicle_row = _resolve_vehicle_row(doc.transporter, doc.transporter_vehicle)
-		capacity_kg = (vehicle_row.capacity_tonnes or 0) * 1000
+		vehicle = _vehicle_of(doc)
+		capacity_kg = vehicle["capacity_tonnes"] * 1000
+		boxes = sum(row.qty for row in doc.lines)
+		if vehicle["capacity_boxes"] and boxes > vehicle["capacity_boxes"]:
+			overload_warning = _("This route totals {0} boxes, over {1}'s {2} box capacity — dispatched anyway, review before the truck leaves.").format(
+				boxes, vehicle["number"], vehicle["capacity_boxes"]
+			)
 		if capacity_kg and total_weight_kg > capacity_kg:
 			# BRD C.5 asks for an overload WARNING, not prevention — dispatch
 			# still proceeds, flagged for the planner to review.
 			overload_warning = _(
 				"This route totals {0} kg, over {1}'s {2} kg capacity — dispatched anyway, review before the truck leaves."
-			).format(round(total_weight_kg), vehicle_row.vehicle_number, round(capacity_kg))
+			).format(round(total_weight_kg), vehicle["number"], round(capacity_kg))
 
 		for row in doc.lines:
 			inward_api.add_truck(
 				supplier=row.supplier,
 				item=row.item,
 				boxes=row.qty,
-				vehicle_number=vehicle_row.vehicle_number,
+				vehicle_number=vehicle["number"],
 				purchase_order=row.purchase_order,
 				purchase_order_item=row.purchase_order_item,
 				route_plan=doc.name,

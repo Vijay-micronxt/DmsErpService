@@ -109,3 +109,9 @@ class TestSupplierWriteApi(FrappeTestCase):
 		removed = supplier_api.update_supplier(created["id"], {"bank": None})
 		self.assertIsNone(removed["bank"])
 		self.assertFalse(frappe.db.exists("Bank Account", {"party_type": "Supplier", "party": created["id"]}))
+
+	def test_supplier_msme_tick_sets_and_clears(self):
+		self.assertFalse(supplier_api.create_supplier("SW Plain Co")["msme"])
+		self.assertTrue(supplier_api.create_supplier("SW MSME Co", msme=True)["msme"])
+		self.assertFalse(supplier_api.update_supplier("SW MSME Co", {"msme": False})["msme"])
+		self.assertTrue(supplier_api.update_supplier("SW MSME Co", {"msme": "true"})["msme"])

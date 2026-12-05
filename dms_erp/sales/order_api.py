@@ -31,6 +31,7 @@ from dms_erp.catalog.utils import (
 from dms_erp.loaded import Loaded
 from dms_erp.pagination import clamp
 from dms_erp.pricing.api import get_price_for_dealer
+from dms_erp.sales import drop_ship
 from dms_erp.sales.advance import advance_status_for_order
 from dms_erp.sales.order_channel import (
 	assert_valid_channel,
@@ -109,9 +110,17 @@ def _serialize(doc, context: dict | None = None) -> dict:
 		"sourceRef": doc.custom_source_ref,
 		"channel": doc.custom_order_channel,
 		"lines": [
-			_serialize_line(row, invoiced_by_line.get(row.name, 0), context["images"].get(row.item_code, []) if batched else None)
+			{
+				**_serialize_line(row, invoiced_by_line.get(row.name, 0), context["images"].get(row.item_code, []) if batched else None),
+				# Whether the supplier sends this line to the dealer, and whether its goods have gone (by
+				# our dispatch or theirs) so it can be invoiced. See sales.drop_ship.
+				"dropShip": bool(row.delivered_by_supplier),
+				"dropShipDelivered": drop_ship.is_delivered(row),
+				"billable": doc.docstatus == 1 and drop_ship.is_billable(doc, row),
+			}
 			for row in doc.items
 		],
+		"supplyMode": drop_ship.supply_mode(doc),
 		# Server-computed only — every line's rate came from get_price_for_dealer at
 		# creation time, never a client-supplied value, so this total is trustworthy.
 		"total": doc.grand_total,
@@ -1300,6 +1309,7 @@ def advance_order_stage(
 			)
 
 	if is_cancel:
+		drop_ship.assert_order_cancellable(order)
 		from dms_erp.approvals.api import gate_authorized_action
 
 		return gate_authorized_action(
@@ -1313,6 +1323,20 @@ def advance_order_stage(
 		)
 
 	if not is_cancel:
+		mode = drop_ship.supply_mode(doc)
+		if mode == "supplier":
+			frappe.throw(
+				_("The supplier delivers the whole of {0}. Mark it delivered on its supplier delivery order.").format(order),
+				frappe.ValidationError,
+			)
+		if next_stage == "Delivered" and mode == "mixed":
+			waiting = [row.item_code for row in doc.items if row.delivered_by_supplier and not drop_ship.is_delivered(row)]
+			if waiting:
+				frappe.throw(
+					_("The supplier hasn't delivered {0} yet. Mark that supplier delivery order delivered first.").format(", ".join(waiting)),
+					frappe.ValidationError,
+				)
+
 		# Before anything is written, like the picked check below: a bad vehicle should
 		# leave the order as it was.
 		vehicle = _check_transport(doc, delivery_mode, transporter, vehicle)
@@ -1407,7 +1431,7 @@ def _assert_lines_ready_for_delivery(doc) -> None:
 	picked = set(
 		frappe.get_all("Pick Task", filters={"sales_order": doc.name, "status": "Picked"}, pluck="sales_order_item")
 	)
-	missing = [row.item_code for row in doc.items if row.name not in picked]
+	missing = [row.item_code for row in doc.items if not row.delivered_by_supplier and row.name not in picked]
 	if missing:
 		frappe.throw(
 			_("{0} has {1} not yet marked picked -- confirm picking before dispatch.").format(doc.name, ", ".join(missing)),
@@ -1535,6 +1559,7 @@ def _cancel_order_action(order: str, note: str | None = None) -> dict:
 	current = doc.custom_fulfillment_stage
 	if current in ("Delivered", "Cancelled"):
 		frappe.throw(_("Cannot move an order from {0} to Cancelled.").format(current), frappe.ValidationError)
+	drop_ship.assert_order_cancellable(order)
 
 	doc.custom_fulfillment_stage = "Cancelled"
 	doc.append("custom_stage_history", {"stage": "Cancelled", "at": now_datetime(), "by": frappe.session.user, "note": note})
@@ -1633,7 +1658,8 @@ def create_sales_invoice(order: str, qty_by_item: dict | None = None):
 	_assert_can_manage_orders()
 
 	doc = frappe.get_doc("Sales Order", order)
-	if doc.custom_fulfillment_stage not in ("Dispatched", "Delivered"):
+	billable = {row.name for row in doc.items if drop_ship.is_billable(doc, row)}
+	if not billable:
 		frappe.throw(
 			_("{0} must be Dispatched or Delivered before it can be invoiced (currently {1}).").format(
 				order, doc.custom_fulfillment_stage
@@ -1655,8 +1681,15 @@ def create_sales_invoice(order: str, qty_by_item: dict | None = None):
 
 	with as_billing_system() as user:
 		invoice = make_sales_invoice(order, ignore_permissions=True)
+		# On a part supplier-delivered order, bill only what has gone, from either side.
+		mapped = len(invoice.items)
+		invoice.items = [row for row in invoice.items if row.so_detail in billable]
 		if not invoice.items:
 			frappe.throw(_("Nothing left to invoice on {0}.").format(order), frappe.ValidationError)
+		if len(invoice.items) != mapped:
+			for index, row in enumerate(invoice.items, start=1):
+				row.idx = index
+			invoice.run_method("calculate_taxes_and_totals")
 
 		if qty_by_item:
 			for row in invoice.items:
@@ -1743,6 +1776,8 @@ def create_consolidated_sales_invoice(orders: list[str]):
 				),
 				frappe.ValidationError,
 			)
+		if any(row.delivered_by_supplier and not drop_ship.is_delivered(row) for row in d.items):
+			frappe.throw(_("{0} has items the supplier hasn't delivered yet; invoice it on its own.").format(d.name), frappe.ValidationError)
 		if _order_invoices(d.name):
 			frappe.throw(_("{0} is already invoiced.").format(d.name), frappe.ValidationError)
 

@@ -31,8 +31,9 @@ from dms_erp.catalog.dealer_catalog_api import _dealer_catalog_export_html, brow
 from dms_erp.catalog.utils import is_sellable, item_images, item_pieces_per_box, item_weight_per_box_kg
 from dms_erp.pagination import clamp
 from dms_erp.pricing.api import get_price_for_dealer
+from dms_erp.sales import drop_ship
 from dms_erp.sales import customer_po as po_files
-from dms_erp.sales import dealer_roles
+from dms_erp.sales import dealer_roles, quote_requests, shortfall
 from dms_erp.sales.dealer_api import _assert_email_available
 from dms_erp.sales.invoice_api import _has as _invoice_has
 from dms_erp.sales.invoice_api import _invoice_detail
@@ -444,6 +445,7 @@ def raise_inquiry(
 	data["orderable"] = is_visible(dealer, item)
 	for item_row in data["items"]:
 		item_row["available"] = _line_is_available(item_row["productId"], item_row["qty"], item_row["damagedStock"])
+	shortfall.notify_purchase(data["id"], _short_rows(data["items"]))
 	# BRD client request, Oct 2026: no price shown before a quotation exists --
 	# 12 Nov 2026 rebuild moved the old top-level `price` into a `prices` dict
 	# (one per line), same rule, same thing to strip here.
@@ -538,10 +540,25 @@ def raise_inquiries(items, remarks: str | None = None, customer_po: str | None =
 	for item_row in inquiry["items"]:
 		item_row["orderable"] = is_visible(dealer, item_row["productId"]) if item_row["productId"] else False
 		item_row["available"] = _line_is_available(item_row["productId"], item_row["qty"], item_row["damagedStock"])
+	shortfall.notify_purchase(inquiry["id"], _short_rows(inquiry["items"]))
 	# requestGroup kept in the response shape (now just this one Inquiry's own id)
 	# for any caller still reading it after the rebuild -- real grouping is gone,
 	# this is the whole enquiry now.
 	return {"requestGroup": inquiry["id"], "enquiry": inquiry["id"], "items": inquiry["items"]}
+
+
+def _short_rows(item_rows: list[dict]) -> list[dict]:
+	"""The enquiry lines asking for more than can be supplied now. Damaged-stock picks and custom styles
+	are not judged against regular stock."""
+	short = []
+	for row in item_rows:
+		item, asked = row.get("productId"), flt(row.get("qty"))
+		if not item or row.get("damagedStock"):
+			continue
+		available = max(_sellable_boxes_now(item), 0)
+		if available < asked:
+			short.append({"item": item, "asked": asked, "available": available})
+	return short
 
 
 def _line_is_available(item: str | None, boxes: float, damaged_stock: bool = False) -> bool:
@@ -922,9 +939,12 @@ def request_quotation(enquiry: str) -> dict:
 	terminal = {"Converted to Order", "Rejected", "Closed"}
 	if doc.linked_quotation or doc.status in terminal:
 		return {"flagged": 0}
+	first_request = not doc.dealer_requested_quote
 	doc.dealer_requested_quote = 1
 	doc.dealer_requested_quote_at = now_datetime()
 	doc.save(ignore_permissions=True)
+	if first_request:
+		_run_as_system(lambda: quote_requests.handle(doc.name))
 	return {"flagged": 1}
 
 
@@ -951,7 +971,17 @@ def _serialize_dealer_inquiry(doc, dealer: str) -> dict:
 	part) -- the enquiry detail screen (inquiries.$id.tsx) showed every item
 	with no image at all, unlike the catalog/item-detail pages."""
 	data = _serialize_inquiry(doc)
+	# Staff's unfinished quotation is not the dealer's to see.
+	data.pop("draftQuotation", None)
+	checking = (
+		bool(doc.get("factory_check_requested_at"))
+		and not doc.linked_quotation
+		and doc.status not in ("Converted to Order", "Rejected", "Closed")
+	)
 	for row, item_row in zip(doc.items, data["items"]):
+		# Boxes beyond what can be supplied today, which Purchase has been asked to check.
+		short = _short_rows([item_row]) if checking else []
+		item_row["factoryCheckBoxes"] = short[0]["asked"] - short[0]["available"] if short else 0
 		item_row["orderable"] = bool(row.item) and is_visible(dealer, row.item)
 		item_row["available"] = _line_is_available(row.item, row.qty, bool(row.get("damaged_stock")))
 		item_row["productName"] = frappe.get_cached_value("Item", row.item, "item_name") if row.item else None
@@ -1048,6 +1078,12 @@ def _dealer_order(doc) -> dict:
 	order = _serialize_order(doc)
 	for key in _INTERNAL_ORDER_KEYS:
 		order.pop(key, None)
+	# Who Pacific has deliver the goods is Pacific's own business.
+	order.pop("dropShipPurchaseOrders", None)
+	order.pop("supplyMode", None)
+	for line in order.get("lines") or []:
+		for key in ("dropShip", "dropShipDelivered", "billable"):
+			line.pop(key, None)
 	order["history"] = [{k: v for k, v in event.items() if k != "by"} for event in order.get("history") or []]
 	return dealer_roles.price_filtered(order)
 
@@ -1314,6 +1350,12 @@ def cancel_my_order(order: str, note: str | None = None) -> dict:
 	stage = doc.custom_fulfillment_stage
 	if stage in ("Delivered", "Cancelled"):
 		frappe.throw(_("Order {0} can no longer be cancelled (currently {1}).").format(order, stage), frappe.ValidationError)
+	# Said here in the dealer's terms: the staff-side refusal names the supplier's order.
+	if drop_ship.live_purchase_orders(order):
+		frappe.throw(
+			_("Delivery of {0} is already being arranged, so it can't be cancelled here. Please contact us.").format(order),
+			frappe.ValidationError,
+		)
 
 	# Client request, 12 Nov 2026 -- the self-cancel window now counts from
 	# midnight of the order's own Transaction Date (Sales Order's own name for

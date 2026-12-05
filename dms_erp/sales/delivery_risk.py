@@ -113,6 +113,7 @@ def _open_sales_order_lines_by_item() -> dict[str, list[dict]]:
 		from `tabSales Order Item` soi
 		inner join `tabSales Order` so on so.name = soi.parent
 		where so.docstatus = 1 and so.custom_fulfillment_stage not in %(closed)s
+			and ifnull(soi.delivered_by_supplier, 0) = 0
 		order by so.transaction_date asc, so.name asc
 		""",
 		{"closed": tuple(CLOSED_STAGES)},

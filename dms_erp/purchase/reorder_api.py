@@ -160,6 +160,21 @@ def _grouped_open_purchase_orders() -> dict[str, list[dict]]:
 	return grouped
 
 
+def _draft_purchase_orders() -> dict[str, str]:
+	"""Per item, the newest draft PO it is already on -- the one to review instead of raising another."""
+	rows = frappe.db.sql(
+		"""
+		select poi.item_code as item, po.name as po
+		from `tabPurchase Order Item` poi
+		inner join `tabPurchase Order` po on po.name = poi.parent
+		where po.docstatus = 0 and ifnull(po.custom_drop_ship_sales_order, '') = ''
+		order by po.creation asc
+		""",
+		as_dict=True,
+	)
+	return {r.item: r.po for r in rows}
+
+
 def _grouped_reserved_qty() -> dict[str, float]:
 	"""BRD C.4.1's "reserved" -- boxes on submitted Sales Orders that haven't left the
 	warehouse yet. Same definition sales.reservation uses for its reminders (an order holds
@@ -175,6 +190,7 @@ def _grouped_reserved_qty() -> dict[str, float]:
 		from `tabSales Order Item` soi
 		inner join `tabSales Order` so on so.name = soi.parent
 		where so.docstatus = 1 and coalesce(so.custom_fulfillment_stage, '') not in %s
+			and ifnull(soi.delivered_by_supplier, 0) = 0
 		group by soi.item_code
 		""",
 		(tuple(CLOSED_STAGES),),
@@ -310,6 +326,9 @@ def reorder_suggestions(include_healthy: bool | int | str = True):
 		)
 		for item in items
 	]
+	drafts = _draft_purchase_orders()
+	for suggestion in suggestions:
+		suggestion["draftPurchaseOrder"] = drafts.get(suggestion["productId"])
 	if not include_healthy:
 		suggestions = [s for s in suggestions if s["urgency"] != "Healthy"]
 	rank = {u: i for i, u in enumerate(URGENCY_STYLES_ORDER)}

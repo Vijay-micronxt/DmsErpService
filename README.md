@@ -310,12 +310,15 @@ can read.
 
 | Method | Notes |
 |---|---|
-| `po_api.list_purchase_orders` / `get_purchase_order` | native Purchase Order, submitted on creation; `list_purchase_orders` is paginated (`limit`/`offset`, `{items, total}`) |
-| `po_api.create_purchase_order` | write-restricted; single item line, matching the frontend's "Raise PO" flow |
+| `po_api.list_purchase_orders` / `get_purchase_order` | native Purchase Order (draft, submitted or cancelled, in `state`); `list_purchase_orders` is paginated (`limit`/`offset`, `{items, total}`) and takes `status` (Draft / Submitted / Cancelled) |
+| `po_api.create_purchase_order` | write-restricted; `lines` for several items (or `item`/`ordered_qty` for one); submits unless `submit` is false |
+| `po_api.update_draft_purchase_order` / `submit_draft_purchase_order` / `delete_draft_purchase_order` | write-restricted; plain drafts only. Amendment drafts are refused, so their approval can't be skipped |
 | `po_api.set_line_ready` | write-restricted; clamps to `[0, orderedQty]` |
 | `po_api.line_progress` | `plannedQty` from linked Inward Trucks, `receivedQty` from ERPNext's native `received_qty` |
+| `reorder_drafts.open_reorder_draft` | write-restricted; the draft PO to review for a Critical / High item (`item`), made if missing; `po` null when no supplier is known. A job every 5 minutes drafts items as they turn urgent, once per shortage |
 | `reorder_api.reorder_suggestions` | read-only; real stock/safety-stock signal today, zeroed demand signals pending Phase 5 |
 | `pickup_run_api.list_vehicle_types` / `create_vehicle_type` | paginated (`limit`/`offset`, `{items, total}`); write-restricted |
+| `pickup_planner_api.list_pickups` | Pickup Runs and Route Plans as one list for the Pickup Planner, newest first; paginated, optional `status`/`search`/`from_date`/`to_date`. Items are `{kind: "run", run}` or `{kind: "route", plan}` |
 | `pickup_run_api.list_pickup_runs` / `create_pickup_run` / `add_pickup_run_line` / `advance_pickup_run_status` | `list_pickup_runs` paginated (`limit`/`offset`, `{items, total}`), optional `supplier`/`status` filters; writes restricted |
 
 ## Sales API (Phase 5)
@@ -344,6 +347,7 @@ Manager`). Everyone reads.
 | `order_api.create_order` | write-restricted; direct Inquiry→Order (no markup) — the only other path is `convert_to_order` |
 | `order_api.advance_order_stage` | write-restricted; only the next forward stage or `Cancelled` (not after `Delivered`); entering `Picking` auto-creates Pick Tasks; entering `Dispatched` requires every line Picked and posts a real Delivery Note (stock decrement) |
 | `order_api.create_sales_invoice` | write-restricted; one per order, gated to Dispatched/Delivered; wraps ERPNext's native Sales Order→Sales Invoice mapper; carries the order's retail/bulk channel onto the invoice |
+| `drop_ship.get_drop_ship_options` / `create_drop_ship_orders` / `mark_delivered_to_dealer` | Purchase or Management; supplier delivers a whole order or some lines straight to the dealer (draft PO per supplier, then mark delivered) |
 | `picking_api.list_pick_tasks` | paginated (`limit`/`offset`, `{items, total}`); optional `order` filter |
 | `picking_api.auto_allocate` | write-restricted; allocates `min(qty, available)` from live stock across non-blocked bays |
 | `picking_api.patch_task` | write-restricted; assign picker / adjust status / batch / bay |
@@ -407,6 +411,24 @@ All under `/api/method/dms_erp.comms.api.<method>`. Most require
 | `mark_read` | staff, write-restricted | Inbound message → `Read` |
 | `webhook_inbound_message` | shared secret | middleware calls this when a dealer sends a message; creates Inbound, status `Delivered` |
 | `webhook_status_update` | shared secret | middleware calls this with a real delivery receipt for an Outbound message |
+
+## Master data sheets, MSME, pickup suggestions and quote requests
+
+| Endpoint | Notes |
+|---|---|
+| `dms_erp.sales.discounts.list_discount_presets` | One-click discount percentages (`DMS Sales Settings.discount_presets`, default `2, 3, 5`) |
+| `dms_erp.bulk_sheet_api.download_sheet(kind, missing_only)` | `kind`: `series`, `items`, `bays`; returns the .xlsx as base64 |
+| `dms_erp.bulk_sheet_api.upload_sheet(kind, check_only)` | Multipart `file`. Checks only unless `check_only` is false; all rows or none |
+| `dms_erp.purchase.pickup_run_api.suggest_pickups` | Ready material by supplier, truck or container (`DMS Purchase Settings.urgent_transport_days`, default 12) |
+| `dms_erp.sales.customer_po.set_po_follow_up(name, status, note)` | Follow-up of what a dealer PO left out |
+
+- A daily job (`dms_erp.purchase.msme.send_msme_payment_reminders`) notifies Accounts and
+  Management of unpaid bills from MSME suppliers (`msme_reminder_days`, default 30). It reads the
+  ERP's outstanding amount: a payment entered only in Tally is not seen.
+- A dealer's quote request creates a draft quotation and notifies Accounts.
+- ERPNext's `Accounts User` / `Accounts Manager` can sign in to the staff app (as finance) and edit
+  and submit quotations.
+- Deploying needs `bench --site <site> migrate` (new fields and permissions).
 
 ## Dashboard API (Phase 8)
 

@@ -363,6 +363,15 @@ POST /api/method/dms_erp.purchase.po_api.create_purchase_order
 > available-supply math (it still appears in `list_pending_po_lines`, flagged
 > `dropShip: true`).
 
+> `lines` (each `{item, ordered_qty}`) orders several items. `"submit": false` saves a
+> draft; a linked Vendor Enquiry or Reorder Plan line is only closed on submit.
+
+**`po_api.update_draft_purchase_order`** — POST — `{ po, lines, expected_ready_date, supplier, remarks }`
+(`lines` is the whole item list)
+**`po_api.submit_draft_purchase_order`** — POST — `{ po }`
+**`po_api.delete_draft_purchase_order`** — POST — `{ po }`
+All three refuse submitted, cancelled and amendment-draft orders.
+
 **`po_api.list_purchase_orders`** — GET — ⬜
 **`po_api.get_purchase_order`** — GET — ⬜
 ```
@@ -519,6 +528,30 @@ POST /api/method/dms_erp.document_api.submit_amendment     {doctype, name}
 `cancel_document` and `submit_amendment` return `{approvalRequired: true, approval}` unless the caller is Management.
 
 ---
+
+### 2.6b discounts, bulk sheets, pickup suggestions, PO follow-up
+
+- `sales.discounts.list_discount_presets()` GET → `number[]`
+- `bulk_sheet_api.download_sheet(kind: "series"|"items"|"bays", missing_only=False)` GET → `{fileName, content, rows}`
+- `bulk_sheet_api.upload_sheet(kind, check_only=True)` POST multipart `file` → `{applied, rows, created, updated, unchanged, problemCount, problems: [{row, message}]}`
+- `purchase.pickup_run_api.suggest_pickups()` GET → `{urgentDays, suggestions: [{supplier, supplierName, mode, daysLeft, neededBy, boxes, weightKg, lines}]}`
+- `sales.customer_po.list_dealer_pos(..., follow_up=None)`; `set_po_follow_up(name, status: "Open"|"Followed up"|"Not needed", note=None)` POST
+- `sales.quotation_api.submit_draft_quotation(quotation)` may now return `{approvalRequired: true, approval}` when the draft carries a discount over the threshold
+- Supplier and dealer payloads carry `msme`; staff inquiry payloads `draftQuotation`; dealer inquiry items `factoryCheckBoxes`
+
+### 2.6c supplier delivers to the dealer (`dms_erp.sales.drop_ship`)
+
+Purchase or Management.
+
+| Endpoint | Params | Does |
+|---|---|---|
+| `get_drop_ship_options` (GET) | `order` | `{dealer, address, lines: [{line, itemCode, itemName, qty, defaultSupplier, blockedReason}]}` |
+| `create_drop_ship_orders` | `order`, `lines: [{line, supplier}]`, `expected_ready_date` | one draft Purchase Order per supplier; `{purchaseOrders}` |
+| `mark_delivered_to_dealer` | `po` | marks a submitted one delivered, no stock movement; returns the Purchase Order |
+
+Orders carry `supplyMode` (`warehouse`, `supplier`, `mixed`) and per line `dropShip`,
+`dropShipDelivered`, `billable`. Purchase orders carry `dropShipDealer`, `dropShipAddress`,
+`deliversToDealer`, `deliveredToDealerOn`.
 
 ### 2.7 finance (`claims_api`, `unloading_api`)
 

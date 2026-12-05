@@ -501,7 +501,11 @@ def _apply_document_creation(doc) -> dict:
 	needed beyond this if/elif. Shared by every trigger that gates a creation
 	(Channel Override, Discount Over Price List)."""
 	payload = json.loads(doc.payload or "{}")
-	if doc.reference_doctype == "Quotation":
+	if doc.reference_doctype == "Quotation" and payload.get("action") == "submit_draft":
+		from dms_erp.sales.quotation_api import _submit_draft as create_fn
+
+		payload.pop("action")
+	elif doc.reference_doctype == "Quotation":
 		from dms_erp.sales.quotation_api import _create_quotation as create_fn
 	elif doc.reference_doctype == "Sales Order":
 		from dms_erp.sales.order_api import _create_order as create_fn

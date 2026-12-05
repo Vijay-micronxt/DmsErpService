@@ -147,3 +147,9 @@ are all known -- never overrides an explicitly supplied value, and never retrofi
 items. No Series-level mirroring yet (unlike pieces/sqft/weight per box) -- a deliberate v1 scope
 cut; items created from a Series without their own height/width still need `custom_sqft_per_box`
 set directly, same as before this existed.
+
+## Series colour/design and bulk sheets
+
+- Series carry optional colour and design fields; a new item copies whatever it was not given.
+- `dms_erp/bulk_sheet_api.py` fills in Series, item attributes and bays from Excel: blank cells keep
+  the value, one bad row applies nothing, items are never created.

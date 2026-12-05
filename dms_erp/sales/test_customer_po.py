@@ -283,3 +283,38 @@ class TestDealerPurchaseOrder(FrappeTestCase):
 		with patch.dict(sys.modules, {"pilot_assist": package, "pilot_assist.api": api, "pilot_assist.api.ai_api": old_reader}), patch.object(frappe.db, "commit", lambda *a, **k: None):
 			customer_po.run_check(self._dpo(), frappe.db.get_value(customer_po.DPO, self._dpo(), "po_file"))
 		self.assertEqual(frappe.db.get_value(customer_po.DPO, self._dpo(), "status"), "Unavailable")
+	# --- missed opportunities ------------------------------------------------------------------
+
+	def test_what_the_po_leaves_out_opens_a_follow_up_until_somebody_closes_it(self):
+		self._attach()
+		dpo = self._dpo()
+		short = json.dumps({"lines": [{"code": self.item_a, "qty": 3, "unit": "Box"}]})
+		self._run_check(dpo, short)
+		state = customer_po.dpo_state(dpo)
+		self.assertEqual(state["followUpStatus"], "Open")
+		self.assertIn("2 of 5", state["missedSummary"])
+		self.assertIn(self.item_b, state["missedSummary"])
+		self.assertIn(dpo, [r["id"] for r in customer_po.list_dealer_pos(follow_up="Open", limit=100)["items"]])
+		with self.assertRaises(frappe.ValidationError):
+			customer_po.set_po_follow_up(dpo, "Followed up")
+		closed = customer_po.set_po_follow_up(dpo, "Followed up", "Dealer will order next month")
+		self.assertEqual((closed["followUpStatus"], closed["followedUpBy"]), ("Followed up", "Administrator"))
+		self._run_check(dpo, short)  # the same gap again stays closed
+		self.assertEqual(customer_po.dpo_state(dpo)["followUpStatus"], "Followed up")
+		self._run_check(dpo, json.dumps({"lines": [{"code": self.item_a, "qty": 1, "unit": "Box"}]}))
+		self.assertEqual(customer_po.dpo_state(dpo)["followUpStatus"], "Open")
+
+	def test_a_complete_po_has_nothing_to_follow_up(self):
+		self._attach()
+		dpo = self._dpo()
+		full = [{"code": self.item_a, "qty": 5, "unit": "Box"}, {"code": self.item_b, "qty": 8, "unit": "Box"}]
+		self._run_check(dpo, json.dumps({"lines": full}))
+		self.assertFalse(customer_po.dpo_state(dpo)["followUpStatus"])
+		with self.assertRaises(frappe.ValidationError):
+			customer_po.set_po_follow_up(dpo, "Not needed", "nothing")
+
+	def test_a_dealer_cannot_set_a_follow_up(self):
+		self._attach()
+		frappe.set_user(self.dealer_user)
+		with self.assertRaises(frappe.PermissionError):
+			customer_po.set_po_follow_up(self._dpo(), "Not needed", "x")

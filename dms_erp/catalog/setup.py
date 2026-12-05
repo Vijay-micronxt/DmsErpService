@@ -258,6 +258,12 @@ frappe.ui.form.on('Item', {
 				var map = {
 					custom_size: s.size,
 					custom_finish: s.finish,
+					custom_color: s.color,
+					custom_base_colour: s.base_colour,
+					custom_colour_attribute_1: s.colour_attribute_1,
+					custom_colour_attribute_2: s.colour_attribute_2,
+					custom_design_attribute_1: s.design_attribute_1,
+					custom_design_attribute_2: s.design_attribute_2,
 					custom_pieces_per_box: s.pieces_per_box,
 					custom_sqft_per_box: s.sqft_per_box,
 					custom_weight_per_box_kg: s.weight_per_box_kg,

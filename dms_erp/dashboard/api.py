@@ -19,7 +19,7 @@ from frappe.desk.doctype.dashboard_chart.dashboard_chart import get as get_chart
 from frappe.desk.doctype.number_card.number_card import get_percentage_difference, get_result as get_card_result
 from frappe.utils import add_days
 
-from dms_erp.auth.utils import resolve_app_roles
+from dms_erp.auth.utils import resolve_app_roles, resolve_session_roles
 from dms_erp.finance.claims_api import claim_summary
 from dms_erp.pricing.api import get_dealer_price
 from dms_erp.purchase import po_api
@@ -34,7 +34,7 @@ SALES_READ_ROLES = {"DMS Sales", "DMS Management", "System Manager"}
 WAREHOUSE_READ_ROLES = {"DMS Warehouse", "DMS Management", "System Manager"}
 PURCHASE_READ_ROLES = {"DMS Purchase", "DMS Management", "System Manager"}
 MANAGEMENT_READ_ROLES = {"DMS Management", "System Manager"}
-FINANCE_READ_ROLES = {"DMS Finance", "DMS Management", "System Manager"}
+FINANCE_READ_ROLES = {"DMS Finance", "DMS Management", "System Manager", "Accounts User", "Accounts Manager"}
 
 
 def _assert_role(allowed: set, message: str):
@@ -494,7 +494,7 @@ def _resolve_dashboard_roles(user_roles) -> list[str]:
 		return app_roles
 	if "System Manager" in set(user_roles):
 		return ["management"]
-	return []
+	return resolve_session_roles(user_roles)
 
 
 def _number_card_widget(card_link) -> dict | None:

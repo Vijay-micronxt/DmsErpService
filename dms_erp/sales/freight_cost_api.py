@@ -26,7 +26,7 @@ from dms_erp.pagination import clamp
 REFERENCE_MONTHS = 6
 TRANSPORT_TYPES = ("Truck", "Container")
 FREIGHT_WRITE_ROLES = {"DMS Management", "DMS Purchase", "System Manager"}
-FREIGHT_READ_ROLES = FREIGHT_WRITE_ROLES | {"DMS Sales", "DMS Warehouse"}
+FREIGHT_READ_ROLES = FREIGHT_WRITE_ROLES | {"DMS Sales", "DMS Warehouse", "Accounts User", "Accounts Manager"}
 
 
 def _assert_role(roles: set[str], message: str):

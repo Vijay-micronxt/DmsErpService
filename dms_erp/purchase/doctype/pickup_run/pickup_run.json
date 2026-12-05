@@ -10,6 +10,7 @@
   "vehicle_type",
   "transporter_vehicle",
   "vehicle_number",
+  "driver",
   "column_break_1",
   "scheduled_date",
   "status",
@@ -43,6 +44,12 @@
    "fieldname": "vehicle_number",
    "fieldtype": "Data",
    "label": "Vehicle Number"
+  },
+  {
+   "fieldname": "driver",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Driver"
   },
   {
    "fieldname": "column_break_1",
@@ -83,7 +90,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-09-01 00:00:00.000000",
+ "modified": "2026-12-05 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "Pickup Run",

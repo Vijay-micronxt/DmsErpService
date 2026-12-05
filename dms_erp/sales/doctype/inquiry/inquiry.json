@@ -19,6 +19,7 @@
   "follow_up_date",
   "dealer_requested_quote",
   "dealer_requested_quote_at",
+  "factory_check_requested_at",
   "column_break_2",
   "assigned_to",
   "whatsapp_replied",
@@ -121,6 +122,14 @@
    "depends_on": "eval:doc.dealer_requested_quote"
   },
   {
+   "description": "When Purchase was asked to check with the factory for the boxes this enquiry asks for beyond what is in stock.",
+   "fieldname": "factory_check_requested_at",
+   "fieldtype": "Datetime",
+   "label": "Factory Check Requested At",
+   "no_copy": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "column_break_2",
    "fieldtype": "Column Break"
   },
@@ -193,7 +202,7 @@
    "link_fieldname": "inquiry"
   }
  ],
- "modified": "2026-12-03 22:00:00.000000",
+ "modified": "2026-12-05 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "Inquiry",

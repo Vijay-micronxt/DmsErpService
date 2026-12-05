@@ -108,6 +108,18 @@ class TestPickupRunApi(FrappeTestCase):
 		self.assertEqual(run["totalBoxes"], 200)
 		self.assertEqual(run["lines"][0]["item"], self.item)
 
+	def test_the_driver_is_saved_and_searchable(self):
+		line = self._ready_line(ready_qty=400)
+		run = pickup_run_api.create_pickup_run(
+			supplier=self.supplier,
+			vehicle_type=self.big_truck["id"],
+			lines=[{"purchase_order_item": line, "qty": 10}],
+			driver="  Zzyx Driver  ",
+		)
+		self.assertEqual(pickup_run_api.get_pickup_run(run["id"])["driver"], "Zzyx Driver")
+		found = pickup_run_api.list_pickup_runs(search="zzyx")
+		self.assertIn(run["id"], {r["id"] for r in found["items"]})
+
 	def test_pickup_run_line_carries_the_items_weight(self):
 		frappe.db.set_value("Item", self.item, "custom_weight_per_box_kg", 28)
 		line = self._ready_line(ready_qty=400)
@@ -287,3 +299,22 @@ class TestPickupRunApi(FrappeTestCase):
 		drop_ship_line = self._ready_line(ready_qty=200, drop_ship_sales_order=so["id"])
 		with self.assertRaises(frappe.ValidationError):
 			pickup_run_api.add_pickup_run_line(run["id"], drop_ship_line, 50)
+
+	def test_transport_is_a_truck_when_needed_soon_and_a_container_otherwise(self):
+		mode = pickup_run_api.transport_mode_for
+		self.assertEqual([mode(-3, 12), mode(11, 12), mode(12, 12), mode(None, 12)], ["Truck", "Truck", "Container", None])
+
+	def test_ready_material_is_suggested_by_supplier_and_urgency(self):
+		supplier = make_supplier("Pickup Suggestion Supplier")
+		later = self._ready_line(supplier=supplier, ready_qty=100)
+		soon = self._ready_line(supplier=supplier, ready_qty=40)
+		frappe.db.set_value("Purchase Order Item", soon, "schedule_date", add_days(today(), 3))
+		frappe.db.set_value("Purchase Order Item", later, "schedule_date", add_days(today(), 40))
+		result = pickup_run_api.suggest_pickups()
+		mine = [g for g in result["suggestions"] if g["supplier"] == supplier]
+		self.assertEqual([(g["mode"], g["boxes"], g["daysLeft"]) for g in mine], [("Truck", 40, 3), ("Container", 100, 40)])
+		self.assertEqual(mine[0]["lines"][0]["line"], soon)
+		frappe.db.set_single_value("DMS Purchase Settings", "urgent_transport_days", 50)
+		mine = [g for g in pickup_run_api.suggest_pickups()["suggestions"] if g["supplier"] == supplier]
+		self.assertEqual([(g["mode"], g["boxes"]) for g in mine], [("Truck", 140)])
+		frappe.db.set_single_value("DMS Purchase Settings", "urgent_transport_days", 0)

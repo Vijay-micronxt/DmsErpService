@@ -323,6 +323,7 @@ def run_check(dpo: str, file: str) -> None:
 		"flag_count": len(result["flags"]),
 		"checked_on": now_datetime(),
 	}
+	updates.update(_follow_up_updates(dpo, result))
 	# What was read off the PO fills what staff have not already typed -- never overwrites it.
 	row = frappe.db.get_value(DPO, dpo, ["customer_po_number", "po_date"], as_dict=True)
 	if not row.customer_po_number and result.get("poNumber"):
@@ -332,6 +333,32 @@ def run_check(dpo: str, file: str) -> None:
 			updates["po_date"] = getdate(result["poDate"])
 	frappe.db.set_value(DPO, dpo, updates, update_modified=False)
 	frappe.db.commit()
+
+
+def missed_lines(flags: list[dict]) -> list[str]:
+	"""The part of an enquiry the PO does not order: an item left out, or fewer boxes of it. Pure.
+	More boxes, extra items and rows that could not be read are not missed business."""
+	out = []
+	for flag in flags:
+		if flag.get("type") == "missing":
+			out.append(f"{flag['item']}: {flt(flag['inquiryQty']):g} box(es) not on the PO")
+		elif flag.get("type") == "qty_diff" and flt(flag["poQty"]) < flt(flag["inquiryQty"]):
+			out.append(f"{flag['item']}: {flt(flag['inquiryQty']) - flt(flag['poQty']):g} of {flt(flag['inquiryQty']):g} box(es) not ordered")
+	return out
+
+
+def _follow_up_updates(dpo: str, result: dict) -> dict:
+	"""Opens, refreshes or clears the follow-up after a check. A follow-up somebody has already closed
+	stays closed unless a re-check finds something different is missing."""
+	if result["status"] == "Unavailable":
+		return {}  # the PO was not read: that says nothing about what was missed
+	summary = "\n".join(missed_lines(result["flags"]))
+	row = frappe.db.get_value(DPO, dpo, ["follow_up_status", "missed_summary"], as_dict=True)
+	if not summary:
+		return {"follow_up_status": None, "missed_summary": None} if row.follow_up_status == "Open" else {}
+	if row.follow_up_status in ("Followed up", "Not needed") and row.missed_summary == summary:
+		return {}
+	return {"follow_up_status": "Open", "missed_summary": summary, "followed_up_by": None, "followed_up_on": None}
 
 
 def _summary(result: dict) -> str:
@@ -561,7 +588,8 @@ def dpo_state(dpo: str) -> dict:
 		DPO,
 		dpo,
 		["dealer", "dealer_name", "customer_po_number", "po_date", "inquiry", "quotation", "sales_order", "po_file", "file_name", "status",
-		 "check_result", "attached_by", "attached_on", "reviewed_by", "reviewed_on", "flag_count", "check_summary"],
+		 "check_result", "attached_by", "attached_on", "reviewed_by", "reviewed_on", "flag_count", "check_summary",
+		 "follow_up_status", "missed_summary", "follow_up_note", "followed_up_by", "followed_up_on"],
 		as_dict=True,
 	)
 	if not row:
@@ -593,6 +621,11 @@ def dpo_state(dpo: str) -> dict:
 		"flagCount": row.flag_count or 0,
 		"summary": row.check_summary,
 		"result": result if file_name else None,
+		"followUpStatus": row.follow_up_status or None,
+		"missedSummary": row.missed_summary,
+		"followUpNote": row.follow_up_note,
+		"followedUpBy": row.followed_up_by,
+		"followedUpOn": str(row.followed_up_on) if row.followed_up_on else None,
 	}
 
 
@@ -644,6 +677,7 @@ def list_dealer_pos(
 	dealer: str | None = None,
 	limit: int = 25,
 	offset: int = 0,
+	follow_up: str | None = None,
 ):
 	"""Every Dealer Purchase Order, newest first. `search` matches the dealer's name, the PO number, the
 	file name and the linked inquiry / quotation / order ids."""
@@ -657,6 +691,8 @@ def list_dealer_pos(
 		filters["status"] = status
 	if dealer:
 		filters["dealer"] = dealer
+	if follow_up:
+		filters["follow_up_status"] = follow_up
 	or_filters = None
 	if search and search.strip():
 		like = f"%{search.strip()}%"
@@ -666,7 +702,7 @@ def list_dealer_pos(
 		DPO,
 		filters=filters,
 		or_filters=or_filters,
-		fields=["name", "dealer", "dealer_name", "customer_po_number", "po_date", "file_name", "status", "inquiry", "quotation", "sales_order", "attached_on", "flag_count"],
+		fields=["name", "dealer", "dealer_name", "customer_po_number", "po_date", "file_name", "status", "inquiry", "quotation", "sales_order", "attached_on", "flag_count", "follow_up_status", "missed_summary"],
 		order_by="creation desc",
 		limit_start=offset,
 		limit_page_length=limit,
@@ -677,6 +713,7 @@ def list_dealer_pos(
 			"poDate": str(r.po_date) if r.po_date else None, "fileName": r.file_name, "status": r.status,
 			"inquiry": r.inquiry, "quotation": r.quotation, "salesOrder": r.sales_order,
 			"attachedOn": str(r.attached_on) if r.attached_on else None, "flagCount": r.flag_count or 0,
+			"followUpStatus": r.follow_up_status or None, "missedSummary": r.missed_summary,
 		}
 		for r in rows
 	]
@@ -781,4 +818,29 @@ def review_dealer_po(name: str):
 	if not frappe.db.get_value(DPO, name, "po_file"):
 		frappe.throw(_("No file is attached to {0}.").format(name), frappe.ValidationError)
 	frappe.db.set_value(DPO, name, {"status": "Reviewed", "reviewed_by": frappe.session.user, "reviewed_on": now_datetime()}, update_modified=False)
+	return dpo_state(name)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_po_follow_up(name: str, status: str, note: str | None = None):
+	"""Records what came of chasing the part of an enquiry the PO left out."""
+	_assert_can_write()
+	if status not in ("Open", "Followed up", "Not needed"):
+		frappe.throw(_("Invalid follow-up status: {0}").format(status), frappe.ValidationError)
+	if not frappe.db.get_value(DPO, name, "follow_up_status"):
+		frappe.throw(_("{0} has nothing missed to follow up.").format(name), frappe.ValidationError)
+	note = (note or "").strip()
+	if status != "Open" and not note:
+		frappe.throw(_("Add a short note on what came of it."), frappe.ValidationError)
+	closed = status != "Open"
+	frappe.db.set_value(
+		DPO,
+		name,
+		{
+			"follow_up_status": status,
+			"follow_up_note": note or None,
+			"followed_up_by": frappe.session.user if closed else None,
+			"followed_up_on": now_datetime() if closed else None,
+		},
+	)
 	return dpo_state(name)

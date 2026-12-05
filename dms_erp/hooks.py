@@ -101,6 +101,16 @@ doc_events = {
 		# gets its file linked onto it (see sales.customer_po).
 		"after_insert": "dms_erp.sales.customer_po.link_po_to_order",
 	},
+	# Drop shipping: an order line belongs to the supplier for as long as a live purchase order carries
+	# it, however that order was changed (sales/drop_ship.py).
+	"Purchase Order": {
+		"validate": "dms_erp.sales.drop_ship.on_po_validate",
+		"before_cancel": "dms_erp.sales.drop_ship.before_po_cancel",
+		"on_update": "dms_erp.sales.drop_ship.on_po_change",
+		"on_submit": "dms_erp.sales.drop_ship.on_po_change",
+		"on_cancel": "dms_erp.sales.drop_ship.on_po_change",
+		"after_delete": "dms_erp.sales.drop_ship.on_po_change",
+	},
 	# Any stock movement makes warehouse.utils.list_stock_lots_cached stale.
 	"Stock Ledger Entry": {
 		"after_insert": "dms_erp.warehouse.utils.clear_stock_lots_cache",
@@ -133,12 +143,17 @@ doc_events = {
 default_log_clearing_doctypes = {"Tally Sync Log": 90}
 
 scheduler_events = {
+	"cron": {
+		# Drafts a purchase order soon after an item turns Critical or High (purchase/reorder_drafts.py).
+		"*/5 * * * *": ["dms_erp.purchase.reorder_drafts.create_urgent_reorder_drafts"],
+	},
 	"daily": [
 		"dms_erp.purchase.reorder_api.notify_reorder_review",
 		"dms_erp.pricing.dealer_classification.recompute_dealer_classifications",
 		"dms_erp.catalog.withdrawal_api.evaluate_product_withdrawals",
 		"dms_erp.catalog.sample_api.send_display_monitoring_reminders",
 		"dms_erp.purchase.po_api.flag_overdue_unpaid_pos",
+		"dms_erp.purchase.msme.send_msme_payment_reminders",
 		# MOM §3.7 -- 3-month dealer inactivity flag + notification (sales/dealer_activity.py).
 		"dms_erp.sales.dealer_activity.flag_inactive_dealers",
 		# ISS-2026-00635 -- day-20 reminder / past-21-days review flag on open Sales Orders.

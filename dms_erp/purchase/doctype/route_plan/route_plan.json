@@ -9,6 +9,9 @@
   "transporter",
   "transporter_vehicle",
   "vehicle_kind",
+  "vehicle_type",
+  "vehicle_number",
+  "driver",
   "column_break_1",
   "scheduled_date",
   "status",
@@ -29,15 +32,13 @@
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Transporter",
-   "options": "Transporter",
-   "reqd": 1
+   "options": "Transporter"
   },
   {
    "description": "Transporter Vehicle (row name) -- stored the same way Pickup Run Item.purchase_order_item references a child-table row, since Transporter Vehicle isn't a real Link target.",
    "fieldname": "transporter_vehicle",
    "fieldtype": "Data",
-   "label": "Transporter Vehicle (row name)",
-   "reqd": 1
+   "label": "Transporter Vehicle (row name)"
   },
   {
    "description": "Snapshot of the chosen Transporter Vehicle row's own vehicle_type (e.g. Truck/Container) at booking time, so a later edit to the fleet master doesn't rewrite this plan's own record.",
@@ -45,6 +46,23 @@
    "fieldtype": "Data",
    "label": "Vehicle Kind",
    "read_only": 1
+  },
+  {
+   "description": "Used when the truck is not a registered transporter vehicle.",
+   "fieldname": "vehicle_type",
+   "fieldtype": "Data",
+   "label": "Vehicle Type"
+  },
+  {
+   "fieldname": "vehicle_number",
+   "fieldtype": "Data",
+   "label": "Vehicle Number"
+  },
+  {
+   "fieldname": "driver",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Driver"
   },
   {
    "fieldname": "column_break_1",
@@ -130,7 +148,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-04 21:00:00.000000",
+ "modified": "2026-12-05 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "Route Plan",

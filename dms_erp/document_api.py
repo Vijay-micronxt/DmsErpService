@@ -131,7 +131,7 @@ def _blockers(doctype: str, name: str) -> list[dict]:
 		# A draft invoice too: once the order is cancelled it could never be submitted.
 		for row in frappe.get_all("Sales Invoice Item", filters={"sales_order": name, "docstatus": 0}, fields=["parent"], order_by=None):
 			found.add(("Sales Invoice", row.parent))
-		for other in frappe.get_all("Purchase Order", filters={"custom_drop_ship_sales_order": name, "docstatus": 1}, pluck="name"):
+		for other in frappe.get_all("Purchase Order", filters={"custom_drop_ship_sales_order": name, "docstatus": ["!=", 2]}, pluck="name"):
 			found.add(("Purchase Order", other))
 
 	if doctype == "Purchase Order":

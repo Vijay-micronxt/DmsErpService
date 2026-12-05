@@ -28,7 +28,14 @@
   "checked_on",
   "column_break_check",
   "check_summary",
-  "check_result"
+  "check_result",
+  "section_follow_up",
+  "follow_up_status",
+  "missed_summary",
+  "column_break_follow_up",
+  "follow_up_note",
+  "followed_up_by",
+  "followed_up_on"
  ],
  "fields": [
   {
@@ -185,11 +192,52 @@
    "hidden": 1,
    "label": "Check Result",
    "read_only": 1
+  },
+  {
+   "fieldname": "section_follow_up",
+   "fieldtype": "Section Break",
+   "label": "Missed Opportunity"
+  },
+  {
+   "fieldname": "follow_up_status",
+   "fieldtype": "Select",
+   "label": "Follow-up Status",
+   "options": "\nOpen\nFollowed up\nNot needed",
+   "in_standard_filter": 1,
+   "description": "Opened when the PO asks for less than was enquired for: an item left out, or a lower quantity."
+  },
+  {
+   "fieldname": "missed_summary",
+   "fieldtype": "Small Text",
+   "label": "Not Ordered",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_follow_up",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "follow_up_note",
+   "fieldtype": "Small Text",
+   "label": "Follow-up Note"
+  },
+  {
+   "fieldname": "followed_up_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "Followed Up By",
+   "read_only": 1
+  },
+  {
+   "fieldname": "followed_up_on",
+   "fieldtype": "Datetime",
+   "label": "Followed Up On",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-20 10:00:00.000000",
+ "modified": "2026-12-05 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "Dealer Purchase Order",

@@ -14,7 +14,7 @@ from html import escape as _esc
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, getdate, today
+from frappe.utils import add_days, cint, getdate, today
 
 from dms_erp.catalog.utils import SQFT_TO_SQM, item_default_supplier, item_weight_per_box_kg
 from dms_erp.loaded import Loaded, fetch_rows
@@ -50,6 +50,8 @@ def _serialize_line(row) -> dict:
 		"itemName": item.item_name,
 		"orderedQty": row.qty,
 		"readyQty": row.custom_ready_qty or 0,
+		# ERPNext fills received_qty on a supplier-delivered line the moment it is saved; nothing has
+		# reached anyone until the order is marked delivered (see _serialize).
 		"receivedQty": row.received_qty or 0,
 		"weightPerBoxKg": weight_per_box_kg,
 		"totalWeightKg": (weight_per_box_kg or 0) * row.qty if weight_per_box_kg is not None else None,
@@ -62,12 +64,22 @@ def _serialize_line(row) -> dict:
 	}
 
 
+# In docstatus order.
+_STATES = ("Draft", "Submitted", "Cancelled")
+
+
 def _serialize(doc) -> dict:
+	drop_ship = bool(doc.custom_drop_ship_sales_order)
+	delivered_on = doc.custom_delivered_to_dealer_on
+	lines = [_serialize_line(row) for row in doc.items]
+	for line, row in zip(lines, doc.items):
+		if row.delivered_by_supplier and not delivered_on:
+			line["receivedQty"] = 0
 	return {
 		"id": doc.name,
 		"number": doc.name,
 		# Cancelled orders and unsubmitted amendments stay listed, marked, so they can be amended.
-		"state": ("Draft", "Submitted", "Cancelled")[doc.docstatus or 0],
+		"state": _STATES[doc.docstatus or 0],
 		"amendedFrom": doc.amended_from,
 		"date": doc.transaction_date,
 		"supplier": doc.supplier,
@@ -79,11 +91,16 @@ def _serialize(doc) -> dict:
 		"dropShipSalesOrder": doc.custom_drop_ship_sales_order,
 		"customerBillingAddress": doc.custom_customer_billing_address,
 		"customerShippingAddress": doc.custom_customer_shipping_address,
+		"dropShipDealer": doc.customer_name if drop_ship else None,
+		"dropShipAddress": doc.shipping_address_display if drop_ship else None,
+		# Raised against particular order lines, so "delivered to dealer" can be recorded on it.
+		"deliversToDealer": drop_ship and any(row.delivered_by_supplier for row in doc.items),
+		"deliveredToDealerOn": delivered_on,
 		# Client requirement 8.4 -- see custom_payment_status's own field description
 		# in purchase/setup.py for why this is manually set rather than derived.
 		"paymentStatus": doc.custom_payment_status or "Unpaid",
 		"paidOn": doc.custom_paid_on,
-		"lines": [_serialize_line(row) for row in doc.items],
+		"lines": lines,
 	}
 
 
@@ -101,10 +118,13 @@ _PO_FIELDS = [
 	"custom_drop_ship_sales_order",
 	"custom_customer_billing_address",
 	"custom_customer_shipping_address",
+	"customer_name",
+	"shipping_address_display",
+	"custom_delivered_to_dealer_on",
 	"custom_payment_status",
 	"custom_paid_on",
 ]
-_PO_ITEM_FIELDS = ["parent", "name", "item_code", "qty", "custom_ready_qty", "received_qty"]
+_PO_ITEM_FIELDS = ["parent", "name", "item_code", "qty", "custom_ready_qty", "received_qty", "delivered_by_supplier"]
 
 
 def _purchase_orders_by_name(names: list[str]) -> list[Loaded]:
@@ -130,12 +150,18 @@ def list_purchase_orders(
 	payment_status: str | None = None,
 	from_date: str | None = None,
 	to_date: str | None = None,
+	status: str | None = None,
 ):
-	"""One page of purchase orders with every filter applied here: payment status (Paid / Unpaid,
+	"""One page of purchase orders with every filter applied here: status (Draft / Submitted /
+	Cancelled), payment status (Paid / Unpaid,
 	where a PO with none recorded counts as Unpaid), the order date range, and search over the PO
 	number, the supplier (id or name) and any item on it."""
 	limit, offset = clamp(limit, offset)
 	filters = {}
+	if status:
+		if status not in _STATES:
+			frappe.throw(_("Status must be one of {0}.").format(", ".join(_STATES)), frappe.ValidationError)
+		filters["docstatus"] = _STATES.index(status)
 	if payment_status:
 		filters["custom_payment_status"] = payment_status if payment_status == "Paid" else ["in", ["Unpaid", ""]]
 	date_range_filter(filters, "transaction_date", from_date, to_date)
@@ -166,38 +192,7 @@ def get_purchase_order(po: str):
 	return _serialize(frappe.get_doc("Purchase Order", po))
 
 
-@frappe.whitelist(methods=["POST"])
-def create_purchase_order(
-	item: str | None = None,
-	ordered_qty: float | None = None,
-	expected_ready_date=None,
-	supplier: str | None = None,
-	remarks: str | None = None,
-	source_inquiry: str | None = None,
-	lines: list[dict] | None = None,
-	vendor_enquiry: str | None = None,
-	reorder_plan: str | None = None,
-	drop_ship_sales_order: str | None = None,
-):
-	"""BRD C.3.1's "item-wise, multi-item" order pattern applies equally to a PO --
-	ERPNext's own Purchase Order was never single-item, only this API's original
-	shape was. `lines` (each `{item, qty, expected_ready_date?}`) is the multi-item
-	path; the single `item`/`ordered_qty`/`expected_ready_date` kwargs remain as a
-	shorthand for the common one-item case and every existing caller, translated
-	into a single-row `lines` list internally so both paths share one code path.
-
-	BRD C.3.3 -- `drop_ship_sales_order` marks this PO as shipping straight from
-	the supplier to the end customer (never into this app's own warehouse stock).
-	No item/qty cross-check against that Sales Order, same as vendor_enquiry/
-	reorder_plan above -- a drop-ship arrangement can legitimately have a
-	different pack breakdown."""
-	_assert_can_manage_purchase()
-
-	if not lines:
-		if not item or not ordered_qty or not expected_ready_date:
-			frappe.throw(_("item, ordered_qty and expected_ready_date are required when lines isn't given."), frappe.ValidationError)
-		lines = [{"item": item, "ordered_qty": ordered_qty, "expected_ready_date": expected_ready_date}]
-
+def _po_lines(lines: list[dict], expected_ready_date) -> list[dict]:
 	po_lines = []
 	for line in lines:
 		line_item = line.get("item")
@@ -222,6 +217,146 @@ def create_purchase_order(
 				"weight_uom": "Kg",
 			}
 		)
+	return po_lines
+
+
+def _submit(po):
+	"""Submits an order and closes the loops it answers. These wait for submission: a draft may never
+	be placed, so it must not close an enquiry or mark a reorder line as ordered."""
+	po.flags.ignore_permissions = True
+	po.submit()
+
+	if po.custom_vendor_enquiry:
+		# BRD C.4.2 -- closes the enquiry's own loop back to the PO it produced,
+		# same pattern inquiry_api.create_order already uses for the Inquiry
+		# ("Mapped to PO") -- not left as a dangling "Responded" row forever.
+		frappe.db.set_value("Vendor Enquiry", po.custom_vendor_enquiry, {"status": "Closed", "purchase_order": po.name})
+
+	if po.custom_reorder_plan:
+		# BRD C.4.1 -- "the team reviews the auto-generated plan and adjusts
+		# quantity... before creating POs": tag every plan line this PO actually
+		# covers, so the review screen can show which lines are already actioned.
+		for plan_item_name in frappe.get_all(
+			"Reorder Plan Item",
+			filters={"parent": po.custom_reorder_plan, "item": ["in", [row.item_code for row in po.items]]},
+			pluck="name",
+		):
+			frappe.db.set_value("Reorder Plan Item", plan_item_name, "purchase_order", po.name)
+
+
+def _load_draft(po: str):
+	"""A draft this screen may change. An amendment is a draft too, but it goes through
+	document_api, where submitting it needs Management's approval."""
+	doc = frappe.get_doc("Purchase Order", po)
+	if doc.docstatus != 0:
+		frappe.throw(_("{0} is not a draft.").format(po), frappe.ValidationError)
+	if doc.amended_from:
+		frappe.throw(_("{0} is an amendment: edit and submit it from its Amendment panel.").format(po), frappe.ValidationError)
+	return doc
+
+
+@frappe.whitelist(methods=["POST"])
+def update_draft_purchase_order(po: str, lines: list[dict], expected_ready_date, supplier: str, remarks: str | None = None):
+	"""`lines` is the whole item list. An item already on the draft keeps its row, so a rate or
+	warehouse set on it in Desk survives -- unless the supplier changed, when every row is rebuilt
+	because the old rates were the old supplier's."""
+	_assert_can_manage_purchase()
+	doc = _load_draft(po)
+	if not lines or not supplier or not expected_ready_date:
+		frappe.throw(_("At least one item, the supplier and the expected ready date are required."), frappe.ValidationError)
+
+	wanted = _po_lines(lines, expected_ready_date)
+	if any(row.delivered_by_supplier for row in doc.items):
+		# Its lines stand for particular lines of the dealer's order.
+		asked = sorted((line["item_code"], float(line["qty"])) for line in wanted)
+		if supplier != doc.supplier or asked != sorted((row.item_code, float(row.qty)) for row in doc.items):
+			frappe.throw(
+				_("The supplier, items and quantities of a supplier delivery order follow the dealer's order. Delete this draft and raise it again to change them."),
+				frappe.ValidationError,
+			)
+	if supplier != doc.supplier:
+		doc.supplier = supplier
+		for field in ("supplier_name", "supplier_address", "address_display", "contact_person", "contact_display", "contact_mobile", "contact_email"):
+			doc.set(field, None)
+		existing = {}
+	else:
+		existing = {}
+		for row in doc.items:
+			existing.setdefault(row.item_code, []).append(row)
+	rows = []
+	for line in wanted:
+		matches = existing.get(line["item_code"])
+		if matches:
+			row = matches.pop(0)
+			row.qty, row.schedule_date = line["qty"], line["schedule_date"]
+		else:
+			row = doc.append("items", line)
+		rows.append(row)
+	doc.set("items", rows)
+	for index, row in enumerate(doc.items, start=1):
+		row.idx = index
+	doc.schedule_date = expected_ready_date
+	doc.custom_remarks = remarks
+	# Rebuilt from the new total; the saved one still adds up to the old amount.
+	doc.set("payment_schedule", [])
+	doc.run_method("set_missing_values")
+	doc.run_method("calculate_taxes_and_totals")
+	doc.save(ignore_permissions=True)
+	return _serialize(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def submit_draft_purchase_order(po: str):
+	_assert_can_manage_purchase()
+	doc = _load_draft(po)
+	_submit(doc)
+	return _serialize(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_draft_purchase_order(po: str):
+	_assert_can_manage_purchase()
+	_load_draft(po)
+	frappe.delete_doc("Purchase Order", po, ignore_permissions=True)
+	return {"deleted": po}
+
+
+@frappe.whitelist(methods=["POST"])
+def create_purchase_order(
+	item: str | None = None,
+	ordered_qty: float | None = None,
+	expected_ready_date=None,
+	supplier: str | None = None,
+	remarks: str | None = None,
+	source_inquiry: str | None = None,
+	lines: list[dict] | None = None,
+	vendor_enquiry: str | None = None,
+	reorder_plan: str | None = None,
+	drop_ship_sales_order: str | None = None,
+	submit: bool = True,
+):
+	"""`submit` false saves a draft, which nothing downstream counts until submit_draft_purchase_order.
+
+	BRD C.3.1's "item-wise, multi-item" order pattern applies equally to a PO --
+	ERPNext's own Purchase Order was never single-item, only this API's original
+	shape was. `lines` (each `{item, qty, expected_ready_date?}`) is the multi-item
+	path; the single `item`/`ordered_qty`/`expected_ready_date` kwargs remain as a
+	shorthand for the common one-item case and every existing caller, translated
+	into a single-row `lines` list internally so both paths share one code path.
+
+	BRD C.3.3 -- `drop_ship_sales_order` marks this PO as shipping straight from
+	the supplier to the end customer (never into this app's own warehouse stock).
+	No item/qty cross-check against that Sales Order, same as vendor_enquiry/
+	reorder_plan above -- a drop-ship arrangement can legitimately have a
+	different pack breakdown."""
+	_assert_can_manage_purchase()
+
+	if not lines:
+		if not item or not ordered_qty or not expected_ready_date:
+			frappe.throw(_("item, ordered_qty and expected_ready_date are required when lines isn't given."), frappe.ValidationError)
+		lines = [{"item": item, "ordered_qty": ordered_qty, "expected_ready_date": expected_ready_date}]
+
+	po_lines = _po_lines(lines, expected_ready_date)
 
 	# BRD D.2 -- fall back to the first line's own default supplier (its Series'
 	# supplier, unless the item overrides it) when the caller doesn't name one
@@ -271,26 +406,8 @@ def create_purchase_order(
 		}
 	)
 	po.insert(ignore_permissions=True)
-	po.submit()
-
-	if vendor_enquiry:
-		# BRD C.4.2 -- closes the enquiry's own loop back to the PO it produced,
-		# same pattern inquiry_api.create_order already uses for the Inquiry
-		# ("Mapped to PO") -- not left as a dangling "Responded" row forever.
-		frappe.db.set_value("Vendor Enquiry", vendor_enquiry, {"status": "Closed", "purchase_order": po.name})
-
-	if reorder_plan:
-		# BRD C.4.1 -- "the team reviews the auto-generated plan and adjusts
-		# quantity... before creating POs": tag every plan line this PO actually
-		# covers, so the review screen can show which lines are already actioned.
-		item_codes = {ln["item_code"] for ln in po_lines}
-		plan_item_names = frappe.get_all(
-			"Reorder Plan Item",
-			filters={"parent": reorder_plan, "item": ["in", list(item_codes)]},
-			pluck="name",
-		)
-		for plan_item_name in plan_item_names:
-			frappe.db.set_value("Reorder Plan Item", plan_item_name, "purchase_order", po.name)
+	if cint(submit):
+		_submit(po)
 
 	return _serialize(po)
 
@@ -395,7 +512,9 @@ def list_pending_po_lines() -> list[dict]:
 		"""
 		select poi.name as line, poi.parent as po, po.supplier as supplier,
 			po.schedule_date as expected_ready_date, poi.item_code as item_code,
-			poi.qty as ordered_qty, coalesce(poi.received_qty, 0) as received_qty,
+			poi.qty as ordered_qty,
+			case when poi.delivered_by_supplier = 1 and po.custom_delivered_to_dealer_on is null and po.status != 'Delivered'
+				then 0 else coalesce(poi.received_qty, 0) end as received_qty,
 			po.custom_drop_ship_sales_order as drop_ship_sales_order
 		from `tabPurchase Order Item` poi
 		inner join `tabPurchase Order` po on po.name = poi.parent

@@ -772,6 +772,16 @@ def create_product(
 	# explicitly supplied sqft_per_box.
 	sqft_per_box = sqft_per_box or derive_sqft_per_box(height_mm, width_mm, pieces_per_box) or 0
 
+	# Descriptive attributes the caller left empty come from the Series, like finish above.
+	series_doc = frappe.get_cached_doc("Product Series", series_ref)
+	size = size or series_doc.get("size")
+	color = color or series_doc.get("color")
+	base_colour = base_colour or series_doc.get("base_colour")
+	colour_attribute_1 = colour_attribute_1 or series_doc.get("colour_attribute_1")
+	colour_attribute_2 = colour_attribute_2 or series_doc.get("colour_attribute_2")
+	design_attribute_1 = design_attribute_1 or series_doc.get("design_attribute_1")
+	design_attribute_2 = design_attribute_2 or series_doc.get("design_attribute_2")
+
 	item = frappe.get_doc(
 		{
 			"doctype": "Item",
