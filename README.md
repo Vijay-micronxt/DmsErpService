@@ -268,6 +268,7 @@ everyone can read.
 | `dms_erp.pricing.api.list_price_records` / `get_price_record` | landing cost + suggested price computed on the fly, never stored; `list_price_records` is paginated (`limit`/`offset`, `{items, total}`) |
 | `dms_erp.pricing.api.save_cost_inputs` | write-restricted; creates the proposal if the item has none yet |
 | `dms_erp.pricing.api.approve_price` | write-restricted; publishes to the native `Item Price` on the chosen `price_list` (Standard Dealer / Dealer / Master Dealer, default Dealer) and appends an audit-trail row recording the list; `approved_by` is always the authenticated caller, never client-supplied |
+| `series_prices.preview_series_prices` / `save_series_prices` / `apply_series_prices` | Purchase or Management; set a series' three rates and apply them to chosen items after a preview |
 
 Product responses match the frontend's `Product` shape (camelCase) field-for-field,
 with `stockQty`/`bay`/`lastSoldDays` stubbed (`0`/`"—"`/`0`) pending Phase 3/5.
@@ -359,10 +360,20 @@ Manager`). Everyone reads.
 `list_sales_invoices(drafts=1)` lists drafts. `payment_terms` is accepted by the quotation,
 order and quotation-conversion endpoints. See `dms_erp/sales/README.md`.
 
+## Receipts, purchase invoices & payments API
+
+Each is saved as a draft and then submitted.
+
+| Endpoint | Who |
+|---|---|
+| `purchase.receipt_api`: `get_receipt_options`, `create_` / `update_draft_` / `submit_` / `delete_draft_purchase_receipt`, `list_` / `get_purchase_receipt` | Warehouse, Purchase, Management (Finance reads) |
+| `purchase.purchase_invoice_api`: `get_purchase_invoice_options`, `create_` / `update_draft_` / `submit_` / `delete_draft_purchase_invoice` | Purchase, Finance, Management |
+| `finance.payment_entry_api`: `get_payment_options`, `create_payment`, `update_draft_payment`, `submit_payment`, `delete_draft_payment`, `list_draft_payments` | Finance, Management |
+
 ## Cancel & amend API
 
 All under `/api/method/dms_erp.document_api.<method>`, for `Quotation`, `Sales Order`, `Delivery Note`,
-`Sales Invoice`, `Purchase Order` and `Purchase Invoice` (`doctype`, `name`). The module's own staff role
+`Sales Invoice`, `Purchase Order`, `Purchase Receipt`, `Purchase Invoice` and `Payment Entry` (`doctype`, `name`). The module's own staff role
 or Management may ask; anyone but Management gets `{approvalRequired, approval}` from the two gated calls.
 
 | Method | Notes |
@@ -419,7 +430,8 @@ All under `/api/method/dms_erp.comms.api.<method>`. Most require
 | `dms_erp.sales.discounts.list_discount_presets` | One-click discount percentages (`DMS Sales Settings.discount_presets`, default `2, 3, 5`) |
 | `dms_erp.bulk_sheet_api.download_sheet(kind, missing_only)` | `kind`: `series`, `items`, `bays`; returns the .xlsx as base64 |
 | `dms_erp.bulk_sheet_api.upload_sheet(kind, check_only)` | Multipart `file`. Checks only unless `check_only` is false; all rows or none |
-| `dms_erp.purchase.pickup_run_api.suggest_pickups` | Ready material by supplier, truck or container (`DMS Purchase Settings.urgent_transport_days`, default 12) |
+| `dms_erp.purchase.pickup_run_api.suggest_pickups` | Ready material by supplier, truck or container (`DMS Purchase Settings.urgent_transport_days`, default 12), shared trips, and orders that fill a transporter's vehicle (`full_load_min_fill_pct`, default 70) |
+| `dms_erp.purchase.route_plan_api.preview_route` | Road route and distances for a set of suppliers, without saving a plan |
 | `dms_erp.sales.customer_po.set_po_follow_up(name, status, note)` | Follow-up of what a dealer PO left out |
 
 - A daily job (`dms_erp.purchase.msme.send_msme_payment_reminders`) notifies Accounts and

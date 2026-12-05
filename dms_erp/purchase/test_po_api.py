@@ -199,6 +199,15 @@ class TestPoApi(FrappeTestCase):
 		po = po_api.create_purchase_order(item=self.item, ordered_qty=100, supplier=self.supplier, expected_ready_date=READY_BY)
 		self.assertIsNone(po["sourceInquiry"])
 
+	def test_list_purchase_orders_filters_by_supplier(self):
+		other = make_supplier("PO Filter Other Supplier")
+		po = po_api.create_purchase_order(item=self.item, ordered_qty=100, supplier=other, expected_ready_date=READY_BY)
+		po_api.create_purchase_order(item=self.item, ordered_qty=100, supplier=self.supplier, expected_ready_date=READY_BY)
+
+		res = po_api.list_purchase_orders(supplier=other, limit=100)
+		self.assertIn(po["id"], [row["id"] for row in res["items"]])
+		self.assertEqual({row["supplier"] for row in res["items"]}, {other})
+
 	def test_list_purchase_orders_is_paginated(self):
 		before = po_api.list_purchase_orders()
 		baseline_total = before["total"]

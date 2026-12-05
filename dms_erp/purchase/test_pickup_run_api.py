@@ -5,7 +5,7 @@ from frappe.utils import add_days, today
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
-from dms_erp.purchase import pickup_run_api, po_api
+from dms_erp.purchase import pickup_run_api, po_api, transporter_api
 from dms_erp.purchase.setup import setup_purchase
 from dms_erp.sales import order_api
 from dms_erp.warehouse.test_fixtures import (
@@ -303,6 +303,22 @@ class TestPickupRunApi(FrappeTestCase):
 	def test_transport_is_a_truck_when_needed_soon_and_a_container_otherwise(self):
 		mode = pickup_run_api.transport_mode_for
 		self.assertEqual([mode(-3, 12), mode(11, 12), mode(12, 12), mode(None, 12)], ["Truck", "Truck", "Container", None])
+
+	def test_two_orders_that_fill_a_transporters_truck_are_suggested_together(self):
+		supplier = make_supplier("Pickup Full Load Supplier")
+		frappe.db.set_value("Item", self.item, "custom_weight_per_box_kg", 25)
+		soon = self._ready_line(supplier=supplier, ready_qty=10)
+		later = self._ready_line(supplier=supplier, ready_qty=10)
+		frappe.db.set_value("Purchase Order Item", soon, "schedule_date", add_days(today(), 3))
+		frappe.db.set_value("Purchase Order Item", later, "schedule_date", add_days(today(), 40))
+		transporter = transporter_api.create_transporter(
+			"Pickup Full Load Transporter",
+			vehicles=[{"vehicle_number": "MH-FULL-0500", "vehicle_type": "Truck", "mode": "Road", "capacity_tonnes": 0.5}],
+		)
+		loads = [load for load in pickup_run_api.suggest_pickups()["fullLoads"] if load["vehicle"]["transporter"] == transporter["id"]]
+		self.assertEqual(len(loads), 1)
+		self.assertEqual((loads[0]["orders"], loads[0]["weightKg"], loads[0]["vehicle"]["fillPct"]), (2, 500, 100))
+		self.assertEqual({line["line"] for line in loads[0]["stops"][0]["lines"]}, {soon, later})
 
 	def test_ready_material_is_suggested_by_supplier_and_urgency(self):
 		supplier = make_supplier("Pickup Suggestion Supplier")

@@ -117,8 +117,13 @@ def list_allocations(
 		filters["status"] = status
 	if item:
 		filters["item"] = item
-	if search:
-		filters["name"] = ["like", f"%{search}%"]
+	if search and search.strip():
+		pattern = ["like", f"%{search.strip()}%"]
+		# The allocation number or the item: staff look an allocation up by what was put away.
+		matches = set(frappe.get_all("Bay Allocation", filters={"name": pattern}, pluck="name")) | set(
+			frappe.get_all("Bay Allocation", filters={"item": pattern}, pluck="name")
+		)
+		filters["name"] = ["in", list(matches) or [""]]
 	total = frappe.db.count("Bay Allocation", filters=filters)
 	names = frappe.get_all(
 		"Bay Allocation", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit
