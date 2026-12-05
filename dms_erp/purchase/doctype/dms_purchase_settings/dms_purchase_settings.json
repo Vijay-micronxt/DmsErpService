@@ -8,6 +8,7 @@
   "default_moq",
   "default_production_moq",
   "section_break_route_origin",
+  "route_origin_address",
   "route_origin_latitude",
   "column_break_route_origin",
   "route_origin_longitude",
@@ -42,6 +43,12 @@
    "fieldname": "section_break_route_origin",
    "fieldtype": "Section Break",
    "label": "Route Planning"
+  },
+  {
+   "description": "Name and address of the place every route plan starts from, as shown on route plans.",
+   "fieldname": "route_origin_address",
+   "fieldtype": "Small Text",
+   "label": "Route Start Address"
   },
   {
    "description": "Latitude of the warehouse where every route plan starts and ends. Used to work out leg distances.",
@@ -87,7 +94,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 22:00:00.000000",
+ "modified": "2026-12-04 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "DMS Purchase Settings",

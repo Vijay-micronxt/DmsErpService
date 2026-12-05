@@ -37,6 +37,7 @@ from dms_erp.sales.order_channel import (
 	auto_classify_channel,
 	gate_channel_override,
 )
+from dms_erp.sales.payment_terms import apply_terms, assert_may_choose, reset_schedule
 from dms_erp.sales.reservation import reservation_summary
 from dms_erp.sales.setup import DELIVERY_MODES, ORDER_STAGES
 from dms_erp.sales.utils import (
@@ -126,6 +127,8 @@ def _serialize(doc, context: dict | None = None) -> dict:
 		"totalTaxesAndCharges": doc.total_taxes_and_charges,
 		# A saved-but-unsubmitted order is "Draft" whatever its stage field holds (finalize_new_order).
 		"stage": "Draft" if doc.docstatus == 0 else doc.custom_fulfillment_stage,
+		"amendedFrom": doc.get("amended_from"),
+		"paymentTerms": doc.get("payment_terms_template"),
 		# ISS-2026-00710 -- native ERPNext field, kept in sync by core on every Sales
 		# Invoice submit/cancel against this order; never computed here. "Partly
 		# Billed" is what create_sales_invoice's partial-qty support (see below)
@@ -209,7 +212,7 @@ def _invoices_by_order(orders: list[str]) -> dict[str, list[dict]]:
 	if not pairs:
 		return {}
 	meta = frappe.get_meta("Sales Invoice")
-	head_fields = ["name", "posting_date", "customer", "grand_total", "outstanding_amount", "status"]
+	head_fields = ["name", "docstatus", "posting_date", "customer", "grand_total", "outstanding_amount", "status"]
 	if meta.has_field("custom_order_channel"):
 		head_fields.append("custom_order_channel")
 	heads = {
@@ -807,6 +810,7 @@ def _create_order(
 	taxes_and_charges: str | None = None,
 	draft: bool = False,
 	draft_order: str | None = None,
+	payment_terms: str | None = None,
 ) -> dict:
 	"""`draft` saves the order without submitting it (create_order's `save_as_draft`). `draft_order`
 	names an existing draft to fill with these lines/header and submit IN PLACE rather than
@@ -870,6 +874,8 @@ def _create_order(
 		# template (or none) is what the order ends up with.
 		so.taxes = []
 		so.taxes_and_charges = None
+		# Due dates counted from the day it was drafted could now fall before the order date.
+		reset_schedule(so)
 	else:
 		so = frappe.get_doc(
 			{
@@ -885,6 +891,7 @@ def _create_order(
 			}
 		)
 	apply_tax_template(so, resolve_tax_template_arg(dealer, taxes_and_charges))
+	apply_terms(so, payment_terms)
 
 	order = finalize_new_order(
 		so, source_type="Inquiry" if inquiry else "Direct", source_ref=inquiry, channel=channel, draft=draft
@@ -912,6 +919,7 @@ def create_order(
 	taxes_and_charges: str | None = None,
 	save_as_draft: bool = False,
 	draft_order: str | None = None,
+	payment_terms: str | None = None,
 ):
 	"""`save_as_draft` saves the order without submitting it, same as the Quotation Builder's
 	Save as draft: no approval gates, no price/stock checks, no stock reserved, the Inquiry is not
@@ -972,6 +980,10 @@ def create_order(
 	if draft_order:
 		# Only when submitting a draft, so an ordinary create's approval payload is unchanged.
 		create_kwargs["draft_order"] = draft_order
+	if payment_terms is not None and (payment_terms or draft_order):
+		current = frappe.db.get_value("Sales Order", draft_order, "payment_terms_template") if draft_order else None
+		assert_may_choose(dealer, payment_terms, current=current)
+		create_kwargs["payment_terms"] = payment_terms
 
 	if sbool(save_as_draft):
 		return _create_order(**create_kwargs, draft=True)
@@ -1056,6 +1068,16 @@ def _draft_order_lines(doc) -> list[dict]:
 	return lines
 
 
+def _refuse_amendment(doc):
+	"""An amendment is edited through document_api, which keeps its links to what it amends and
+	stops edits while it waits for approval; the order builder would do neither."""
+	if doc.amended_from:
+		frappe.throw(
+			_("{0} is an amendment: edit it from the cancelled order {1}.").format(doc.name, doc.amended_from),
+			frappe.ValidationError,
+		)
+
+
 @frappe.whitelist(methods=["POST", "PUT"])
 def update_draft_order(
 	order: str,
@@ -1066,11 +1088,19 @@ def update_draft_order(
 	customer_po: str | None = None,
 	taxes_and_charges: str | None = None,
 	channel: str | None = None,
+	payment_terms: str | None = None,
 ):
 	"""Saves a draft order in place from the order builder (reopened with ?draft=). Same rules as
 	saving a new draft: no approval gates, no price/stock checks. The dealer and source can't change."""
 	_assert_can_manage_orders()
 	doc = _load_draft_order(order)
+	_refuse_amendment(doc)
+	if doc.custom_source_type == "Quotation":
+		# Rebuilding it would re-price every line from today's dealer price and lose what was quoted.
+		frappe.throw(
+			_("{0} carries the prices of quotation {1}, so it can't be rebuilt here. Submit it as it is.").format(order, doc.custom_source_ref),
+			frappe.ValidationError,
+		)
 	inquiry = doc.custom_source_ref if doc.custom_source_type == "Inquiry" else None
 	return create_order(
 		dealer=doc.customer,
@@ -1084,6 +1114,7 @@ def update_draft_order(
 		taxes_and_charges=taxes_and_charges,
 		save_as_draft=True,
 		draft_order=order,
+		payment_terms=payment_terms,
 	)
 
 
@@ -1095,8 +1126,18 @@ def submit_draft_order(order: str):
 	draft stays a draft and the approval, once given, submits this same draft."""
 	_assert_can_manage_orders()
 	doc = _load_draft_order(order)
+	if doc.amended_from:
+		from dms_erp.document_api import submit_amendment
+
+		return submit_amendment("Sales Order", order)
 	if not doc.items:
 		frappe.throw(_("Add at least one line before submitting."), frappe.ValidationError)
+	if doc.custom_source_type == "Quotation" and doc.custom_source_ref:
+		# A draft made from a quotation keeps the quoted prices: submitted in place through the conversion's
+		# own gate (credit limit), not re-priced like an order built by hand.
+		from dms_erp.sales.quotation_api import convert_to_order
+
+		return convert_to_order(doc.custom_source_ref)
 	inquiry = doc.custom_source_ref if doc.custom_source_type == "Inquiry" else None
 	# An explicit channel is the audited override (BRD C.11 #6); only pass one if the draft's
 	# channel differs from what the order would be classified as anyway.
@@ -1546,6 +1587,7 @@ def _serialize_invoice(doc) -> dict:
 		"grandTotal": doc.grand_total,
 		"outstandingAmount": doc.outstanding_amount,
 		"status": doc.status,
+		"draft": doc.docstatus == 0,
 		"channel": doc.get("custom_order_channel"),
 		"lines": lines,
 		"totalWeightKg": round(total_weight_kg, 2) if any_weight else None,
@@ -1561,9 +1603,9 @@ def create_sales_invoice(order: str, qty_by_item: dict | None = None):
 	and approvals.api's trigger #2 note is about this exact gap. This uses
 	ERPNext's own Sales Order -> Sales Invoice mapper (make_sales_invoice) so
 	items/rates/taxes are carried over from the already-approved order, never
-	re-derived, then inserts and submits a real Sales Invoice the same way
-	every other action here creates its document (ignore_permissions=True,
-	gated by role instead).
+	re-derived, then saves it as a DRAFT (ignore_permissions=True, gated by
+	role instead). Staff check it, adjust its payment terms if needed, and
+	post it with invoice_api.submit_sales_invoice.
 
 	Gated to Dispatched/Delivered -- billing an order that hasn't actually
 	started moving has no basis in the BRD's own diagram or in ordinary
@@ -1600,44 +1642,59 @@ def create_sales_invoice(order: str, qty_by_item: dict | None = None):
 		)
 	if doc.billing_status in ("Fully Billed", "Closed"):
 		frappe.throw(_("{0} is already fully invoiced.").format(order), frappe.ValidationError)
+	# ERPNext counts only submitted invoices as billed, so a second draft would bill the same boxes.
+	pending = _draft_invoice_of(order)
+	if pending:
+		frappe.throw(
+			_("{0} already has a draft invoice, {1}. Submit or delete it first.").format(order, pending),
+			frappe.ValidationError,
+		)
 
 	from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+	from dms_erp.sales.invoice_api import as_billing_system, record_author
 
-	invoice = make_sales_invoice(order, ignore_permissions=True)
-	if not invoice.items:
-		frappe.throw(_("Nothing left to invoice on {0}.").format(order), frappe.ValidationError)
+	with as_billing_system() as user:
+		invoice = make_sales_invoice(order, ignore_permissions=True)
+		if not invoice.items:
+			frappe.throw(_("Nothing left to invoice on {0}.").format(order), frappe.ValidationError)
 
-	if qty_by_item:
-		for row in invoice.items:
-			requested = qty_by_item.get(row.so_detail)
-			if requested is None:
-				continue
-			requested = flt(requested)
-			if requested <= 0 or requested > row.qty:
-				frappe.throw(
-					_("Qty to invoice for {0} must be more than 0 and at most the pending qty ({1}).").format(
-						row.item_code, row.qty
-					),
-					frappe.ValidationError,
-				)
-			row.qty = requested
-			row.amount = flt(row.rate) * requested
-			row.base_amount = row.amount * flt(invoice.conversion_rate)
-		# Never hand-summed -- same rule create_consolidated_sales_invoice's own
-		# docstring states: only ERPNext's own calculate_taxes_and_totals derives
-		# totals, re-run here because the qty/amount overrides above land after
-		# make_sales_invoice already ran it once.
-		invoice.run_method("calculate_taxes_and_totals")
+		if qty_by_item:
+			for row in invoice.items:
+				requested = qty_by_item.get(row.so_detail)
+				if requested is None:
+					continue
+				requested = flt(requested)
+				if requested <= 0 or requested > row.qty:
+					frappe.throw(
+						_("Qty to invoice for {0} must be more than 0 and at most the pending qty ({1}).").format(
+							row.item_code, row.qty
+						),
+						frappe.ValidationError,
+					)
+				row.qty = requested
+				row.amount = flt(row.rate) * requested
+				row.base_amount = row.amount * flt(invoice.conversion_rate)
+			# Never hand-summed -- same rule create_consolidated_sales_invoice's own
+			# docstring states: only ERPNext's own calculate_taxes_and_totals derives
+			# totals, re-run here because the qty/amount overrides above land after
+			# make_sales_invoice already ran it once.
+			invoice.run_method("calculate_taxes_and_totals")
 
-	# BRD C.4.3 -- the retail/bulk tag follows the order onto its invoice.
-	invoice.custom_order_channel = doc.custom_order_channel
-	invoice.customer_address = doc.customer_address
-	invoice.shipping_address_name = doc.shipping_address_name
-	_stamp_transport(invoice, doc)
-	invoice.insert(ignore_permissions=True)
-	invoice.submit()
+		# BRD C.4.3 -- the retail/bulk tag follows the order onto its invoice.
+		invoice.custom_order_channel = doc.custom_order_channel
+		invoice.customer_address = doc.customer_address
+		invoice.shipping_address_name = doc.shipping_address_name
+		_stamp_transport(invoice, doc)
+		apply_terms(invoice, doc.payment_terms_template or None)
+		invoice.insert(ignore_permissions=True)
+	record_author(invoice.name, user, created=True)
 
 	return _serialize_invoice(invoice)
+
+
+def _draft_invoice_of(order: str) -> str | None:
+	rows = frappe.db.sql("select parent from `tabSales Invoice Item` where sales_order=%s and docstatus=0 limit 1", (order,))
+	return rows[0][0] if rows else None
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1690,30 +1747,33 @@ def create_consolidated_sales_invoice(orders: list[str]):
 			frappe.throw(_("{0} is already invoiced.").format(d.name), frappe.ValidationError)
 
 	from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+	from dms_erp.sales.invoice_api import as_billing_system, record_author
 
-	base = docs[0]
-	invoice = make_sales_invoice(base.name, ignore_permissions=True)
-	for d in docs[1:]:
-		mapped = make_sales_invoice(d.name, ignore_permissions=True)
-		for row in mapped.items:
-			row_fields = {k: v for k, v in row.as_dict().items() if k not in _MAPPED_ITEM_ROW_SYSTEM_FIELDS}
-			invoice.append("items", row_fields)
+	with as_billing_system() as user:
+		base = docs[0]
+		invoice = make_sales_invoice(base.name, ignore_permissions=True)
+		for d in docs[1:]:
+			mapped = make_sales_invoice(d.name, ignore_permissions=True)
+			for row in mapped.items:
+				row_fields = {k: v for k, v in row.as_dict().items() if k not in _MAPPED_ITEM_ROW_SYSTEM_FIELDS}
+				invoice.append("items", row_fields)
 
-	invoice.custom_order_channel = base.custom_order_channel
-	invoice.customer_address = base.customer_address
-	invoice.shipping_address_name = base.shipping_address_name
-	# One invoice, one carrier field: the first clubbed order that has one wins, like the addresses.
-	_stamp_transport(invoice, next((d for d in docs if d.get("custom_vehicle") or d.get("custom_lr_no") or d.get("custom_outward_transporter")), base))
-	for d in docs:
-		invoice.append(
-			"custom_clubbed_orders",
-			{
-				"sales_order": d.name,
-				"billing_address": d.customer_address,
-				"shipping_address": d.shipping_address_name,
-			},
-		)
-	invoice.insert(ignore_permissions=True)
-	invoice.submit()
+		invoice.custom_order_channel = base.custom_order_channel
+		invoice.customer_address = base.customer_address
+		invoice.shipping_address_name = base.shipping_address_name
+		# One invoice, one carrier field: the first clubbed order that has one wins, like the addresses.
+		_stamp_transport(invoice, next((d for d in docs if d.get("custom_vehicle") or d.get("custom_lr_no") or d.get("custom_outward_transporter")), base))
+		for d in docs:
+			invoice.append(
+				"custom_clubbed_orders",
+				{
+					"sales_order": d.name,
+					"billing_address": d.customer_address,
+					"shipping_address": d.shipping_address_name,
+				},
+			)
+		apply_terms(invoice, base.payment_terms_template or None)
+		invoice.insert(ignore_permissions=True)
+	record_author(invoice.name, user, created=True)
 
 	return _serialize_invoice(invoice)

@@ -144,16 +144,20 @@ instead of a `0` stub, now that Warehouse exists.
   never silently rewrites a dispatched plan's own historical route.
 
   Stop sequencing and leg distance/time come from `routing_client.py`
-  (Google Maps Routes API) in two modes: `optimize_route` lets Google choose
-  the order (`optimizeWaypointOrder`); `resequence_route_stops` instead
-  measures a staff-chosen fixed order (the Directions API) after a manual
-  drag-reorder, so totals are never left stale after a hand edit. The
+  (openrouteservice, or Google Routes on a site with only a Google key) in two
+  modes: `optimize_route` lets the provider choose the order;
+  `resequence_route_stops` instead measures a staff-chosen fixed order after a
+  manual drag-reorder, so totals are never left stale after a hand edit. The
   route's fixed depot origin lives on `DMS Purchase Settings.
   route_origin_latitude/longitude` — business data (the warehouse's own GPS
-  pin), not a credential, unlike the Google Maps API key itself
-  (`dms_erp_google_maps_api_key`, see the root `README.md`).
+  pin), not a credential, unlike the routing API key itself
+  (`dms_erp_openrouteservice_api_key`, see the root `README.md`).
 
-  Both calls also store `route_polyline` — Google's encoded-polyline string
+  Both also record the drive back to the origin (`return_leg_*`), and the plan's
+  totals cover the whole round trip. Adding a stop clears every measurement until
+  the next optimize or reorder.
+
+  Both calls also store `route_polyline` — the encoded-polyline string
   for the real road path, not just the straight line between stop points.
   `dms_erp` treats it as opaque (never decodes it; that's the frontend map's
   job) and it's `null` until the route has been optimized at least once.

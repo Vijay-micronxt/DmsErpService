@@ -410,3 +410,15 @@ Pick Tasks; everyone reads.
   document cache; the detail page (`every_batch=True`) still loads it live. Output was checked
   identical to the previous logic (selection for every scope/search/category; 150 serialized
   items key-for-key).
+
+## Draft invoices and payment terms
+
+`create_sales_invoice` and `create_consolidated_sales_invoice` save a **draft**; `invoice_api`
+posts it (`submit_sales_invoice`), changes its terms (`update_draft_sales_invoice`) or deletes
+it (`delete_draft_sales_invoice`). One draft per order at a time, because ERPNext counts only
+submitted invoices as billed. Drafts are never shown to the dealer.
+
+Quotation, order and invoice endpoints take `payment_terms` (a Payment Terms Template). A
+quotation's terms carry into its order, an order's into its invoice. Choosing terms with a lower
+advance than the dealer's is for Management only (`sales/payment_terms.py`), since the order's
+terms drive the dispatch advance gate.

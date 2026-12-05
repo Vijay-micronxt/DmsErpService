@@ -39,7 +39,7 @@ from dms_erp.sales.invoice_api import _invoice_detail
 from dms_erp.sales.invoice_api import _serialize_row as _serialize_invoice_row
 from dms_erp.sales.inquiry_api import _create_inquiry, _create_inquiry_multi, _inquiry_filters, _serialize as _serialize_inquiry
 from dms_erp.sales.order_api import _create_order
-from dms_erp.sales.order_api import _serialize as _serialize_order
+from dms_erp.sales.order_api import _serialize as _serialize_order_for_staff
 from dms_erp.sales.quotation_api import _convert_to_order
 from dms_erp.warehouse.utils import (
 	all_batches,
@@ -960,6 +960,14 @@ def _serialize_dealer_inquiry(doc, dealer: str) -> dict:
 	# get_price_for_dealer resolution _catalog_entry now uses (client reversal,
 	# Oct 2026, see _catalog_entry's docstring) -- kept, for a person whose role may see prices.
 	return dealer_roles.price_filtered(data)
+
+
+def _serialize_order(doc) -> dict:
+	"""An order as its dealer may see it: a draft invoice is staff's unfinished work, not
+	something the dealer has been billed."""
+	out = _serialize_order_for_staff(doc)
+	out["invoices"] = [invoice for invoice in out["invoices"] if not invoice["draft"]]
+	return out
 
 
 # Client finding ISS-2026 "only show pending orders" (sheet item), refined 27 Oct 2026 --

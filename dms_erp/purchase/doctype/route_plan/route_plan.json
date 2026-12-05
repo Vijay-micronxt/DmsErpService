@@ -12,6 +12,8 @@
   "column_break_1",
   "scheduled_date",
   "status",
+  "return_leg_distance_km",
+  "return_leg_duration_minutes",
   "total_distance_km",
   "total_duration_minutes",
   "total_weight_kg",
@@ -64,7 +66,20 @@
    "reqd": 1
   },
   {
-   "description": "Sum of stops.leg_distance_km, as of the last optimize/resequence call.",
+   "description": "Drive from the last stop back to the starting point.",
+   "fieldname": "return_leg_distance_km",
+   "fieldtype": "Float",
+   "label": "Return Distance (km)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "return_leg_duration_minutes",
+   "fieldtype": "Int",
+   "label": "Return Duration (minutes)",
+   "read_only": 1
+  },
+  {
+   "description": "The whole round trip: every stop plus the drive back, as of the last optimize or reorder.",
    "fieldname": "total_distance_km",
    "fieldtype": "Float",
    "label": "Total Distance (km)",
@@ -84,7 +99,7 @@
    "read_only": 1
   },
   {
-   "description": "Google's encoded-polyline string for the real road path, as of the last optimize/resequence call -- opaque here, decoded only by the frontend map. Null until the route has been optimized at least once.",
+   "description": "The road path from the last optimize or reorder, as an encoded polyline for the map to draw.",
    "fieldname": "route_polyline",
    "fieldtype": "Long Text",
    "label": "Route Polyline",
@@ -115,7 +130,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-10-24 00:00:00.000000",
+ "modified": "2026-12-04 21:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "Route Plan",

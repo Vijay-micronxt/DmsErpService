@@ -43,7 +43,7 @@ from html import escape as _esc
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, getdate, now_datetime, today
+from frappe.utils import add_months, flt, getdate, now_datetime, today
 
 from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
 from dms_erp.pagination import clamp
@@ -53,7 +53,7 @@ from dms_erp.sales.order_channel import (
 	non_retail_dealer_types,
 	retail_demand_channels,
 )
-from dms_erp.warehouse.utils import default_company, get_bay
+from dms_erp.warehouse.utils import default_company, get_bay, list_stock_lots
 
 SAMPLE_REQUEST_ROLES = {"DMS Sales", "DMS Management", "System Manager"}
 SAMPLE_APPROVE_ROLES = {"DMS Warehouse", "DMS Management", "System Manager"}
@@ -266,6 +266,73 @@ def approve_sample_request(request: str, approve: bool, batch: str | None = None
 		doc.batch = batch
 	doc.save(ignore_permissions=True)
 	return _serialize_request(doc)
+
+
+@frappe.whitelist(methods=["GET"])
+def list_issue_sources(requests: str | list) -> dict:
+	"""What an Issue dialog may offer for these requests: only the bays physically holding every
+	item being issued, and, when it is all one item, the batches in each. Listing every bay beside
+	a free-text batch let staff submit a pair ERPNext then refused (reported: a batch belonging to
+	a different item).
+
+	`enough` marks a bay that covers the whole quantity by itself; a short bay is still returned so
+	staff can see the stock is there but needs moving first. Reads the ledger directly, not the
+	cached lots, because it precedes a stock write. A batch-tracked item's stock is read per batch;
+	any other item has no batch rows in the ledger query, so it comes from Bin."""
+	_assert_can_approve_samples()
+
+	names = frappe.parse_json(requests) if isinstance(requests, str) else requests
+	if not names:
+		frappe.throw(_("Select at least one request."), frappe.ValidationError)
+
+	needed: dict[str, float] = {}
+	for name in names:
+		row = frappe.db.get_value("Sample Request", name, ["item", "qty"], as_dict=True)
+		if not row:
+			frappe.throw(_("No sample request {0}.").format(name), frappe.DoesNotExistError)
+		needed[row.item] = needed.get(row.item, 0) + flt(row.qty)
+
+	# item -> warehouse -> batch ("" for an item without batches) -> boxes
+	stock: dict[str, dict[str, dict[str, float]]] = {}
+	for item in needed:
+		by_warehouse = stock[item] = {}
+		if frappe.get_cached_value("Item", item, "has_batch_no"):
+			for lot in list_stock_lots(item=item):
+				by_warehouse.setdefault(lot["bayId"], {})[lot["batchNumber"]] = flt(lot["boxes"])
+		else:
+			for row in frappe.get_all("Bin", filters={"item_code": item, "actual_qty": [">", 0]}, fields=["warehouse", "actual_qty"]):
+				by_warehouse[row.warehouse] = {"": flt(row.actual_qty)}
+
+	holding_all = set.intersection(*(set(by_warehouse) for by_warehouse in stock.values()))
+	bays = (
+		frappe.get_all(
+			"Warehouse",
+			filters={"name": ["in", list(holding_all)], "custom_bay_code": ["!=", ""]},
+			fields=["name", "custom_bay_code", "warehouse_name"],
+		)
+		if holding_all
+		else []
+	)
+
+	single_item = next(iter(needed)) if len(needed) == 1 else None
+	out = []
+	for bay in bays:
+		batches = stock[single_item][bay.name] if single_item else {}
+		out.append(
+			{
+				"code": bay.custom_bay_code,
+				"name": bay.warehouse_name,
+				# Boxes of the item in this bay; None for a mix of items, where one total would mislead.
+				"available": sum(batches.values()) if single_item else None,
+				"enough": all(sum(stock[item][bay.name].values()) >= qty for item, qty in needed.items()),
+				"batches": sorted(
+					({"batchNumber": batch, "boxes": boxes} for batch, boxes in batches.items() if batch),
+					key=lambda b: (-b["boxes"], b["batchNumber"]),
+				),
+			}
+		)
+	out.sort(key=lambda b: (not b["enough"], b["code"]))
+	return {"requiredQty": needed[single_item] if single_item else None, "bays": out}
 
 
 @frappe.whitelist(methods=["POST"])

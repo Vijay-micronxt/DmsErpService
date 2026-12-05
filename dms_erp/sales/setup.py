@@ -537,8 +537,8 @@ CLIENT_SCRIPTS = {
 	# ERPNext's native "Get Items From > Sales Order" Create button on Sales
 	# Invoice only ever shows on a brand-new, empty Sales Invoice (docstatus 0),
 	# which nothing in this app's own flow ever leaves lying around for staff to
-	# find -- every invoice this app creates is inserted and submitted in one
-	# step. This is that same action, reachable from the Sales Order's own form
+	# find -- the invoices this app creates are drafts raised from the
+	# order. This is that same action, reachable from the Sales Order's own form
 	# instead, through the real gated function rather than a raw item-mapper
 	# that would skip the Dispatched/Delivered and already-fully-billed checks.
 	"Sales Order": """

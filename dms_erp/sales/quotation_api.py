@@ -58,6 +58,7 @@ from dms_erp.sales.order_channel import (
 	auto_classify_channel,
 	gate_channel_override,
 )
+from dms_erp.sales.payment_terms import apply_terms, assert_may_choose, reset_schedule
 from dms_erp.sales.utils import (
 	apply_tax_template,
 	assert_address_belongs_to,
@@ -116,6 +117,8 @@ def _serialize(doc) -> dict:
 		],
 		"totalTaxesAndCharges": doc.total_taxes_and_charges,
 		"status": doc.status,
+		"paymentTerms": doc.get("payment_terms_template"),
+		"amendedFrom": doc.get("amended_from"),
 	}
 
 
@@ -391,8 +394,9 @@ def _amend_with_lines(
 
 
 # What the Quotations screen's Status filter offers. "Open" is ERPNext's name for a submitted
-# quotation (the staff app shows it as "Submitted"). Cancelled ones are never listed.
-QUOTATION_LIST_STATUSES = ["Draft", "Open", "Partially Ordered", "Ordered", "Lost", "Expired"]
+# quotation (the staff app shows it as "Submitted"). Cancelled ones are listed only when asked for,
+# which is where a cancelled quotation is found to be amended.
+QUOTATION_LIST_STATUSES = ["Draft", "Open", "Partially Ordered", "Ordered", "Lost", "Expired", "Cancelled"]
 
 
 @frappe.whitelist(methods=["GET"])
@@ -412,7 +416,7 @@ def list_quotations(
 	# Excludes cancelled quotations — an edited (Phase 12 amended) quotation leaves
 	# its pre-edit version behind as docstatus=2, which is history, not a live document.
 	limit, offset = clamp(limit, offset)
-	filters = {"quotation_to": "Customer", "docstatus": ["!=", 2]}
+	filters = {"quotation_to": "Customer", "docstatus": 2 if status == "Cancelled" else ["!=", 2]}
 	if dealer:
 		filters["party_name"] = dealer
 	if status:
@@ -622,6 +626,7 @@ def create_quotation(
 	channel: str | None = None,
 	taxes_and_charges: str | None = None,
 	save_as_draft: bool = False,
+	payment_terms: str | None = None,
 ):
 	"""`save_as_draft` saves the quotation without submitting it: still editable (lines, markup,
 	freight, tax, dates are all changed in place while it is a draft) and not yet visible to the
@@ -707,6 +712,10 @@ def create_quotation(
 		channel=channel,
 		taxes_and_charges=taxes_and_charges,
 	)
+	if payment_terms:
+		# Only when chosen, so an ordinary quotation's approval payload is unchanged.
+		assert_may_choose(dealer, payment_terms)
+		create_kwargs["payment_terms"] = payment_terms
 
 	if sbool(save_as_draft):
 		return _create_quotation(**create_kwargs, draft=True)
@@ -749,6 +758,7 @@ def _create_quotation(
 	channel: str = "Retail",
 	taxes_and_charges: str | None = None,
 	draft: bool = False,
+	payment_terms: str | None = None,
 ) -> dict:
 	"""Unguarded core of create_quotation -- `channel` here is always already
 	resolved (never None) and already past the audit-locked-override gate. Also
@@ -778,6 +788,7 @@ def _create_quotation(
 		}
 	)
 	apply_tax_template(doc, resolve_tax_template_arg(dealer, taxes_and_charges))
+	apply_terms(doc, payment_terms or None)
 	doc.insert(ignore_permissions=True)
 	clear_unrequested_default_tax(doc)
 	if draft:
@@ -997,6 +1008,7 @@ def update_draft_quotation(
 	validity_days: int = 7,
 	taxes_and_charges: str | None = None,
 	channel: str | None = None,
+	payment_terms: str | None = None,
 ):
 	"""Saves the whole draft in place from the Quotation Builder: every line, the markup, freight,
 	pincode, validity, tax template and channel. This is what reopening a draft in the builder
@@ -1009,6 +1021,11 @@ def update_draft_quotation(
 	doc = frappe.get_doc("Quotation", quotation)
 	if doc.docstatus != 0:
 		frappe.throw(_("Only a draft quotation can be saved this way."), frappe.ValidationError)
+	if doc.amended_from:
+		frappe.throw(
+			_("{0} is an amendment: edit it from the cancelled quotation {1}.").format(quotation, doc.amended_from),
+			frappe.ValidationError,
+		)
 	if not lines:
 		frappe.throw(_("At least one line is required."), frappe.ValidationError)
 	lines = normalize_order_line_uoms(lines)
@@ -1016,6 +1033,8 @@ def update_draft_quotation(
 		assert_valid_channel(channel)
 		doc.custom_order_channel = channel
 
+	assert_may_choose(doc.party_name, payment_terms, current=doc.payment_terms_template)
+	apply_terms(doc, payment_terms)
 	items = _priced_items(doc.party_name, markup_pct, lines, lenient=True)
 	doc.custom_markup_pct = markup_pct
 	_apply_detail_edits(
@@ -1197,6 +1216,10 @@ def submit_draft_quotation(quotation: str):
 	doc = frappe.get_doc("Quotation", quotation)
 	if doc.docstatus != 0:
 		frappe.throw(_("Only a draft quotation can be submitted."), frappe.ValidationError)
+	if doc.amended_from:
+		from dms_erp.document_api import submit_amendment
+
+		return submit_amendment("Quotation", quotation)
 	if not doc.items:
 		frappe.throw(_("Add at least one line before submitting."), frappe.ValidationError)
 
@@ -1242,8 +1265,13 @@ def update_quotation_status(quotation: str, status: str, lost_reasons: list[str]
 	return get_quotation(quotation)
 
 
+def _draft_order_for(quotation: str) -> str | None:
+	"""The unsubmitted Sales Order already made from this quotation, if any."""
+	return frappe.db.get_value("Sales Order", {"custom_source_type": "Quotation", "custom_source_ref": quotation, "docstatus": 0}, "name")
+
+
 @frappe.whitelist(methods=["POST"])
-def convert_to_order(quotation: str, expected_dispatch=None):
+def convert_to_order(quotation: str, expected_dispatch=None, save_as_draft: bool = False, payment_terms: str | None = None):
 	"""BRD C.11 trigger #1: converting a quotation whose value would push the
 	dealer's committed order value over their configured credit limit is
 	audit-locked -- an unauthorized caller gets `{"approvalRequired": True,
@@ -1253,8 +1281,15 @@ def convert_to_order(quotation: str, expected_dispatch=None):
 	submitted), so this is a real check, not order_api.create_order's
 	pre-creation estimate."""
 	_assert_can_manage_quotations()
-
 	qtn = frappe.get_doc("Quotation", quotation)
+	chosen = {}
+	if payment_terms:
+		assert_may_choose(qtn.party_name, payment_terms, current=qtn.payment_terms_template)
+		chosen["payment_terms"] = payment_terms
+
+	if sbool(save_as_draft):
+		# Like any draft order: nothing is placed or reserved, so no approval gate until it is submitted.
+		return _convert_to_order(quotation, expected_dispatch, draft=True, **chosen)
 
 	from dms_erp.sales.credit_limit import gate_credit_limit
 
@@ -1264,12 +1299,17 @@ def convert_to_order(quotation: str, expected_dispatch=None):
 		reference_doctype="Sales Order",
 		applier_action="convert_to_order",
 		create_fn=_convert_to_order,
-		create_kwargs=dict(quotation=quotation, expected_dispatch=expected_dispatch),
+		create_kwargs=dict(quotation=quotation, expected_dispatch=expected_dispatch, **chosen),
 	)
 
 
 def _convert_to_order(
-	quotation: str, expected_dispatch=None, customer_po: str | None = None, ignore_permissions: bool = False
+	quotation: str,
+	expected_dispatch=None,
+	customer_po: str | None = None,
+	ignore_permissions: bool = False,
+	draft: bool = False,
+	payment_terms: str | None = None,
 ) -> dict:
 	"""Unguarded core of convert_to_order -- see gate_credit_limit. Re-fetches
 	the Quotation fresh (the wrapper above already loaded one, just for its
@@ -1283,47 +1323,72 @@ def _convert_to_order(
 	from dms_erp.sales.order_api import finalize_new_order
 
 	qtn = frappe.get_doc("Quotation", quotation)
-	if ignore_permissions:
-		# The dealer-portal caller (dealer_portal_api.accept_quotation) is a DMS Dealer
-		# session with no read permission on Quotation at all -- ownership and expiry
-		# are that endpoint's own checks. Skips make_sales_order's wrapper, which only
-		# adds ERPNext's own "quotation validity ended" check on top of this exact call.
-		so = _make_sales_order(quotation, ignore_permissions=True)
+	existing = _draft_order_for(quotation)
+	if existing and draft:
+		frappe.throw(
+			_("{0} is already saved as a draft order, {1}. Submit that one instead of making another.").format(quotation, existing),
+			frappe.ValidationError,
+		)
+	if existing:
+		# Submitting the draft that is already there, with the prices it was made with (the quotation's), rather than
+		# a second order. It is placed as of today, as a new conversion would be.
+		so = frappe.get_doc("Sales Order", existing)
+		so.transaction_date = today()
+		if so.payment_terms_template:
+			# Due dates counted from the day it was drafted could now fall before the order date.
+			reset_schedule(so)
+		if expected_dispatch:
+			so.delivery_date = expected_dispatch
+		if customer_po:
+			so.po_no = customer_po
 	else:
-		so = make_sales_order(quotation)
-	# make_sales_order carries taxes_and_charges/taxes across from the quotation
-	# verbatim -- if the quotation was itself untaxed, this new Sales Order's taxes
-	# table starts empty too, and is just as exposed to ERPNext's own validate()-time
-	# default-template auto-population as a directly-created order. See
-	# sales.utils.apply_tax_template's docstring.
-	if not so.get("taxes_and_charges"):
-		so.flags.dont_auto_add_taxes = True
-	if customer_po:
-		# The dealer's own PO number, given when they accept the quotation on the
-		# portal (dealer_portal_api.accept_quotation) -- staff-side conversion never
-		# passes one, exactly as before.
-		so.po_no = customer_po
-	# BRD C.3.1 -- a quotation line's own delivery date carries into its order line.
-	# ERPNext's mapper only copies same-named fields, and Quotation Item keeps it as
-	# custom_delivery_date (Sales Order Item's is delivery_date), so it was silently
-	# dropped and every line got expected_dispatch instead. A date already in the past
-	# (an old quotation) isn't carried -- ERPNext refuses a line due before the order.
-	line_dates = {row.name: row.custom_delivery_date for row in qtn.items if row.custom_delivery_date}
-	for row in so.items:
-		line_date = line_dates.get(row.quotation_item)
-		if line_date and getdate(line_date) >= getdate(so.transaction_date):
-			row.delivery_date = line_date
-	if expected_dispatch:
-		so.delivery_date = expected_dispatch
-		# Only fills the gap for a line that never had its own delivery_date on
-		# the Quotation -- a line the dealer already committed to a specific date
-		# for shouldn't get silently overwritten just because the order-level
-		# date was set.
+		if ignore_permissions:
+			# The dealer-portal caller (dealer_portal_api.accept_quotation) is a DMS Dealer
+			# session with no read permission on Quotation at all -- ownership and expiry
+			# are that endpoint's own checks. Skips make_sales_order's wrapper, which only
+			# adds ERPNext's own "quotation validity ended" check on top of this exact call.
+			so = _make_sales_order(quotation, ignore_permissions=True)
+		else:
+			so = make_sales_order(quotation)
+		# make_sales_order carries taxes_and_charges/taxes across from the quotation
+		# verbatim -- if the quotation was itself untaxed, this new Sales Order's taxes
+		# table starts empty too, and is just as exposed to ERPNext's own validate()-time
+		# default-template auto-population as a directly-created order. See
+		# sales.utils.apply_tax_template's docstring.
+		if not so.get("taxes_and_charges"):
+			so.flags.dont_auto_add_taxes = True
+		# The order keeps the terms that were quoted; ERPNext's mapper would otherwise swap in the
+		# dealer's current default.
+		apply_terms(so, qtn.get("payment_terms_template") or None)
+		if customer_po:
+			# The dealer's own PO number, given when they accept the quotation on the
+			# portal (dealer_portal_api.accept_quotation) -- staff-side conversion never
+			# passes one, exactly as before.
+			so.po_no = customer_po
+		# BRD C.3.1 -- a quotation line's own delivery date carries into its order line.
+		# ERPNext's mapper only copies same-named fields, and Quotation Item keeps it as
+		# custom_delivery_date (Sales Order Item's is delivery_date), so it was silently
+		# dropped and every line got expected_dispatch instead. A date already in the past
+		# (an old quotation) isn't carried -- ERPNext refuses a line due before the order.
+		line_dates = {row.name: row.custom_delivery_date for row in qtn.items if row.custom_delivery_date}
 		for row in so.items:
-			if not row.delivery_date:
-				row.delivery_date = expected_dispatch
+			line_date = line_dates.get(row.quotation_item)
+			if line_date and getdate(line_date) >= getdate(so.transaction_date):
+				row.delivery_date = line_date
+		if expected_dispatch:
+			so.delivery_date = expected_dispatch
+			# Only fills the gap for a line that never had its own delivery_date on
+			# the Quotation -- a line the dealer already committed to a specific date
+			# for shouldn't get silently overwritten just because the order-level
+			# date was set.
+			for row in so.items:
+				if not row.delivery_date:
+					row.delivery_date = expected_dispatch
 
-	order = finalize_new_order(so, source_type="Quotation", source_ref=quotation, channel=qtn.custom_order_channel)
+	apply_terms(so, payment_terms or None)
+	order = finalize_new_order(so, source_type="Quotation", source_ref=quotation, channel=qtn.custom_order_channel, draft=draft)
+	if draft:
+		return order  # the quotation and its inquiries are only closed when the order is really placed
 
 	# Every inquiry this quotation closed out, not only custom_inquiry (the first
 	# one) -- a quotation merged from several inquiries (staff, or a multi-item

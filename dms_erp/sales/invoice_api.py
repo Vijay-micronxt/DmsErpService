@@ -12,11 +12,15 @@ The tally_* columns only exist where the Tally migration ran, so they're read
 per-site through `_has` rather than assumed.
 """
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
+from frappe.utils import getdate, today
 
 from dms_erp.catalog.utils import item_images, item_weight_per_box_kg
 from dms_erp.pagination import clamp
+from dms_erp.sales.payment_terms import apply_terms, assert_may_choose, reset_schedule
 
 INVOICE_READ_ROLES = {"DMS Sales", "DMS Management", "DMS Finance", "System Manager"}
 INVOICE_TYPES = ["Sales", "Credit Note", "Opening", "Proforma"]
@@ -85,13 +89,18 @@ def list_sales_invoices(
 	to_date: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
+	cancelled: bool = False,
+	drafts: bool = False,
 ):
+	"""Posted invoices; `drafts` lists the ones waiting to be submitted instead, and `cancelled`
+	the cancelled ones, which is where one is found to be amended."""
 	_assert_can_read_invoices()
 	limit, offset = clamp(limit, offset)
 	if invoice_type and invoice_type not in INVOICE_TYPES:
 		frappe.throw(_("Invalid invoice_type: {0}").format(invoice_type), frappe.ValidationError)
 
-	conditions = ["docstatus = 1"]
+	status = 2 if frappe.utils.sbool(cancelled) else 0 if frappe.utils.sbool(drafts) else 1
+	conditions = [f"docstatus = {status}"]
 	params: dict = {}
 	if dealer:
 		conditions.append("customer = %(dealer)s")
@@ -162,6 +171,9 @@ def _invoice_detail(doc) -> dict:
 	return {
 		**_serialize_row(doc),
 		"dueDate": doc.due_date,
+		"state": ("draft", "submitted", "cancelled")[doc.docstatus or 0],
+		"paymentTerms": doc.get("payment_terms_template"),
+		"amendedFrom": doc.get("amended_from"),
 		# Several Sales Orders' worth of items can land on one consolidated invoice
 		# (create_consolidated_sales_invoice) -- every distinct source order via each
 		# line's own native sales_order field, not a stored link on the invoice itself.
@@ -209,3 +221,83 @@ def _invoice_detail(doc) -> dict:
 			for r in receipts
 		],
 	}
+
+
+# ---------------- draft invoices ----------------
+
+
+@contextmanager
+def as_billing_system():
+	"""ERPNext checks the session user's permission on ledger accounts while building, saving or
+	submitting an invoice, which Sales staff deliberately don't have. Only for use after a role
+	check. Hands back the real user, for the caller to record on the document."""
+	from dms_erp.document_api import _as_system
+
+	user = frappe.session.user
+	with _as_system():
+		yield user
+
+
+def record_author(invoice: str, user: str, created: bool = False):
+	"""Puts the staff member back on a document written inside as_billing_system."""
+	values = {"modified_by": user, **({"owner": user} if created else {})}
+	frappe.db.set_value("Sales Invoice", invoice, values, update_modified=False)
+
+
+def _load_draft_invoice(invoice: str):
+	"""Only drafts raised from an app order: other drafts on the site (an import, someone's
+	half-typed Desk entry) are not the staff app's to post or delete."""
+	from dms_erp.sales.order_api import _assert_can_manage_orders
+
+	_assert_can_manage_orders()
+	doc = frappe.get_doc("Sales Invoice", invoice)
+	if doc.docstatus != 0:
+		frappe.throw(_("{0} is not a draft any more.").format(invoice), frappe.ValidationError)
+	if not any(row.sales_order for row in doc.items):
+		frappe.throw(_("{0} was not raised from a sales order. Open it in ERP Desk.").format(invoice), frappe.ValidationError)
+	return doc
+
+
+@frappe.whitelist(methods=["POST", "PUT"])
+def update_draft_sales_invoice(invoice: str, payment_terms: str):
+	"""Changes a draft invoice's payment terms; "" puts back the dealer's own. Due date and
+	payment schedule follow from the terms."""
+	doc = _load_draft_invoice(invoice)
+	if doc.amended_from:
+		frappe.throw(_("{0} is an amendment: edit it from the cancelled invoice {1}.").format(invoice, doc.amended_from), frappe.ValidationError)
+	assert_may_choose(doc.customer, payment_terms, current=doc.payment_terms_template)
+	with as_billing_system() as user:
+		apply_terms(doc, payment_terms)
+		doc.save(ignore_permissions=True)
+	record_author(doc.name, user)
+	return _invoice_detail(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def submit_sales_invoice(invoice: str):
+	"""Posts a draft invoice. It is dated the day it is posted, as ERPNext does unless the
+	posting date was fixed by hand, with the due dates counted from that day."""
+	doc = _load_draft_invoice(invoice)
+	if doc.amended_from:
+		from dms_erp.document_api import submit_amendment
+
+		return submit_amendment("Sales Invoice", invoice)
+	with as_billing_system() as user:
+		if not doc.get("set_posting_time") and getdate(doc.posting_date) != getdate(today()):
+			doc.posting_date = today()
+			reset_schedule(doc)
+		doc.flags.ignore_permissions = True
+		doc.submit()
+	record_author(doc.name, user)
+	return _invoice_detail(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_draft_sales_invoice(invoice: str):
+	"""A draft has posted nothing, so it is deleted rather than cancelled; its order can then
+	be invoiced again."""
+	doc = _load_draft_invoice(invoice)
+	if doc.amended_from:
+		frappe.throw(_("{0} is an amendment: discard it from the cancelled invoice {1}.").format(invoice, doc.amended_from), frappe.ValidationError)
+	frappe.delete_doc("Sales Invoice", invoice, ignore_permissions=True)
+	return {"id": invoice, "deleted": True}

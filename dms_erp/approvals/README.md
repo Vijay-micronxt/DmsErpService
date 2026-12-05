@@ -67,6 +67,15 @@ means an invoice past its due date and still unpaid, and this app posts no
 Sales Invoice or Payment Entry (see `dashboard.api`'s own honest
 `outstandingReceivables: 0`). A real #2 needs AR tracking built first.
 
+**Cancel and amend** (`dms_erp.document_api`) is the other #5 caller: Quotation, Sales Order, Delivery
+Note, Sales Invoice, Purchase Order and Purchase Invoice. `cancel_document` and `submit_amendment` go
+through `gate_authorized_action` (payload actions of the same names, replayed from
+`document_api.APPROVAL_ACTIONS`). Making and editing the amendment draft is not gated, since a draft has
+no effect; submitting it is. A cancel is refused, naming them, while submitted documents hang off the
+target — there is no "cancel all". The older stage-only `advance_order_stage(..., "Cancelled")` is still
+what the dealer portal raises; it leaves the order submitted, so such an order can then be cancelled for
+real and amended.
+
 **Version diff for #5** (`api.preview_approval`): before vs after for a still-Pending
 amend/cancel request, built from the live document without changing it — for a quotation
 edit, `quotation_api.preview_amend` re-prices the would-be lines exactly as the amend
@@ -94,6 +103,11 @@ document has moved on, so a "before" read today would be wrong.
    direct-order-vs-Quotation-conversion), pass `gate_authorized_action`'s or
    `gate_document_creation`'s `applier_action` to record which one to replay --
    see `_apply_amend_or_cancel` / `_apply_credit_limit_exceeded`.
+
+`gate_authorized_action` keeps one Pending request per document, action and line
+(`_refuse_if_already_pending`): a repeat is refused with "already waiting for
+approval" instead of queued again. Creation gates are not covered -- there is no
+document yet to key them on.
 
 No new doctype, no new endpoints -- `list_pending_approvals`/`get_approval`/
 `decide_approval` and the `Approval Request` list view work for every trigger

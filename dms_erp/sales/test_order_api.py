@@ -10,7 +10,7 @@ from dms_erp.loaded import Loaded
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.dealer_classification import DEALER_CLASSIFICATION_MASTER
 from dms_erp.pricing.setup import setup_pricing
-from dms_erp.sales import dealer_api, inquiry_api, order_api, picking_api
+from dms_erp.sales import dealer_api, inquiry_api, invoice_api, order_api, picking_api
 from dms_erp.warehouse import allocation_api
 from dms_erp.sales import utils as sales_utils
 from dms_erp.sales.dealer_address_api import create_dealer_address
@@ -423,6 +423,24 @@ class TestOrderApi(FrappeTestCase):
 		frappe.db.set_value("Sales Order", retail_order["id"], "custom_fulfillment_stage", "Dispatched")
 		invoice = order_api.create_sales_invoice(retail_order["id"])
 		self.assertEqual(invoice["channel"], "Retail")
+
+	def test_invoice_is_a_draft_until_submitted(self):
+		order = self._make_order()
+		frappe.db.set_value("Sales Order", order["id"], "custom_fulfillment_stage", "Dispatched")
+		invoice = order_api.create_sales_invoice(order["id"])
+		self.assertTrue(invoice["draft"])
+		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice["id"], "docstatus"), 0)
+		# ERPNext doesn't count a draft as billed, so only our own check stops a second one.
+		with self.assertRaises(frappe.ValidationError):
+			order_api.create_sales_invoice(order["id"])
+		self.assertEqual(invoice_api.submit_sales_invoice(invoice["id"])["state"], "submitted")
+
+	def test_a_deleted_draft_invoice_frees_the_order(self):
+		order = self._make_order()
+		frappe.db.set_value("Sales Order", order["id"], "custom_fulfillment_stage", "Dispatched")
+		invoice = order_api.create_sales_invoice(order["id"])
+		invoice_api.delete_draft_sales_invoice(invoice["id"])
+		self.assertTrue(order_api.create_sales_invoice(order["id"])["draft"])
 
 	def test_write_requires_sales_or_management_role(self):
 		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.item, qty=1, source="Phone")

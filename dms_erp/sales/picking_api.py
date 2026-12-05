@@ -38,6 +38,8 @@ def _serialize(doc) -> dict:
 		"suggestedBayId": doc.suggested_bay,
 		"picker": doc.picker,
 		"status": doc.status,
+		# When it last changed: for a Picked task that is when it was picked (nothing edits it afterwards).
+		"updatedAt": str(doc.modified),
 	}
 
 
@@ -50,16 +52,27 @@ def list_all_pick_tasks(order: str | None = None) -> list[dict]:
 
 
 @frappe.whitelist(methods=["GET"])
-def list_pick_tasks(order: str | None = None, search: str | None = None, limit: int = 20, offset: int = 0):
+def list_pick_tasks(
+	order: str | None = None, search: str | None = None, status: str | None = None, limit: int = 20, offset: int = 0
+):
 	limit, offset = clamp(limit, offset)
 	# Pick Task's own name is a random hash (autoname: hash), not something a user
 	# would ever type — item code is the human-facing identifier on this screen.
 	filters = {"sales_order": order} if order else {}
 	if search:
 		filters["item"] = ["like", f"%{search}%"]
+	if status:
+		filters["status"] = status
 	total = frappe.db.count("Pick Task", filters=filters)
+	# Asking for one status is how a "recently picked" history is read: newest first. Without it the list
+	# stays oldest first, as every existing caller expects.
 	names = frappe.get_all(
-		"Pick Task", filters=filters, pluck="name", order_by="creation asc", limit_start=offset, limit_page_length=limit
+		"Pick Task",
+		filters=filters,
+		pluck="name",
+		order_by="modified desc" if status else "creation asc",
+		limit_start=offset,
+		limit_page_length=limit,
 	)
 	return {
 		"items": [_serialize(frappe.get_doc("Pick Task", name)) for name in names],

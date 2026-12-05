@@ -66,6 +66,9 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"number": doc.name,
+		# Cancelled orders and unsubmitted amendments stay listed, marked, so they can be amended.
+		"state": ("Draft", "Submitted", "Cancelled")[doc.docstatus or 0],
+		"amendedFrom": doc.amended_from,
 		"date": doc.transaction_date,
 		"supplier": doc.supplier,
 		"expectedReadyDate": doc.schedule_date,
@@ -86,6 +89,8 @@ def _serialize(doc) -> dict:
 
 _PO_FIELDS = [
 	"name",
+	"docstatus",
+	"amended_from",
 	"transaction_date",
 	"supplier",
 	"schedule_date",
