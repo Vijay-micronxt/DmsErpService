@@ -67,6 +67,16 @@ CUSTOM_FIELDS = {
 			"search_index": 1,
 		},
 		{
+			"fieldname": "custom_delivered_to_dealer_on",
+			"fieldtype": "Date",
+			"label": "Delivered to Dealer On",
+			"description": "When the supplier delivered a drop-ship order to the dealer.",
+			"read_only": 1,
+			"no_copy": 1,
+			"allow_on_submit": 1,
+			"insert_after": "custom_drop_ship_sales_order",
+		},
+		{
 			"fieldname": "custom_customer_billing_address",
 			"fieldtype": "Link",
 			"options": "Address",
@@ -113,6 +123,17 @@ CUSTOM_FIELDS = {
 			"allow_on_submit": 1,
 			"description": "Ticked once Management has been told this PO is unpaid after 180 days, so the same PO isn't flagged again every day. Cleared when the payment status goes back to Unpaid.",
 			"insert_after": "custom_paid_on",
+		},
+	],
+	"Item": [
+		{
+			"fieldname": "custom_reorder_drafted",
+			"fieldtype": "Check",
+			"label": "Reorder Draft Made",
+			"description": "Set when a draft purchase order was made for the item's current shortage, and cleared when the shortage ends.",
+			"read_only": 1,
+			"no_copy": 1,
+			"insert_after": "lead_time_days",
 		},
 	],
 	"Purchase Order Item": [
@@ -203,6 +224,26 @@ CUSTOM_FIELDS = {
 			"label": "Production MOQ (Boxes)",
 			"description": "The supplier's own minimum quantity when an item has to be produced.",
 			"insert_after": "custom_moq",
+		},
+		{
+			"fieldname": "custom_msme",
+			"fieldtype": "Check",
+			"label": "MSME",
+			"default": "0",
+			"in_standard_filter": 1,
+			"description": "Tick for a supplier registered as an MSME. Their unpaid purchase invoices are flagged for payment (DMS Purchase Settings sets after how many days).",
+			"insert_after": "custom_production_moq",
+		},
+	],
+	"Purchase Invoice": [
+		{
+			"fieldname": "custom_msme_reminded_on",
+			"fieldtype": "Date",
+			"label": "MSME Payment Reminder Sent On",
+			"read_only": 1,
+			"allow_on_submit": 1,
+			"no_copy": 1,
+			"insert_after": "due_date",
 		},
 	],
 }

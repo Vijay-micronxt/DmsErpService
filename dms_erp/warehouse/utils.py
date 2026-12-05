@@ -173,6 +173,7 @@ def reserved_qty_for_items(item_codes) -> dict[str, float]:
 		join `tabSales Order` so on so.name = soi.parent
 		where soi.item_code in %(items)s and so.docstatus = 1
 			and so.custom_fulfillment_stage not in ('Dispatched', 'Delivered', 'Cancelled')
+			and ifnull(soi.delivered_by_supplier, 0) = 0
 		group by soi.item_code""",
 		{"items": tuple(codes)},
 	):
@@ -194,6 +195,7 @@ def reserving_orders_for_item(item_code: str) -> list[dict]:
 		join `tabSales Order` so on so.name = soi.parent
 		where soi.item_code = %(item)s and so.docstatus = 1
 			and so.custom_fulfillment_stage not in ('Dispatched', 'Delivered', 'Cancelled')
+			and ifnull(soi.delivered_by_supplier, 0) = 0
 		group by so.name, so.customer
 		order by so.transaction_date asc""",
 		{"item": item_code},

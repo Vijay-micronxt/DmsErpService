@@ -15,6 +15,7 @@ unaffected and untouched.
 
 import frappe
 from frappe import _
+from frappe.utils import cint, date_diff, today
 
 from dms_erp.catalog.utils import (
 	item_pieces_per_box,
@@ -23,7 +24,8 @@ from dms_erp.catalog.utils import (
 	item_weight_per_box_kg,
 )
 from dms_erp.pagination import clamp, date_range_filter
-from dms_erp.purchase.po_api import remaining_ready_qty_for_line
+from dms_erp.purchase import pickup_combos
+from dms_erp.purchase.po_api import list_materials_ready_for_pickup, remaining_ready_qty_for_line
 from dms_erp.warehouse import inward_api
 
 PICKUP_RUN_WRITE_ROLES = {"DMS Purchase", "DMS Warehouse", "DMS Management", "System Manager"}
@@ -76,6 +78,7 @@ def _serialize(doc) -> dict:
 		"vehicleType": doc.vehicle_type,
 		"transporterVehicle": doc.get("transporter_vehicle") or None,
 		"vehicleNumber": doc.vehicle_number,
+		"driver": doc.get("driver") or None,
 		"scheduledDate": doc.scheduled_date,
 		"status": doc.status,
 		"totalBoxes": doc.total_boxes,
@@ -251,6 +254,22 @@ def create_vehicle_type(
 	return _serialize_vehicle_type(doc)
 
 
+def run_filters(supplier=None, status=None, search=None, from_date=None, to_date=None) -> dict:
+	filters = {}
+	if supplier:
+		filters["supplier"] = supplier
+	if status:
+		filters["status"] = status
+	date_range_filter(filters, "scheduled_date", from_date, to_date)
+	if search and search.strip():
+		pattern = ["like", f"%{search.strip()}%"]
+		matches: set[str] = set()
+		for field in ("name", "supplier", "vehicle_type", "vehicle_number", "driver"):
+			matches.update(frappe.get_all("Pickup Run", filters={**filters, field: pattern}, pluck="name"))
+		filters["name"] = ["in", list(matches) or [""]]
+	return filters
+
+
 @frappe.whitelist(methods=["GET"])
 def list_pickup_runs(
 	supplier: str | None = None,
@@ -261,23 +280,10 @@ def list_pickup_runs(
 	from_date: str | None = None,
 	to_date: str | None = None,
 ):
-	"""One page of pickup runs: status, scheduled-date range and search (run number, supplier or
-	vehicle number) all applied here."""
+	"""One page of pickup runs: status, scheduled-date range and search (run number, supplier, vehicle
+	type, vehicle number or driver) all applied here."""
 	limit, offset = clamp(limit, offset)
-	filters = {}
-	if supplier:
-		filters["supplier"] = supplier
-	if status:
-		filters["status"] = status
-	date_range_filter(filters, "scheduled_date", from_date, to_date)
-	if search and search.strip():
-		pattern = ["like", f"%{search.strip()}%"]
-		matches = (
-			set(frappe.get_all("Pickup Run", filters={**filters, "name": pattern}, pluck="name"))
-			| set(frappe.get_all("Pickup Run", filters={**filters, "supplier": pattern}, pluck="name"))
-			| set(frappe.get_all("Pickup Run", filters={**filters, "vehicle_number": pattern}, pluck="name"))
-		)
-		filters["name"] = ["in", list(matches) or [""]]
+	filters = run_filters(supplier, status, search, from_date, to_date)
 	total = frappe.db.count("Pickup Run", filters=filters)
 	names = frappe.get_all(
 		"Pickup Run", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit
@@ -303,6 +309,7 @@ def create_pickup_run(
 	vehicle_number: str | None = None,
 	scheduled_date=None,
 	transporter_vehicle: str | None = None,
+	driver: str | None = None,
 ):
 	_assert_can_manage_pickup_runs()
 
@@ -326,6 +333,7 @@ def create_pickup_run(
 			"vehicle_type": vehicle_type,
 			"transporter_vehicle": transporter_vehicle,
 			"vehicle_number": vehicle_number,
+			"driver": (driver or "").strip() or None,
 			"scheduled_date": scheduled_date,
 			"status": "Draft",
 			"total_boxes": total_boxes,
@@ -396,3 +404,81 @@ def advance_pickup_run_status(pickup_run: str, next_status: str):
 	doc.status = next_status
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
+
+
+DEFAULT_URGENT_TRANSPORT_DAYS = 12
+
+
+def transport_mode_for(days_left: int | None, urgent_days: int) -> str | None:
+	"""Truck when the material is needed in fewer than `urgent_days` days (overdue included), a container
+	otherwise. None when no date says when it is needed. Pure."""
+	if days_left is None:
+		return None
+	return "Truck" if days_left < urgent_days else "Container"
+
+
+@frappe.whitelist(methods=["GET"])
+def suggest_pickups() -> dict:
+	"""Material the suppliers have marked ready and nobody has booked yet, grouped into the pickups it
+	suggests: one per supplier and kind of transport, the most urgent first. A suggestion only --
+	nothing is created until someone picks a vehicle and saves the run. "Needed by" is the Purchase
+	Order line's Required By date."""
+	_assert_can_manage_pickup_runs()
+	urgent_days = cint(frappe.db.get_single_value("DMS Purchase Settings", "urgent_transport_days")) or DEFAULT_URGENT_TRANSPORT_DAYS
+	ready = list_materials_ready_for_pickup()
+	dates = {}
+	if ready:
+		dates = {
+			row.name: row.schedule_date
+			for row in frappe.get_all("Purchase Order Item", filters={"name": ["in", [r["line"] for r in ready]]}, fields=["name", "schedule_date"])
+		}
+	groups: dict[tuple, dict] = {}
+	for row in ready:
+		needed = dates.get(row["line"])
+		days_left = date_diff(needed, today()) if needed else None
+		mode = transport_mode_for(days_left, urgent_days)
+		group = groups.setdefault(
+			(row["supplier"], mode),
+			{
+				"supplier": row["supplier"],
+				"supplierName": frappe.get_cached_value("Supplier", row["supplier"], "supplier_name") or row["supplier"],
+				"mode": mode,
+				"daysLeft": None,
+				"neededBy": None,
+				"boxes": 0,
+				"weightKg": 0.0,
+				"lines": [],
+			},
+		)
+		weight = item_weight_per_box_kg(row["itemCode"])
+		# One line of unknown weight leaves the whole load unknown, as _check_weight_capacity treats it.
+		group["weightKg"] = None if group["weightKg"] is None or not weight else group["weightKg"] + weight * row["readyQty"]
+		group["boxes"] += row["readyQty"]
+		if days_left is not None and (group["daysLeft"] is None or days_left < group["daysLeft"]):
+			group["daysLeft"], group["neededBy"] = days_left, str(needed)
+		group["lines"].append(
+			{
+				"line": row["line"],
+				"po": row["po"],
+				"itemCode": row["itemCode"],
+				"itemName": frappe.get_cached_value("Item", row["itemCode"], "item_name") or row["itemCode"],
+				"weightPerBoxKg": weight or None,
+				"readyQty": row["readyQty"],
+				"neededBy": str(needed) if needed else None,
+				"daysLeft": days_left,
+			}
+		)
+	ordered = sorted(groups.values(), key=lambda g: (g["daysLeft"] is None, g["daysLeft"] or 0, g["supplierName"]))
+	options = pickup_combos.vehicle_options()
+	for group in ordered:
+		location = frappe.db.get_value("Supplier", group["supplier"], ["custom_latitude", "custom_longitude"]) or (None, None)
+		group["latitude"], group["longitude"] = (location[0], location[1]) if location[0] and location[1] else (None, None)
+		group["vehicle"] = pickup_combos.best_vehicle(options, group["mode"], group["weightKg"], group["boxes"])
+	radius_km = cint(frappe.db.get_single_value("DMS Purchase Settings", "combine_suppliers_within_km")) or pickup_combos.DEFAULT_COMBINE_KM
+	return {
+		"urgentDays": urgent_days,
+		"suggestions": ordered,
+		"combineWithinKm": radius_km,
+		"combined": pickup_combos.combine(ordered, options, radius_km, urgent_days),
+		"withoutLocation": sorted({g["supplierName"] for g in ordered if g["latitude"] is None}),
+	}

@@ -207,3 +207,8 @@ class TestDealerWriteApi(FrappeTestCase):
 			dealer_api.create_dealer("DW Denied Co", group=GROUP)
 		with self.assertRaises(frappe.PermissionError):
 			dealer_api.update_dealer("DW Update Co", {"disabled": True})
+
+	def test_dealer_msme_tick_sets_and_clears(self):
+		self.assertFalse(dealer_api.create_dealer("DW Plain MSME Co", group=GROUP)["msme"])
+		self.assertTrue(dealer_api.create_dealer("DW MSME Co", group=GROUP, msme=True)["msme"])
+		self.assertFalse(dealer_api.update_dealer("DW MSME Co", {"msme": False})["msme"])

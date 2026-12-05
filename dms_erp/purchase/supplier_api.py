@@ -20,6 +20,7 @@ import re
 
 import frappe
 from frappe import _
+from frappe.utils import sbool
 
 SUPPLIER_WRITE_ROLES = {"DMS Purchase", "DMS Management", "System Manager"}
 
@@ -117,6 +118,7 @@ def _serialize(
 	phone: str | None = None,
 	email: str | None = None,
 	bank: dict | None = None,
+	msme: int = 0,
 ) -> dict:
 	# Unset Float fields read back as 0.0, which the staff app showed as "GPS 0, 0" for
 	# every supplier without a location -- 0,0 (open sea off West Africa) is never a real
@@ -147,6 +149,7 @@ def _serialize(
 		"email": email,
 		# {bankName, accountNumber, ifsc, accountName} or None -- see _supplier_banks.
 		"bank": bank,
+		"msme": bool(msme),
 	}
 
 
@@ -173,6 +176,7 @@ def list_suppliers(search: str | None = None, disabled: bool = False):
 			"custom_production_moq",
 			"custom_phone",
 			"custom_email",
+			"custom_msme",
 			*([_gstin_field()] if _gstin_field() else []),
 		],
 		order_by="supplier_name asc",
@@ -196,6 +200,7 @@ def list_suppliers(search: str | None = None, disabled: bool = False):
 			r.custom_phone,
 			r.custom_email,
 			banks.get(r.name),
+			r.custom_msme,
 		)
 		for r in rows
 	]
@@ -221,6 +226,7 @@ def get_supplier(supplier: str):
 		doc.get("custom_phone"),
 		doc.get("custom_email"),
 		_supplier_banks([doc.name]).get(doc.name),
+		doc.get("custom_msme"),
 	)
 
 
@@ -251,6 +257,7 @@ def create_supplier(
 	phone: str | None = None,
 	email: str | None = None,
 	bank: dict | None = None,
+	msme: bool = False,
 ):
 	"""BRD MD-02 — create a supplier (a native Supplier). `group` falls back to the site's
 	Buying Settings default when omitted."""
@@ -288,6 +295,8 @@ def create_supplier(
 		values["custom_phone"] = phone.strip()
 	if email:
 		values["custom_email"] = email.strip()
+	if sbool(msme):
+		values["custom_msme"] = 1
 
 	doc = frappe.get_doc(values)
 	doc.insert(ignore_permissions=True)
@@ -299,7 +308,7 @@ def create_supplier(
 @frappe.whitelist(methods=["POST", "PUT"])
 def update_supplier(supplier: str, patch: dict):
 	"""Patch keys: name, group, country, latitude, longitude, disabled, insuranceHolder,
-	address, contactPerson, moq, productionMoq, gstin, phone, email, bank. An empty string
+	address, contactPerson, moq, productionMoq, gstin, phone, email, bank, msme. An empty string
 	clears gstin / phone / email (an omitted key leaves it as is); `bank` is
 	{bankName, accountNumber, ifsc} and null/empty removes the supplier's bank account."""
 	_assert_can_manage_suppliers()
@@ -333,6 +342,8 @@ def update_supplier(supplier: str, patch: dict):
 			doc.set(field_map[key], value)
 		elif key == "disabled":
 			doc.disabled = 1 if value else 0
+		elif key == "msme":
+			doc.set("custom_msme", 1 if sbool(value) else 0)
 		elif key == "gstin" and _gstin_field():
 			doc.set("gstin", value.strip().upper() if value else None)
 		elif key == "phone":

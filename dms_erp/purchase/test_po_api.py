@@ -2,6 +2,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, today
 
+from dms_erp import document_api
 from dms_erp.catalog import series_api
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
@@ -348,3 +349,75 @@ class TestPoApi(FrappeTestCase):
 		pending = {row["line"]: row for row in po_api.list_pending_po_lines()}
 		self.assertIn(line_id, pending)
 		self.assertTrue(pending[line_id]["dropShip"])
+
+	def _draft(self, qty=100):
+		return po_api.create_purchase_order(
+			item=self.item, ordered_qty=qty, supplier=self.supplier, expected_ready_date=READY_BY, submit=False
+		)
+
+	def test_a_draft_order_is_not_pending_until_it_is_submitted(self):
+		po = self._draft()
+		self.assertEqual(po["state"], "Draft")
+		line_id = po["lines"][0]["id"]
+		self.assertNotIn(line_id, [row["line"] for row in po_api.list_pending_po_lines()])
+
+		submitted = po_api.submit_draft_purchase_order(po["id"])
+		self.assertEqual(submitted["state"], "Submitted")
+		self.assertIn(line_id, [row["line"] for row in po_api.list_pending_po_lines()])
+
+	def test_editing_a_draft_keeps_the_rate_on_an_item_that_stays(self):
+		po = self._draft()
+		line_id = po["lines"][0]["id"]
+		frappe.db.set_value("Purchase Order Item", line_id, "rate", 275)
+		other = make_item("PO-DRAFT-SECOND-ITEM", "Vitrified")
+
+		edited = po_api.update_draft_purchase_order(
+			po["id"], lines=[{"item": self.item, "qty": 40}, {"item": other, "qty": 5}], expected_ready_date=READY_BY, supplier=self.supplier
+		)
+		self.assertEqual([row["orderedQty"] for row in edited["lines"]], [40, 5])
+		self.assertEqual(edited["lines"][0]["id"], line_id)
+		self.assertEqual(frappe.db.get_value("Purchase Order Item", line_id, "rate"), 275)
+
+	def test_changing_a_drafts_supplier_drops_the_old_suppliers_rate(self):
+		po = self._draft()
+		frappe.db.set_value("Purchase Order Item", po["lines"][0]["id"], "rate", 275)
+		other = make_supplier("PO Test Second Supplier")
+
+		po_api.update_draft_purchase_order(po["id"], lines=[{"item": self.item, "qty": 100}], expected_ready_date=READY_BY, supplier=other)
+		doc = frappe.get_doc("Purchase Order", po["id"])
+		self.assertEqual(doc.supplier, other)
+		self.assertEqual(doc.supplier_name, frappe.db.get_value("Supplier", other, "supplier_name"))
+		self.assertNotEqual(doc.items[0].rate, 275)
+
+	def test_a_draft_can_be_deleted_but_a_submitted_order_cannot_be_changed(self):
+		draft = self._draft()
+		po_api.delete_draft_purchase_order(draft["id"])
+		self.assertFalse(frappe.db.exists("Purchase Order", draft["id"]))
+
+		placed = po_api.create_purchase_order(item=self.item, ordered_qty=10, supplier=self.supplier, expected_ready_date=READY_BY)
+		with self.assertRaises(frappe.ValidationError):
+			po_api.delete_draft_purchase_order(placed["id"])
+		with self.assertRaises(frappe.ValidationError):
+			po_api.update_draft_purchase_order(placed["id"], lines=[{"item": self.item, "qty": 1}], expected_ready_date=READY_BY, supplier=self.supplier)
+
+	def test_an_amendment_draft_cannot_be_submitted_past_its_approval(self):
+		placed = po_api.create_purchase_order(item=self.item, ordered_qty=10, supplier=self.supplier, expected_ready_date=READY_BY)
+		doc = frappe.get_doc("Purchase Order", placed["id"])
+		doc.flags.ignore_permissions = True
+		doc.cancel()
+		amendment = document_api.amend_document("Purchase Order", placed["id"])
+		name = frappe.db.get_value("Purchase Order", {"amended_from": placed["id"]})
+		self.assertTrue(amendment and name)
+		with self.assertRaises(frappe.ValidationError):
+			po_api.submit_draft_purchase_order(name)
+
+	def test_the_list_can_be_narrowed_to_drafts_or_submitted_orders(self):
+		draft = self._draft()
+		placed = po_api.create_purchase_order(item=self.item, ordered_qty=10, supplier=self.supplier, expected_ready_date=READY_BY)
+
+		drafts = [row["id"] for row in po_api.list_purchase_orders(status="Draft", limit=100)["items"]]
+		submitted = [row["id"] for row in po_api.list_purchase_orders(status="Submitted", limit=100)["items"]]
+		self.assertIn(draft["id"], drafts)
+		self.assertNotIn(placed["id"], drafts)
+		self.assertIn(placed["id"], submitted)
+		self.assertNotIn(draft["id"], submitted)

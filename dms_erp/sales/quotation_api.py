@@ -67,7 +67,8 @@ from dms_erp.sales.utils import (
 )
 from dms_erp.warehouse.utils import default_company
 
-QUOTATION_WRITE_ROLES = {"DMS Sales", "DMS Management", "System Manager"}
+# Accounts reviews and sends the quotations dealers ask for (sales/quote_requests.py).
+QUOTATION_WRITE_ROLES = {"DMS Sales", "DMS Management", "System Manager", "Accounts User", "Accounts Manager"}
 NON_EDITABLE_STATUSES = {"Ordered", "Lost", "Cancelled", "Expired"}
 
 
@@ -596,7 +597,7 @@ def guard_native_submit(doc, method=None):
 		status = frappe.get_cached_value("Item", row.item_code, "custom_discontinuation_status") or "Active"
 		if not is_sellable(status):
 			frappe.throw(_("{0} is {1} and can no longer be quoted.").format(row.item_code, status_label(status)), frappe.ValidationError)
-		if flt(row.discount_percentage) > threshold:
+		if flt(row.discount_percentage) > threshold and not doc.flags.get("dms_discount_approved"):
 			frappe.throw(
 				_("{0}'s discount needs Management approval -- use the Quotation Builder app for an override.").format(row.item_code),
 				frappe.ValidationError,
@@ -1197,21 +1198,13 @@ def _detail_changes(doc, edits: dict) -> list[dict]:
 
 @frappe.whitelist(methods=["POST"])
 def submit_draft_quotation(quotation: str):
-	"""Finishes a draft left by the native "Create > Quotation" mapped-doc flow
-	(inquiry_api.make_quotation) from the staff app, instead of sending staff into Desk to
-	press Submit.
+	"""Finishes a draft from the staff app (saved from the Builder, made for a dealer's quote request,
+	or left by the native "Create > Quotation" flow) instead of sending staff into Desk to press
+	Submit.
 
-	Re-prices every line from today's approved dealer price first (same _priced_items every
-	other entry point uses), so a draft can never go out at the stale/zero numbers it was
-	saved with -- a line with no approved price or no stock fails here with the same message
-	the Quotation Builder would give. It then submits WITHOUT dms_prevalidated, on purpose:
-	guard_native_submit still runs its address, catalog, discount-threshold and channel-
-	override checks, which _priced_items alone doesn't cover and which a submit-time hook
-	can only block, not route to Approvals.
-
-	Mirrors _create_quotation's last step: the source Inquiry becomes Quoted/linked -- only
-	if it is still Open, so submitting a draft late never overwrites an Inquiry that has
-	since moved on."""
+	A discount over the approval threshold is queued, the same as on a new quotation, and the draft
+	stays a draft until Management decides: quote requests arrive as drafts, so refusing outright
+	left Accounts no way to give one a discount."""
 	_assert_can_manage_quotations()
 	doc = frappe.get_doc("Quotation", quotation)
 	if doc.docstatus != 0:
@@ -1223,10 +1216,55 @@ def submit_draft_quotation(quotation: str):
 	if not doc.items:
 		frappe.throw(_("Add at least one line before submitting."), frappe.ValidationError)
 
+	from dms_erp.approvals.api import _discount_approval_threshold_pct, gate_document_creation
+
+	threshold = _discount_approval_threshold_pct()
+	discounts = {row.item_code: flt(row.discount_percentage) for row in doc.items if flt(row.discount_percentage) > threshold}
+	if not discounts:
+		return _submit_draft(quotation)
+	if frappe.db.exists("Approval Request", {"status": "Pending", "reference_doctype": "Quotation", "payload": ["like", f'%"quotation": "{quotation}"%']}):
+		frappe.throw(_("{0} is already waiting for Management approval.").format(quotation), frappe.ValidationError)
+	return gate_document_creation(
+		trigger_type="Discount Over Price List",
+		reference_doctype="Quotation",
+		reason=f"{frappe.session.user} applied a discount on draft {quotation}: {', '.join(f'{item} {pct:g}%' for item, pct in discounts.items())}.",
+		create_fn=_submit_draft,
+		create_kwargs={"quotation": quotation, "approved_discounts": discounts},
+		applier_action="submit_draft",
+	)
+
+
+def _submit_draft(quotation: str, approved_discounts: dict | None = None) -> dict:
+	"""Unguarded core of submit_draft_quotation, also replayed by approvals once a discount is approved.
+
+	Re-prices every line from today's approved dealer price first (same _priced_items every other entry
+	point uses), so a draft can never go out at the stale/zero numbers it was saved with. It then submits
+	WITHOUT dms_prevalidated, on purpose: guard_native_submit still runs its address, catalog, discount
+	and channel-override checks, which _priced_items alone doesn't cover. `approved_discounts` is what
+	Management agreed to: a draft edited to give more than that since is not covered by it.
+
+	The source Inquiry becomes Quoted/linked only if it is still Open, so submitting a draft late never
+	overwrites an Inquiry that has since moved on."""
+	doc = frappe.get_doc("Quotation", quotation)
+	if doc.docstatus != 0:
+		frappe.throw(_("Only a draft quotation can be submitted."), frappe.ValidationError)
+	if approved_discounts is not None:
+		from dms_erp.approvals.api import _discount_approval_threshold_pct
+
+		threshold = _discount_approval_threshold_pct()
+		for row in doc.items:
+			pct = flt(row.discount_percentage)
+			if pct > threshold and pct > flt(approved_discounts.get(row.item_code)):
+				frappe.throw(
+					_("The discount on {0} was raised after approval was asked for. Submit the draft again.").format(row.item_code),
+					frappe.ValidationError,
+				)
+
 	items = _priced_items(doc.party_name, doc.custom_markup_pct or 0, _lines_from_items(doc.items))
 	doc.items = []
 	for item in items:
 		doc.append("items", item)
+	doc.flags.dms_discount_approved = approved_discounts is not None
 	doc.save(ignore_permissions=True)
 	doc.submit()
 

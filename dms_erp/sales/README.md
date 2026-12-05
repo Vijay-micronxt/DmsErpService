@@ -422,3 +422,31 @@ Quotation, order and invoice endpoints take `payment_terms` (a Payment Terms Tem
 quotation's terms carry into its order, an order's into its invoice. Choosing terms with a lower
 advance than the dealer's is for Management only (`sales/payment_terms.py`), since the order's
 terms drive the dispatch advance gate.
+
+## Supplier delivers to the dealer (drop shipping)
+
+`drop_ship.py` sends a whole order, or some of its lines, straight from the supplier to the dealer.
+`create_drop_ship_orders` makes one draft Purchase Order per supplier, addressed to the dealer;
+`mark_delivered_to_dealer` records the delivery on the submitted one. It uses ERPNext's own
+drop-ship fields, so those lines never reach a Delivery Note, Bin reserved quantity or our stock.
+
+- A line is the supplier's only while a live purchase order carries it. Purchase Order document
+  events keep that true, so deleting or cancelling the order (in the staff app or Desk) returns the
+  line to the warehouse, including its pick task.
+- Splitting is by whole line. A line already picked or invoiced can't be sent to a supplier.
+- Supplier lines are invoiced once delivered; warehouse lines once dispatched. An order supplied
+  wholly by suppliers goes from its open stage to Delivered when the last purchase order is marked.
+- An order with a live supplier order can't be cancelled and isn't auto-cancelled by the
+  reservation job. The dealer is told only that delivery is being arranged: supplier names and
+  purchase orders are stripped from every dealer payload.
+
+## Quote requests, factory checks and discounts
+
+- A quote request makes a *draft* (`quote_requests.py`): nothing reaches the dealer until Accounts
+  submits it, and the draft number is stripped from every dealer payload.
+- "Being checked with the factory" is shown only when `Inquiry.factory_check_requested_at` is set,
+  which happens only once somebody in Purchase was actually notified (`shortfall.py`).
+- `submit_draft_quotation` queues a discount for approval instead of refusing it. The request records
+  the discounts asked for; a draft raised above them afterwards is not covered.
+- A typed rate on a saved draft is not kept at submission: the draft is repriced from the dealer's
+  price (`_lines_from_items`).

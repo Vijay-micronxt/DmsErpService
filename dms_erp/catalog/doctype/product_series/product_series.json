@@ -12,6 +12,14 @@
   "thickness",
   "finish",
   "sub_finish",
+  "section_break_attributes",
+  "color",
+  "base_colour",
+  "colour_attribute_1",
+  "column_break_attributes",
+  "colour_attribute_2",
+  "design_attribute_1",
+  "design_attribute_2",
   "section_break_uom",
   "pieces_per_box",
   "sqft_per_box",
@@ -70,6 +78,51 @@
    "fieldname": "sub_finish",
    "fieldtype": "Autocomplete",
    "label": "Sub Finish"
+  },
+  {
+   "fieldname": "section_break_attributes",
+   "fieldtype": "Section Break",
+   "label": "Colour and Design"
+  },
+  {
+   "fieldname": "color",
+   "fieldtype": "Data",
+   "label": "Colour",
+   "description": "Optional. Filled into a new item of this series when the item has none."
+  },
+  {
+   "fieldname": "base_colour",
+   "fieldtype": "Data",
+   "label": "Base Colour",
+   "description": "Optional. Filled into a new item of this series when the item has none."
+  },
+  {
+   "fieldname": "colour_attribute_1",
+   "fieldtype": "Data",
+   "label": "Colour Attribute 1",
+   "description": "Optional. Filled into a new item of this series when the item has none."
+  },
+  {
+   "fieldname": "column_break_attributes",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "colour_attribute_2",
+   "fieldtype": "Data",
+   "label": "Colour Attribute 2",
+   "description": "Optional. Filled into a new item of this series when the item has none."
+  },
+  {
+   "fieldname": "design_attribute_1",
+   "fieldtype": "Data",
+   "label": "Design Attribute 1",
+   "description": "Optional. Filled into a new item of this series when the item has none."
+  },
+  {
+   "fieldname": "design_attribute_2",
+   "fieldtype": "Data",
+   "label": "Design Attribute 2",
+   "description": "Optional. Filled into a new item of this series when the item has none."
   },
   {
    "fieldname": "section_break_uom",
@@ -160,7 +213,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-09-18 00:00:00.000000",
+ "modified": "2026-12-05 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Catalog",
  "name": "Product Series",

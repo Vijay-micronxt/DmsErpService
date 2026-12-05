@@ -12,6 +12,7 @@ APP_ROLE_SLUGS = {
 	"DMS Sales": "sales",
 }
 APP_ROLE_PRIORITY = list(APP_ROLE_SLUGS.keys())
+ACCOUNTS_ROLES = {"Accounts User", "Accounts Manager"}
 
 
 def generate_opaque_token() -> str:
@@ -29,15 +30,25 @@ def resolve_app_roles(user_roles) -> list[str]:
 	return [APP_ROLE_SLUGS[role] for role in APP_ROLE_PRIORITY if role in user_roles]
 
 
-def resolve_primary_role(user_roles) -> str | None:
+def resolve_session_roles(user_roles) -> list[str]:
+	"""The roles a signed-in person works as. ERPNext's own Accounts staff hold no DMS role and work as
+	finance. Kept out of resolve_app_roles, which the user screen reads and writes back: there it would
+	turn an Accounts user into a DMS Finance one on the next save."""
 	app_roles = resolve_app_roles(user_roles)
+	if not app_roles and ACCOUNTS_ROLES & set(user_roles):
+		return ["finance"]
+	return app_roles
+
+
+def resolve_primary_role(user_roles) -> str | None:
+	app_roles = resolve_session_roles(user_roles)
 	return app_roles[0] if app_roles else None
 
 
 def build_user_profile(user: str) -> dict:
 	doc = frappe.get_cached_doc("User", user)
 	roles = frappe.get_roles(user)
-	app_roles = resolve_app_roles(roles)
+	app_roles = resolve_session_roles(roles)
 	return {
 		"name": doc.name,
 		"email": doc.email,

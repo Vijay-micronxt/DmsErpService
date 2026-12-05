@@ -71,7 +71,7 @@ just ignored for pricing as long as the tag is set.
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt
+from frappe.utils import cint, flt, sbool
 
 from dms_erp.finance.ledger import party_balances
 from dms_erp.phone_utils import clean_indian_mobile
@@ -466,6 +466,7 @@ def _serialize(
 	payment_terms: str | None = None,
 	addresses: dict | None = None,
 	phone_role: str | None = None,
+	msme: int = 0,
 ) -> dict:
 	portal_status = portal_status or _NO_PORTAL_ACCOUNT
 	addresses = addresses or {}
@@ -511,6 +512,7 @@ def _serialize(
 		# BRD C.1.4 — a floor on classification (at least Master Dealer), applied by
 		# pricing.dealer_classification.recompute_dealer_classifications, not here.
 		"outOfStation": bool(out_of_station),
+		"msme": bool(msme),
 		"gstin": gstin,
 		"address": address,
 		"outstanding": outstanding,
@@ -675,6 +677,7 @@ def list_dealers(search: str | None = None, disabled: bool = False):
 			"custom_price_visible",
 			"custom_email",
 			"custom_out_of_station",
+			"custom_msme",
 			"custom_gstin",
 			"custom_address",
 			"default_price_list",
@@ -713,6 +716,7 @@ def list_dealers(search: str | None = None, disabled: bool = False):
 			r.payment_terms,
 			address_blocks.get(r.name),
 			r.custom_phone_role or None,
+			r.custom_msme,
 		)
 		for r in rows
 	]
@@ -746,6 +750,7 @@ def get_dealer(dealer: str):
 		doc.payment_terms,
 		_addresses_for([doc.name]).get(doc.name),
 		doc.get("custom_phone_role") or None,
+		doc.get("custom_msme"),
 	)
 
 
@@ -838,6 +843,7 @@ def create_dealer(
 	shipping_address: dict | None = None,
 	shipping_same_as_billing: bool | None = None,
 	phone_role: str | None = None,
+	msme: bool | None = None,
 ):
 	"""BRD MD-01 — create a dealer (a native Customer). `group`/`territory` fall back to
 	the site's Selling Settings defaults when omitted; a group-type Customer Group is
@@ -881,6 +887,8 @@ def create_dealer(
 		values["custom_email"] = email
 	if out_of_station is not None:
 		values["custom_out_of_station"] = 1 if out_of_station else 0
+	if msme is not None:
+		values["custom_msme"] = 1 if sbool(msme) else 0
 	if gstin:
 		values["custom_gstin"] = gstin.strip().upper()
 	if address:
@@ -908,7 +916,7 @@ def create_dealer(
 @frappe.whitelist(methods=["POST", "PUT"])
 def update_dealer(dealer: str, patch: dict):
 	"""Patch keys: name, group, territory, dealerType, salesperson, creditLimit, disabled,
-	phone, phoneRole, priceVisible, email, outOfStation, gstin, address, priceList, paymentTerms, plus
+	phone, phoneRole, priceVisible, email, outOfStation, msme, gstin, address, priceList, paymentTerms, plus
 	billingAddress / shippingAddress ({line1, line2, city, state, pincode}) and
 	shippingSameAsBilling -- real Address records, see _apply_dealer_addresses. Anything else —
 	including `classification`, which is recomputed nightly — is ignored.
@@ -968,6 +976,8 @@ def update_dealer(dealer: str, patch: dict):
 			doc.set("custom_price_visible", 1 if value else 0)
 		elif key == "outOfStation":
 			doc.set("custom_out_of_station", 1 if value else 0)
+		elif key == "msme":
+			doc.set("custom_msme", 1 if sbool(value) else 0)
 		elif key == "address":
 			doc.set("custom_address", value)
 			if value:

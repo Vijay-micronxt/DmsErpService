@@ -1,8 +1,10 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from dms_erp.catalog import api as catalog_api
 from dms_erp.catalog import series_api
 from dms_erp.catalog.setup import setup_catalog
+from dms_erp.pricing.setup import setup_pricing
 from dms_erp.warehouse.test_fixtures import make_supplier
 
 
@@ -60,3 +62,22 @@ class TestSeriesApi(FrappeTestCase):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
 			series_api.create_series(series_name="Series Test Marbello")
+
+	def test_series_colour_and_design_are_optional_and_patchable(self):
+		created = series_api.create_series(series_name="Series Test Marbello", color="Ivory", design_attribute_1="Veined")
+		self.assertEqual((created["color"], created["designAttribute1"], created["baseColour"] or ""), ("Ivory", "Veined", ""))
+		updated = series_api.update_series("Series Test Marbello", {"baseColour": "White", "colourAttribute2": "Warm"})
+		self.assertEqual((updated["color"], updated["baseColour"], updated["colourAttribute2"]), ("Ivory", "White", "Warm"))
+
+	def test_a_new_item_takes_size_colour_and_design_from_its_series_unless_given(self):
+		setup_pricing()
+		series_api.create_series(series_name="Series Test Marbello", size="600x1200mm", color="Ivory", design_attribute_1="Veined")
+		for code in ("SERIES-DEFAULTS-1", "SERIES-DEFAULTS-2"):
+			if frappe.db.exists("Item", code):
+				frappe.delete_doc("Item", code, force=True, ignore_permissions=True)
+		common = {"category": "Vitrified", "supplier": self.supplier, "purchase_cost": 300, "margin_pct": 20, "effective_date": "2026-08-01", "series_ref": "Series Test Marbello"}
+		catalog_api.create_product("SERIES-DEFAULTS-1", "Defaults", **common)
+		catalog_api.create_product("SERIES-DEFAULTS-2", "Own", size="300x300mm", color="Grey", **common)
+		fields = ["custom_size", "custom_color", "custom_design_attribute_1"]
+		self.assertEqual(frappe.db.get_value("Item", "SERIES-DEFAULTS-1", fields), ("600x1200mm", "Ivory", "Veined"))
+		self.assertEqual(frappe.db.get_value("Item", "SERIES-DEFAULTS-2", fields), ("300x300mm", "Grey", "Veined"))

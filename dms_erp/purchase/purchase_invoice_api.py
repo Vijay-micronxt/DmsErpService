@@ -32,6 +32,7 @@ def _serialize_row(row) -> dict:
 		"status": row.status,
 		"total": row.grand_total,
 		"outstanding": row.outstanding_amount,
+		"msmeRemindedOn": row.get("custom_msme_reminded_on"),
 	}
 
 
@@ -73,7 +74,10 @@ def list_purchase_invoices(
 	rows = frappe.get_all(
 		"Purchase Invoice",
 		filters=filters,
-		fields=["name", "posting_date", "supplier", "supplier_name", "bill_no", "status", "grand_total", "outstanding_amount", "docstatus"],
+		fields=[
+			"name", "posting_date", "supplier", "supplier_name", "bill_no", "status", "grand_total", "outstanding_amount", "docstatus",
+			*(["custom_msme_reminded_on"] if frappe.get_meta("Purchase Invoice").has_field("custom_msme_reminded_on") else []),
+		],
 		order_by="posting_date desc, name desc",
 		limit_start=offset,
 		limit_page_length=limit,
@@ -101,6 +105,7 @@ def get_purchase_invoice(purchase_invoice: str):
 		**_serialize_row(doc),
 		"status": "Cancelled" if doc.docstatus == 2 else doc.status,
 		"billDate": doc.bill_date,
+		"supplierIsMsme": bool(frappe.db.get_value("Supplier", doc.supplier, "custom_msme")),
 		"dueDate": doc.due_date,
 		"netTotal": doc.net_total,
 		"taxTotal": doc.total_taxes_and_charges,

@@ -149,6 +149,14 @@ def _serialize_item_row(row) -> dict:
 	}
 
 
+def _pending_draft(doc) -> str | None:
+	if not doc.get("dealer_requested_quote") or doc.linked_quotation or doc.status != "Open":
+		return None
+	from dms_erp.sales.quote_requests import draft_for
+
+	return draft_for(doc.name)
+
+
 def _serialize(doc, prices: dict | None = None) -> dict:
 	"""`prices` is get_prices_for_dealers for a page of inquiries ({(item, dealer): rate}); without it (one
 	inquiry at a time) each row's price is looked up here."""
@@ -187,6 +195,8 @@ def _serialize(doc, prices: dict | None = None) -> dict:
 		"dropReasonNote": doc.get("drop_reason_note"),
 		"linkedSalesOrder": doc.linked_sales_order,
 		"linkedQuotation": doc.linked_quotation,
+		# The draft made for a dealer's quote request, so staff open it instead of starting another.
+		"draftQuotation": _pending_draft(doc),
 		"linkedOpportunity": doc.linked_opportunity,
 	}
 

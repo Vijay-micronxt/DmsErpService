@@ -90,7 +90,8 @@ def ensure_pick_tasks(order: str):
 
 	created = []
 	for row in so.items:
-		if row.name in existing:
+		# A line the supplier delivers to the dealer is never picked from our bays.
+		if row.name in existing or row.delivered_by_supplier:
 			continue
 		item_group = frappe.get_cached_value("Item", row.item_code, "item_group")
 		# ISS-2026-00678 -- a line the dealer explicitly asked for against damaged/

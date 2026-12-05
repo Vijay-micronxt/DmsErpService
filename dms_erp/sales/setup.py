@@ -205,6 +205,16 @@ CUSTOM_FIELDS = {
 		},
 	],
 	"Sales Order Item": [
+		{
+			"fieldname": "custom_drop_ship_added",
+			"fieldtype": "Check",
+			"label": "Supplier Delivery Added After Submit",
+			"description": "Set when a supplier delivery order was raised for this line, so the line returns to the warehouse if that order is removed.",
+			"read_only": 1,
+			"hidden": 1,
+			"no_copy": 1,
+			"insert_after": "delivered_by_supplier",
+		},
 		# BRD C.3.2 -- set once by sales.delivery_risk.review_delivery_risk (daily) when
 		# a delayed supplier PO line threatens this specific line's own delivery_date.
 		# Per-line, not header like custom_reservation_flagged_on above, because
@@ -417,6 +427,15 @@ CUSTOM_FIELDS = {
 			"default": "0",
 			"description": "Tick for a dealer far from the warehouse who should get at least Master Dealer pricing. Set by staff.",
 			"insert_after": "custom_email",
+		},
+		{
+			"fieldname": "custom_msme",
+			"fieldtype": "Check",
+			"label": "MSME",
+			"default": "0",
+			"in_standard_filter": 1,
+			"description": "Tick for a dealer registered as an MSME.",
+			"insert_after": "custom_out_of_station",
 		},
 		{
 			"fieldname": "custom_gstin",

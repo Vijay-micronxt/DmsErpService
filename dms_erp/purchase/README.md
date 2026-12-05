@@ -62,6 +62,11 @@ Phase 4: Purchase Orders, Requirements / reorder-suggestion engine. Implemented.
   (`inward_api.py:151-159`) all refuse a line whose parent PO has
   `custom_drop_ship_sales_order` set.
 
+  Raising a drop-ship order from the dealer's order, line by line, and recording its delivery is
+  `sales/drop_ship.py` (see the sales README). Such a draft keeps the order's supplier, items and
+  quantities; only its date and remarks can be edited. Its received quantity reads 0 until it is
+  marked delivered, because ERPNext fills that field as soon as the line is saved.
+
 - **Reorder-suggestion engine** (`reorder_api.py`) — fully real as of Phase 10.
   `currentStock` and the safety-stock/non-reorderable logic were real from Phase 4
   (Phase 3's live Bin aggregate); `missedDemandQty`, `pendingInquiryQty` and
@@ -209,3 +214,11 @@ instead of a `0` stub, now that Warehouse exists.
   supplier-facing channel, so the app now tells the people who act on it: saving a new non-zero number sends a Notification Log
   to every other Purchase and Warehouse user (not Management, not whoever saved it; the same number again or 0 tells nobody).
   It must not exceed the line's ordered qty and is refused rather than quietly cut down, so a typo (2000 for 200) is visible.
+
+## MSME reminders and pickup suggestions
+
+- `msme.py` flags each unpaid MSME bill once (`custom_msme_reminded_on`), one notification per
+  supplier. "Unpaid" is the ERP's outstanding amount; Tally-only payments are not seen.
+- `suggest_pickups` only suggests: days are counted to the PO line's Required By date, under
+  `urgent_transport_days` is a truck, otherwise a container. Load fit and waiting for a full
+  container are not decided here.

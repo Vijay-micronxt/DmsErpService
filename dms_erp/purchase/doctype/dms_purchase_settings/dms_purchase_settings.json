@@ -15,7 +15,12 @@
   "section_break_delivery_risk",
   "po_delay_grace_days",
   "column_break_delivery_risk",
-  "delivery_risk_eta_buffer_days"
+  "delivery_risk_eta_buffer_days",
+  "section_break_pickup_msme",
+  "urgent_transport_days",
+  "combine_suppliers_within_km",
+  "column_break_msme",
+  "msme_reminder_days"
  ],
  "fields": [
   {
@@ -89,12 +94,42 @@
    "fieldname": "delivery_risk_eta_buffer_days",
    "fieldtype": "Int",
    "label": "Delivery Risk ETA Buffer (Days)"
+  },
+  {
+   "fieldname": "section_break_pickup_msme",
+   "fieldtype": "Section Break",
+   "label": "Pickup Transport and MSME Payments"
+  },
+  {
+   "fieldname": "urgent_transport_days",
+   "fieldtype": "Int",
+   "label": "Truck When Needed Within (Days)",
+   "default": "12",
+   "description": "Ready material needed in fewer than this many days is suggested for a truck; otherwise for a container."
+  },
+  {
+   "fieldname": "combine_suppliers_within_km",
+   "fieldtype": "Int",
+   "label": "Combine Suppliers Within (km)",
+   "default": "100",
+   "description": "Suppliers this close to each other (straight line) can be suggested together as one trip."
+  },
+  {
+   "fieldname": "column_break_msme",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "msme_reminder_days",
+   "fieldtype": "Int",
+   "label": "MSME Payment Reminder (Days)",
+   "default": "30",
+   "description": "An unpaid purchase invoice from an MSME supplier is flagged this many days after the supplier's invoice date."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-04 20:00:00.000000",
+ "modified": "2026-12-05 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "DMS Purchase Settings",

@@ -14,7 +14,7 @@ Idempotent and safe to re-run on every `bench migrate`, same as every other
 setup_* module -- add_permission() itself no-ops a grant that's already set.
 """
 
-from frappe.permissions import add_permission
+from frappe.permissions import add_permission, update_permission_property
 
 # (doctype, role) -> ptypes to grant. Mirrors CATALOG_WRITE_ROLES (catalog/api.py),
 # SALES_WRITE_ROLES (sales/dealer_api.py), SUPPLIER_WRITE_ROLES (purchase/supplier_api.py)
@@ -37,8 +37,18 @@ GRANTS: dict[str, list[str]] = {
 }
 
 
+# Accounts reviews, adjusts and sends the quotations dealers ask for; ERPNext gives its accounting
+# roles no rights on Quotation of their own.
+QUOTATION_REVIEW_ROLES = ["Accounts User", "Accounts Manager"]
+QUOTATION_REVIEW_PTYPES = ["read", "write", "create", "submit", "print"]
+
+
 def setup_permissions():
 	for doctype, roles in GRANTS.items():
 		for role in roles:
 			add_permission(doctype, role, ptype="read")
 			add_permission(doctype, role, ptype="create")
+	for role in QUOTATION_REVIEW_ROLES:
+		add_permission("Quotation", role, ptype="read")
+		for ptype in QUOTATION_REVIEW_PTYPES:
+			update_permission_property("Quotation", role, 0, ptype, 1)

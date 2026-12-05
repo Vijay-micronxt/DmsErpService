@@ -2,6 +2,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_days, today
 
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
@@ -76,7 +77,7 @@ class TestRoutePlanApi(FrappeTestCase):
 			item=self.item,
 			ordered_qty=ordered_qty,
 			supplier=supplier,
-			expected_ready_date="2026-09-01",
+			expected_ready_date=add_days(today(), 30),
 			drop_ship_sales_order=drop_ship_sales_order,
 		)
 		line_id = po["lines"][0]["id"]
@@ -222,7 +223,7 @@ class TestRoutePlanApi(FrappeTestCase):
 		# 30kg/box x 1000 boxes = 30 tonnes, over the 25-tonne test vehicle.
 		heavy_item = make_item("ROUTE-PLAN-HEAVY-ITEM", "Vitrified")
 		frappe.db.set_value("Item", heavy_item, "custom_weight_per_box_kg", 30)
-		po = po_api.create_purchase_order(item=heavy_item, ordered_qty=1000, supplier=self.supplier_a, expected_ready_date="2026-09-01")
+		po = po_api.create_purchase_order(item=heavy_item, ordered_qty=1000, supplier=self.supplier_a, expected_ready_date=add_days(today(), 30))
 		line_id = po["lines"][0]["id"]
 		po_api.set_line_ready(po["id"], line_id, 1000)
 
@@ -261,6 +262,26 @@ class TestRoutePlanApi(FrappeTestCase):
 				stops=[{"supplier": no_gps_supplier}],
 				lines=[{"purchase_order_item": line, "qty": 10}],
 			)
+
+	def test_a_typed_in_vehicle_and_a_driver_are_saved_and_used_at_dispatch(self):
+		vt = pickup_run_api.create_vehicle_type(name="Route Plan Hired Truck", capacity_tonnes=0.001) if not frappe.db.exists("Vehicle Type", "Route Plan Hired Truck") else {"id": "Route Plan Hired Truck"}
+		line = self._ready_line(self.supplier_a)
+		plan = route_plan_api.create_route_plan(
+			stops=[{"supplier": self.supplier_a}],
+			lines=[{"purchase_order_item": line, "qty": 10}],
+			vehicle_type=vt["id"],
+			vehicle_number=" KA-01-ZZ-1 ",
+			driver="Hired Driver",
+		)
+		self.assertEqual((plan["transporter"], plan["vehicleNumber"], plan["driver"]), (None, "KA-01-ZZ-1", "Hired Driver"))
+		dispatched = route_plan_api.advance_route_plan_status(plan["id"], "Dispatched")
+		self.assertEqual(dispatched["status"], "Dispatched")
+		self.assertEqual(frappe.db.get_value("Inward Truck", {"route_plan": plan["id"]}, "vehicle_number"), "KA-01-ZZ-1")
+
+	def test_a_plan_needs_a_vehicle_one_way_or_the_other(self):
+		line = self._ready_line(self.supplier_a)
+		with self.assertRaises(frappe.ValidationError):
+			route_plan_api.create_route_plan(stops=[{"supplier": self.supplier_a}], lines=[{"purchase_order_item": line, "qty": 10}])
 
 	def test_create_route_plan_rejects_a_drop_ship_po_line(self):
 		# BRD C.3.3 -- a drop-ship PO ships straight from the supplier to the end

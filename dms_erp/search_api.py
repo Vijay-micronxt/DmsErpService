@@ -22,7 +22,7 @@ from dms_erp.purchase.purchase_invoice_api import PURCHASE_INVOICE_READ_ROLES
 from dms_erp.sales.delivery_note_api import DELIVERY_NOTE_READ_ROLES
 from dms_erp.sales.invoice_api import INVOICE_READ_ROLES
 
-STAFF_ROLES = {"DMS Sales", "DMS Purchase", "DMS Warehouse", "DMS Management", "DMS Finance", "System Manager"}
+STAFF_ROLES = {"DMS Sales", "DMS Purchase", "DMS Warehouse", "DMS Management", "DMS Finance", "System Manager", "Accounts User", "Accounts Manager"}
 MIN_QUERY_LENGTH = 2
 RESULTS_PER_DOCTYPE = 5
 

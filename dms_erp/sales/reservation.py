@@ -41,6 +41,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, date_diff, getdate, today
 
+from dms_erp.sales.drop_ship import orders_with_supplier_delivery
+
 DEFAULT_MAX_DAYS = 14
 DEFAULT_REMINDER_DAY = 7
 CLOSED_STAGES = {"Dispatched", "Delivered", "Cancelled"}
@@ -70,7 +72,9 @@ def reservation_summary(doc, as_of=None) -> dict:
 	reserved_until = add_days(getdate(doc.transaction_date), max_days)
 	flagged_on = doc.get("custom_reservation_flagged_on")
 	reminder_sent_on = doc.get("custom_reservation_reminder_sent_on")
-	if doc.get("custom_fulfillment_stage") in CLOSED_STAGES or doc.get("docstatus") == 2:
+	# An order the supplier delivers entirely holds none of our stock.
+	holds_nothing = bool(doc.get("items")) and all(row.delivered_by_supplier for row in doc.items)
+	if doc.get("custom_fulfillment_stage") in CLOSED_STAGES or doc.get("docstatus") == 2 or holds_nothing:
 		state = "Closed"
 	elif reminder_sent_on:
 		state = "Reminder Sent"
@@ -129,6 +133,8 @@ def review_reservations(as_of=None) -> dict:
 	max_days, reminder_day = reservation_days()
 	reminded, cancelled, notified = [], [], 0
 	review_users = None
+	# Never auto-cancelled from under a supplier who has been asked to deliver.
+	with_supplier = orders_with_supplier_delivery()
 
 	for row in frappe.get_all(
 		"Sales Order",
@@ -139,6 +145,8 @@ def review_reservations(as_of=None) -> dict:
 		},
 		fields=["name", "customer", "transaction_date", "custom_reservation_reminder_sent_on"],
 	):
+		if row.name in with_supplier:
+			continue
 		age = date_diff(as_of, row.transaction_date)
 		salesperson = _salesperson(row.customer)
 		if review_users is None:
