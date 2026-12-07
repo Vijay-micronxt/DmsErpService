@@ -15,6 +15,21 @@ from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 from dms_erp.setup.client_scripts import sync_client_scripts
 
 CUSTOM_FIELDS = {
+	"Material Request": [
+		{
+			"fieldname": "custom_source_inquiry",
+			"fieldtype": "Link",
+			"options": "Inquiry",
+			"label": "Source Inquiry",
+			"insert_after": "schedule_date",
+		},
+		{
+			"fieldname": "custom_remarks",
+			"fieldtype": "Small Text",
+			"label": "Remarks",
+			"insert_after": "custom_source_inquiry",
+		},
+	],
 	"Purchase Receipt": [
 		{
 			"fieldname": "custom_supplier_invoice_no",
@@ -54,6 +69,13 @@ CUSTOM_FIELDS = {
 			"label": "Reorder Plan",
 			"description": "The reorder plan whose reviewed line produced this Purchase Order.",
 			"insert_after": "custom_vendor_enquiry",
+		},
+		{
+			"fieldname": "custom_raise_requirement",
+			"fieldtype": "Check",
+			"label": "Record a Purchase Requirement on Submit",
+			"description": "For an order not made from a requirement: creates one (a Material Request) and links it when the order is submitted.",
+			"insert_after": "custom_reorder_plan",
 		},
 		{
 			"fieldname": "custom_drop_ship_sales_order",

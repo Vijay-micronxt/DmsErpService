@@ -236,6 +236,18 @@ instead of a `0` stub, now that Warehouse exists.
   suggestion list asks for the same routes each time it opens and the routing service is metered.
   Unlike `optimize_route` it never raises for want of a route: the stops come back with a message.
 
+## Purchase requirements
+
+A requirement is ERPNext's Material Request (type Purchase) rather than a new doctype: it already
+exists in Desk and ERPNext already tracks how much of each line is ordered. It can be raised on its
+own and ordered later (`requirement_api.order_requirement`), or is recorded when an order that came
+from an inquiry, the suggestions, a reorder plan or a vendor enquiry is **submitted**
+(`record_on_order_submit`, a `before_submit` hook so Desk behaves the same). Not at draft time: a
+deleted draft would leave an open requirement with nothing behind it.
+
+Needs `bench migrate` for the fields on Material Request and Purchase Order, and a Default
+Warehouse in Stock Settings (or on the item).
+
 ## Purchase receipts and purchase invoices raised here
 
 - Draft, submit, then cancel / amend through `document_api`, on ERPNext's own documents and mappers.

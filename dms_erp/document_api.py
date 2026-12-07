@@ -33,6 +33,8 @@ DOCUMENTS = {
 	"Delivery Note": {"roles": {"DMS Sales", "DMS Warehouse"}, "date": "posting_date", "date_label": "Posting date"},
 	"Sales Invoice": {"roles": {"DMS Sales", "DMS Finance"}, "date": "due_date", "date_label": "Due date"},
 	"Purchase Order": {"roles": {"DMS Purchase"}, "date": "schedule_date", "date_label": "Required by"},
+	# A purchase requirement (purchase.requirement_api); it carries quantities, not money.
+	"Material Request": {"roles": {"DMS Purchase"}, "date": "schedule_date", "date_label": "Required by"},
 	"Purchase Invoice": {"roles": {"DMS Purchase", "DMS Finance"}, "date": "due_date", "date_label": "Due date"},
 	"Purchase Receipt": {"roles": {"DMS Purchase", "DMS Warehouse"}, "date": "posting_date", "date_label": "Received on"},
 	# No item lines: its draft is edited by finance.payment_entry_api, not save_amendment.
@@ -49,6 +51,7 @@ _LINKED_ROWS = {
 	],
 	"Delivery Note": [("Sales Invoice Item", "delivery_note", "Sales Invoice")],
 	"Sales Invoice": [("Delivery Note Item", "against_sales_invoice", "Delivery Note")],
+	"Material Request": [],
 	"Purchase Order": [
 		("Purchase Receipt Item", "purchase_order", "Purchase Receipt"),
 		("Purchase Invoice Item", "purchase_order", "Purchase Invoice"),
@@ -138,6 +141,13 @@ def _blockers(doctype: str, name: str) -> list[dict]:
 			found.add(("Sales Invoice", row.parent))
 		for other in frappe.get_all("Purchase Order", filters={"custom_drop_ship_sales_order": name, "docstatus": ["!=", 2]}, pluck="name"):
 			found.add(("Purchase Order", other))
+
+	if doctype == "Material Request":
+		# A draft order too: it could never be submitted once its requirement is cancelled.
+		for row in frappe.get_all(
+			"Purchase Order Item", filters={"material_request": name, "docstatus": ["!=", 2]}, fields=["parent"], order_by=None
+		):
+			found.add(("Purchase Order", row.parent))
 
 	if doctype == "Purchase Order":
 		# Not submittable, so ERPNext wouldn't stop this, but putting that truck away would then try
@@ -398,6 +408,8 @@ def _amendment(doc) -> dict:
 def _totals(doc) -> tuple[float, float]:
 	if doc.doctype == "Payment Entry":
 		return doc.paid_amount, doc.paid_amount
+	if doc.doctype == "Material Request":
+		return 0, 0
 	return doc.net_total, doc.grand_total
 
 
@@ -467,7 +479,9 @@ def _apply_amendment_edits(doc, lines: list[dict], date: str | None):
 	if doc.meta.has_field("payment_schedule"):
 		doc.set("payment_schedule", [])
 	doc.run_method("set_missing_values")
-	doc.run_method("calculate_taxes_and_totals")
+	# A purchase requirement has no currency, so there are no totals to work out.
+	if doc.meta.has_field("currency"):
+		doc.run_method("calculate_taxes_and_totals")
 	doc.save(ignore_permissions=True)
 
 

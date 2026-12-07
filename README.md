@@ -370,6 +370,21 @@ Each is saved as a draft and then submitted.
 | `purchase.purchase_invoice_api`: `get_purchase_invoice_options`, `create_` / `update_draft_` / `submit_` / `delete_draft_purchase_invoice` | Purchase, Finance, Management |
 | `finance.payment_entry_api`: `get_payment_options`, `create_payment`, `update_draft_payment`, `submit_payment`, `delete_draft_payment`, `list_draft_payments` | Finance, Management |
 
+## Purchase requirements & document connections API
+
+A purchase requirement is ERPNext's Material Request of type Purchase.
+
+| Method | Notes |
+|---|---|
+| `purchase.requirement_api.list_requirements` / `get_requirement` | paginated; `search` (number, inquiry, item), `status`, `from_date`, `to_date`. Each line carries `orderedQty`, `draftOrderQty`, `pendingQty` |
+| `purchase.requirement_api.create_requirement` | Sales, Purchase or Management; `lines: [{item, qty}]`, `required_by`, `inquiry?`, `submit` |
+| `purchase.requirement_api.update_draft_requirement` / `submit_draft_requirement` / `delete_draft_requirement` | Purchase or Management; plain drafts only |
+| `purchase.requirement_api.order_requirement` | Purchase or Management; a Purchase Order for `lines: [{id, qty}]` (default: all that is pending) |
+| `document_chain.get_document_chain` | any staff; `doctype`, `name` → every document before and after it, with `relation`, `stage`, `side`; values only for roles that deal with that side |
+
+`po_api.create_purchase_order` takes `raise_requirement`; it is implied by `source_inquiry`,
+`reorder_plan` or `vendor_enquiry`. Such an order records a requirement when it is submitted.
+
 ## Cancel & amend API
 
 All under `/api/method/dms_erp.document_api.<method>`, for `Quotation`, `Sales Order`, `Delivery Note`,

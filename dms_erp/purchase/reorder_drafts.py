@@ -69,6 +69,7 @@ def _ensure_draft(suggestion: dict) -> str | None:
 		expected_ready_date=add_days(today(), READY_IN_DAYS),
 		remarks=f"Reorder suggestion: {'; '.join(suggestion['reasons'])}.",
 		submit=False,
+		raise_requirement=True,
 	)["id"]
 	_remember(item, 1)
 	return name

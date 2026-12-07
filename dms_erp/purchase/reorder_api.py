@@ -327,8 +327,13 @@ def reorder_suggestions(include_healthy: bool | int | str = True):
 		for item in items
 	]
 	drafts = _draft_purchase_orders()
+	# Imported here: requirement_api uses po_api, which would make this a circular import above.
+	from dms_erp.purchase.requirement_api import open_requirements_by_item
+
+	requirements = open_requirements_by_item()
 	for suggestion in suggestions:
 		suggestion["draftPurchaseOrder"] = drafts.get(suggestion["productId"])
+		suggestion["openRequirement"] = requirements.get(suggestion["productId"])
 	if not include_healthy:
 		suggestions = [s for s in suggestions if s["urgency"] != "Healthy"]
 	rank = {u: i for i, u in enumerate(URGENCY_STYLES_ORDER)}
