@@ -105,6 +105,23 @@ class TestProducts(FrappeTestCase):
 		updated = catalog_api.update_product("PROD-TEST-A", {"hsnCode": "69072200"})
 		self.assertEqual(updated["hsnCode"], "69072200")
 
+	def test_thickness_comes_from_the_series_and_can_be_changed(self):
+		series_api.create_series(series_name="Product Test Series", thickness="9mm")
+		product = catalog_api.create_product(
+			code="PROD-TEST-A",
+			name="Test Marble Look",
+			category="Vitrified",
+			supplier=self.supplier,
+			purchase_cost=400,
+			margin_pct=25,
+			effective_date="2026-08-01",
+			series_ref="Product Test Series",
+		)
+		self.assertEqual(product["thickness"], "9mm")
+
+		updated = catalog_api.update_product("PROD-TEST-A", {"thickness": "8.5mm"})
+		self.assertEqual(updated["thickness"], "8.5mm")
+
 	def test_list_item_groups_returns_seeded_leaf_categories_only(self):
 		result = catalog_api.list_item_groups()
 		names = [g["name"] for g in result["items"]]

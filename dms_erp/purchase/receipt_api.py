@@ -15,6 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import flt, getdate, today
 
+from dms_erp.catalog.box_qty import total_text
 from dms_erp.document_drafts import STATES, assert_not_amendment, assert_roles, from_tally, load_app_draft, save_as_system
 from dms_erp.pagination import clamp
 from dms_erp.warehouse.utils import ensure_batch, validate_allocation
@@ -66,6 +67,7 @@ def _serialize(doc) -> dict:
 		),
 		"billedPct": doc.get("per_billed") or 0,
 		"totalQty": doc.total_qty,
+		"totalQtyText": total_text((row.item_code, row.stock_qty) for row in doc.items),
 		"grandTotal": doc.grand_total,
 		"lines": [
 			{

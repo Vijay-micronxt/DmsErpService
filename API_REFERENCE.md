@@ -33,7 +33,7 @@ Status legend: ✅ tested & confirmed working in this session · 🐛 tested, bu
 
 | Doctype | Custom fields added |
 |---|---|
-| Item | `custom_size`, `custom_finish`, `custom_color`, `custom_series`, `custom_swatch_color`, `custom_pieces_per_box`, `custom_sqft_per_box`, `custom_weight_per_box_kg`, `custom_discontinuation_status` |
+| Item | `custom_size`, `custom_thickness`, `custom_finish`, `custom_color`, `custom_series`, `custom_swatch_color`, `custom_pieces_per_box`, `custom_sqft_per_box`, `custom_weight_per_box_kg`, `custom_discontinuation_status` |
 | Warehouse | `custom_bay_code`, `custom_bay_type`, `custom_bay_status`, `custom_dimensions` (derived), `custom_capacity_boxes` (computed), `custom_length_mm`, `custom_width_mm`, `custom_height_mm`, `custom_slot_gap_mm`, `custom_back_margin_boxes`, `custom_front_margin_boxes`, `custom_top_clearance_mm`, `custom_zone`, `custom_row`, `custom_suitable_categories` |
 | Stock Entry | `custom_transfer_type`, `custom_transfer_reason`, `custom_remarks`, `custom_damage_type`, `custom_claim_ref` |
 | Purchase Order / Purchase Order Item | `custom_source_inquiry`, ready-qty tracking fields |
@@ -95,14 +95,14 @@ POST /api/method/dms_erp.catalog.api.create_product
 {
   "code": "WT-3030", "name": "White Wall Tile 30x30", "category": "Wall Tiles",
   "supplier": "ABC Ceramics", "purchase_cost": 400, "margin_pct": 12,
-  "effective_date": "2026-08-31", "size": "30x30", "pieces_per_box": 8, "sqft_per_box": 10
+  "effective_date": "2026-08-31", "size": "30x30", "thickness": "9mm", "pieces_per_box": 8, "sqft_per_box": 10
 }
 ```
 ```json
 { "message": {
   "id": "WT-3030", "code": "WT-3030", "name": "White Wall Tile 30x30", "category": "Wall Tiles",
   "dealerPrice": null, "status": "Active", "isReorderable": true, "isSellable": true,
-  "piecesPerBox": 8, "sqftPerBox": 10
+  "piecesPerBox": 8, "sqftPerBox": 10, "thickness": "9mm"
 }}
 ```
 Note: `category` must be an existing Item Group (`Vitrified`, `Floor Tiles`, `Wall Tiles`, `Outdoor / Parking`). `code` is a primary key — duplicates fail with `DuplicateEntryError`.

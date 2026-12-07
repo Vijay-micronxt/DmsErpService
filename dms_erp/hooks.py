@@ -12,9 +12,12 @@ app_license = "Proprietary"
 required_apps = ["frappe", "erpnext"]
 
 # The internal staff app (React/TanStack SPA) talks to this app purely over whitelisted
-# JSON API methods using JWT bearer tokens. We deliberately do not touch app_include_js,
-# website_route_rules, or any Desk/website hook — no request from this app should ever
-# redirect into /app.
+# JSON API methods using JWT bearer tokens. Nothing here redirects anyone into /app: no
+# website_route_rules and no website hook. Desk gets one script, which only changes how a
+# quantity is drawn (boxes and pieces), and the pieces-per-box figures it needs.
+
+app_include_js = "/assets/dms_erp/js/dms_box_qty.js"
+extend_bootinfo = "dms_erp.catalog.box_qty.add_to_bootinfo"
 
 before_request = ["dms_erp.auth.middleware.authenticate_request"]
 

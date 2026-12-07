@@ -4,7 +4,7 @@ Phase 2: Product / Item Master (5-state discontinuation lifecycle) and dealer-sp
 catalog visibility. Implemented.
 
 - **Product / Item Master** (`api.py`) — backed by ERPNext's native `Item` doctype
-  plus Custom Fields for the attributes ERPNext has no equivalent for (size, finish,
+  plus Custom Fields for the attributes ERPNext has no equivalent for (size, thickness, finish,
   color, series, swatch color, pieces/sqft/weight per box, discontinuation status).
   `category` is the native `Item Group`; `leadTimeDays` is Item's own
   `lead_time_days`; `altItemId` is the native `Item Alternative` doctype — none of

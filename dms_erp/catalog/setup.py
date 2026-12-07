@@ -25,7 +25,16 @@ CUSTOM_FIELDS = {
 			"insert_after": "item_group",
 		},
 		{"fieldname": "custom_size", "fieldtype": "Data", "label": "Size", "insert_after": "dms_attributes_section"},
-		{"fieldname": "custom_finish", "fieldtype": "Data", "label": "Finish", "insert_after": "custom_size"},
+		# BRD C.1.2 lists Thickness among the item's own attributes. Text, like Product Series
+		# "thickness", so the two compare and copy as they are ("9mm", "8.5mm").
+		{
+			"fieldname": "custom_thickness",
+			"fieldtype": "Data",
+			"label": "Thickness",
+			"description": "Tile thickness, for example 9mm. Filled from the Series when the item is created.",
+			"insert_after": "custom_size",
+		},
+		{"fieldname": "custom_finish", "fieldtype": "Data", "label": "Finish", "insert_after": "custom_thickness"},
 		{
 			"fieldname": "custom_color",
 			"fieldtype": "Data",
@@ -257,6 +266,7 @@ frappe.ui.form.on('Item', {
 				if (!s) return;
 				var map = {
 					custom_size: s.size,
+					custom_thickness: s.thickness,
 					custom_finish: s.finish,
 					custom_color: s.color,
 					custom_base_colour: s.base_colour,
