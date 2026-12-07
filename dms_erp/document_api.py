@@ -2,7 +2,7 @@
 "amend or cancel a submitted document" is audit-locked and routes for approval with a version
 diff).
 
-One service rather than a pair of endpoints per module, because the rule is the same for all six:
+One service rather than a pair of endpoints per module, because the rule is the same for all of them:
 cancel needs nothing submitted hanging off the document; amend makes a draft copy of the cancelled
 one, as ERPNext's own Amend does; and both cancelling and submitting the amendment run at once for
 Management and queue an Approval Request for everyone else.
@@ -34,6 +34,9 @@ DOCUMENTS = {
 	"Sales Invoice": {"roles": {"DMS Sales", "DMS Finance"}, "date": "due_date", "date_label": "Due date"},
 	"Purchase Order": {"roles": {"DMS Purchase"}, "date": "schedule_date", "date_label": "Required by"},
 	"Purchase Invoice": {"roles": {"DMS Purchase", "DMS Finance"}, "date": "due_date", "date_label": "Due date"},
+	"Purchase Receipt": {"roles": {"DMS Purchase", "DMS Warehouse"}, "date": "posting_date", "date_label": "Received on"},
+	# No item lines: its draft is edited by finance.payment_entry_api, not save_amendment.
+	"Payment Entry": {"roles": {"DMS Finance"}, "date": "posting_date", "date_label": "Payment date"},
 }
 
 # Submitted documents that must be cancelled first: (child table, link field, parent doctype).
@@ -51,9 +54,11 @@ _LINKED_ROWS = {
 		("Purchase Invoice Item", "purchase_order", "Purchase Invoice"),
 	],
 	"Purchase Invoice": [("Purchase Receipt Item", "purchase_invoice", "Purchase Receipt")],
+	"Purchase Receipt": [("Purchase Invoice Item", "purchase_receipt", "Purchase Invoice")],
+	"Payment Entry": [],
 }
 _PAYABLE = ("Sales Order", "Sales Invoice", "Purchase Order", "Purchase Invoice")
-_RETURNABLE = ("Delivery Note", "Sales Invoice", "Purchase Invoice")
+_RETURNABLE = ("Delivery Note", "Sales Invoice", "Purchase Invoice", "Purchase Receipt")
 
 
 @contextmanager
@@ -240,6 +245,11 @@ def _cancel_document(doctype: str, name: str, reason: str | None = None) -> dict
 		doc.flags.ignore_permissions = True
 		doc.cancel()
 
+	if doctype == "Purchase Receipt":
+		from dms_erp.purchase.receipt_api import release_allocations
+
+		release_allocations(name)
+
 	if doctype == "Sales Order":
 		# Nothing left to pick. Picked ones stay as the record of stock someone has already moved.
 		for task in frappe.get_all("Pick Task", filters={"sales_order": name, "status": ["!=", "Picked"]}, pluck="name"):
@@ -332,9 +342,13 @@ def amend_document(doctype: str, name: str) -> dict:
 	draft.docstatus = 0
 	draft.amended_from = name
 	_clear_tally_fields(draft)
-	_carry_batches(source, draft)
-	for row in draft.items:
-		row.docstatus = 0
+	if draft.meta.has_field("items"):
+		_carry_batches(source, draft)
+		for row in draft.items:
+			row.docstatus = 0
+	else:
+		for row in draft.references:
+			row.docstatus = 0
 	if draft.meta.has_field("status"):
 		draft.status = "Draft"
 	if doctype == "Sales Order":
@@ -371,14 +385,20 @@ def _amendment(doc) -> dict:
 		"amendedFrom": doc.amended_from,
 		"dateLabel": config["date_label"],
 		"date": str(doc.get(config["date"]) or ""),
-		"netTotal": doc.net_total,
-		"grandTotal": doc.grand_total,
+		"netTotal": _totals(doc)[0],
+		"grandTotal": _totals(doc)[1],
 		"pending": _pending(doc.doctype, doc.name),
 		"lines": [
 			{"rowId": r.name, "item": r.item_code, "itemName": r.item_name, "qty": r.qty, "rate": r.rate, "amount": r.amount}
-			for r in doc.items
+			for r in doc.get("items") or []
 		],
 	}
+
+
+def _totals(doc) -> tuple[float, float]:
+	if doc.doctype == "Payment Entry":
+		return doc.paid_amount, doc.paid_amount
+	return doc.net_total, doc.grand_total
 
 
 @frappe.whitelist(methods=["GET"])
@@ -392,6 +412,8 @@ def save_amendment(doctype: str, name: str, lines: list[dict], date: str | None 
 	"""`lines` is the whole item list: a row with `rowId` is that existing line (keeping its links to
 	the order or note it came from), one without is new, and a line left out is removed."""
 	_assert_may_act(doctype)
+	if doctype == "Payment Entry":
+		frappe.throw(_("A payment has no item lines."), frappe.ValidationError)
 	doc = _load_amendment(doctype, name)
 	_assert_not_waiting(doctype, name)
 	if not lines:
@@ -497,10 +519,19 @@ def _submit_amendment(doctype: str, name: str) -> dict:
 			"custom_stage_history",
 			{"stage": "Confirmed", "at": now_datetime(), "by": frappe.session.user, "note": f"Amended from {doc.amended_from}"},
 		)
+	if doctype == "Purchase Receipt":
+		from dms_erp.purchase.receipt_api import _assert_bays_fit
+
+		_assert_bays_fit(doc)
 	with _as_system():
 		doc.flags.dms_prevalidated = True
 		doc.flags.ignore_permissions = True
 		doc.submit()
+
+	if doctype == "Purchase Receipt":
+		from dms_erp.purchase.receipt_api import record_allocations
+
+		record_allocations(doc)
 
 	# The inquiry should lead to the live document, not the cancelled one.
 	field = {"Quotation": "linked_quotation", "Sales Order": "linked_sales_order"}.get(doctype)
@@ -518,6 +549,10 @@ def preview(action: str, doctype: str, name: str) -> dict:
 	"""Before and after for approvals.api.preview_approval, one row per item."""
 
 	def lines(doc) -> list[dict]:
+		if doc.doctype == "Payment Entry":
+			# One row standing for the money, so the approver sees the amount before and after.
+			label = f"{doc.payment_type}: {doc.party_name or doc.party}"
+			return [{"item": label, "itemName": label, "qty": 1, "rate": doc.paid_amount, "amount": doc.paid_amount}]
 		by_item: dict[str, dict] = {}
 		for r in doc.items:
 			row = by_item.setdefault(r.item_code, {"item": r.item_code, "itemName": r.item_name, "qty": 0, "rate": r.rate, "amount": 0})
@@ -533,8 +568,8 @@ def preview(action: str, doctype: str, name: str) -> dict:
 			"afterStage": "Cancelled",
 			"before": lines(doc),
 			"after": lines(doc),
-			"beforeNetTotal": doc.net_total,
-			"afterNetTotal": doc.net_total,
+			"beforeNetTotal": _totals(doc)[0],
+			"afterNetTotal": _totals(doc)[0],
 			"error": None,
 		}
 	original = frappe.get_doc(doctype, doc.amended_from)
@@ -542,7 +577,7 @@ def preview(action: str, doctype: str, name: str) -> dict:
 		"kind": "amendment",
 		"before": lines(original),
 		"after": lines(doc),
-		"beforeNetTotal": original.net_total,
-		"afterNetTotal": doc.net_total,
+		"beforeNetTotal": _totals(original)[0],
+		"afterNetTotal": _totals(doc)[0],
 		"error": None,
 	}

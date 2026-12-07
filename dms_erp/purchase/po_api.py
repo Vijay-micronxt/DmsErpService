@@ -151,6 +151,7 @@ def list_purchase_orders(
 	from_date: str | None = None,
 	to_date: str | None = None,
 	status: str | None = None,
+	supplier: str | None = None,
 ):
 	"""One page of purchase orders with every filter applied here: status (Draft / Submitted /
 	Cancelled), payment status (Paid / Unpaid,
@@ -158,6 +159,8 @@ def list_purchase_orders(
 	number, the supplier (id or name) and any item on it."""
 	limit, offset = clamp(limit, offset)
 	filters = {}
+	if supplier:
+		filters["supplier"] = supplier
 	if status:
 		if status not in _STATES:
 			frappe.throw(_("Status must be one of {0}.").format(", ".join(_STATES)), frappe.ValidationError)
@@ -662,7 +665,16 @@ def remaining_ready_qty_for_line(
 		(po_item, exclude_route_plan or ""),
 	)[0][0]
 
-	return ready_qty - booked - reserved_pickup_run - reserved_route_plan
+	# Goods can also be received on a receipt raised from the order, with no truck at all: those
+	# boxes are already here, so no more than what is still outstanding can be collected.
+	ordered, received = frappe.db.get_value("Purchase Order Item", po_item, ["qty", "received_qty"]) or (0, 0)
+	on_the_way = frappe.db.sql(
+		"select coalesce(sum(boxes), 0) from `tabInward Truck` where purchase_order_item=%s and ifnull(allocation_slip, '') = ''",
+		(po_item,),
+	)[0][0]
+	outstanding = (ordered or 0) - (received or 0) - on_the_way - reserved_pickup_run - reserved_route_plan
+
+	return min(ready_qty - booked - reserved_pickup_run - reserved_route_plan, outstanding)
 
 
 def list_materials_ready_for_pickup() -> list[dict]:
@@ -706,7 +718,7 @@ def list_materials_ready_for_pickup() -> list[dict]:
 def mark_po_paid(po: str, paid: bool = True, paid_on=None):
 	"""Client requirement 8.4 -- manual half of payment tracking (see
 	custom_payment_status's field description for why this can't be derived: the
-	app posts no Purchase Invoice/Payment Entry). Toggling back to Unpaid clears
+	app rarely posts the Payment Entry itself). Toggling back to Unpaid clears
 	custom_return_flagged so a PO that falls overdue again after being reopened
 	gets flagged again instead of being silently skipped forever."""
 	_assert_can_manage_purchase()

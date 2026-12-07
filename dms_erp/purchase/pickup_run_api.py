@@ -56,6 +56,7 @@ def _serialize_line(row) -> dict:
 	sqft_per_box = item_sqft_per_box(row.item)
 	sqm_per_box = item_sqm_per_box(row.item)
 	return {
+		"id": row.name,
 		"purchaseOrder": row.purchase_order,
 		"purchaseOrderItem": row.purchase_order_item,
 		"item": row.item,
@@ -417,12 +418,98 @@ def transport_mode_for(days_left: int | None, urgent_days: int) -> str | None:
 	return "Truck" if days_left < urgent_days else "Container"
 
 
+def _orders_of(groups: list[dict]) -> list[dict]:
+	"""The per-supplier groups regrouped by Purchase Order, the unit a full load is made of. An order
+	with lines in both the truck and the container group counts as urgent."""
+	orders: dict[str, dict] = {}
+	for group in groups:
+		for line in group["lines"]:
+			order = orders.setdefault(
+				line["po"],
+				{
+					"po": line["po"],
+					"supplier": group["supplier"],
+					"supplierName": group["supplierName"],
+					"latitude": group["latitude"],
+					"longitude": group["longitude"],
+					"mode": None,
+					"daysLeft": None,
+					"neededBy": None,
+					"weightKg": 0.0,
+					"lines": [],
+				},
+			)
+			order["lines"].append(line)
+			if group["mode"] == "Truck" or order["mode"] is None:
+				order["mode"] = group["mode"]
+			if line["daysLeft"] is not None and (order["daysLeft"] is None or line["daysLeft"] < order["daysLeft"]):
+				order["daysLeft"], order["neededBy"] = line["daysLeft"], line["neededBy"]
+			weight = line["weightPerBoxKg"]
+			order["weightKg"] = None if order["weightKg"] is None or not weight else order["weightKg"] + weight * line["readyQty"]
+	return sorted(orders.values(), key=lambda o: (o["daysLeft"] is None, o["daysLeft"] or 0, o["po"]))
+
+
+def _load_of(orders: list[dict], urgent_days: int) -> dict:
+	"""Some orders shaped like a trip: one stop per supplier, most urgent first."""
+	stops: dict[str, dict] = {}
+	for order in orders:
+		stop = stops.setdefault(
+			order["supplier"],
+			{
+				**{key: order[key] for key in ("supplier", "supplierName", "latitude", "longitude")},
+				"daysLeft": None,
+				"neededBy": None,
+				"boxes": 0,
+				"weightKg": 0.0,
+				"lines": [],
+				"vehicle": None,
+			},
+		)
+		stop["lines"] += order["lines"]
+		stop["boxes"] += sum(line["readyQty"] for line in order["lines"])
+		stop["weightKg"] += order["weightKg"]
+		if order["daysLeft"] is not None and (stop["daysLeft"] is None or order["daysLeft"] < stop["daysLeft"]):
+			stop["daysLeft"], stop["neededBy"] = order["daysLeft"], order["neededBy"]
+	members = sorted(stops.values(), key=lambda s: (s["daysLeft"] is None, s["daysLeft"] or 0))
+	for stop in members:
+		stop["mode"] = transport_mode_for(stop["daysLeft"], urgent_days)
+	first = members[0]
+	return {
+		"mode": first["mode"],
+		"daysLeft": first["daysLeft"],
+		"neededBy": first["neededBy"],
+		"boxes": sum(s["boxes"] for s in members),
+		"weightKg": sum(s["weightKg"] for s in members),
+		"spreadKm": round(max(pickup_combos.distance_km(first, s) for s in members)) if len(members) > 1 else 0,
+		"stops": members,
+	}
+
+
+def _full_loads(groups: list[dict], combined: list[dict], options: list[dict], radius_km: float, min_fill: float, urgent_days: int) -> list[dict]:
+	"""pickup_combos.fill_registered over the ready orders, leaving out any load that a supplier or
+	several-supplier suggestion already offers with the same lines on the same vehicle."""
+
+	def offer(vehicle, lines):
+		return (vehicle["transporterVehicle"], frozenset(line["line"] for line in lines)) if vehicle else None
+
+	shown = {offer(g["vehicle"], g["lines"]) for g in groups}
+	shown |= {offer(t["vehicle"], [line for s in t["stops"] for line in s["lines"]]) for t in combined}
+	loads = []
+	for load in pickup_combos.fill_registered(_orders_of(groups), options, radius_km, min_fill):
+		lines = [line for order in load["orders"] for line in order["lines"]]
+		if offer(load["vehicle"], lines) in shown:
+			continue
+		loads.append({**_load_of(load["orders"], urgent_days), "vehicle": load["vehicle"], "orders": len(load["orders"])})
+	return loads
+
+
 @frappe.whitelist(methods=["GET"])
 def suggest_pickups() -> dict:
 	"""Material the suppliers have marked ready and nobody has booked yet, grouped into the pickups it
-	suggests: one per supplier and kind of transport, the most urgent first. A suggestion only --
-	nothing is created until someone picks a vehicle and saves the run. "Needed by" is the Purchase
-	Order line's Required By date."""
+	suggests: one per supplier and kind of transport, the most urgent first; trips across suppliers
+	near each other; and sets of orders that fill a transporter's own vehicle by weight. A suggestion
+	only -- nothing is created until someone picks a vehicle and saves the run. "Needed by" is the
+	Purchase Order line's Required By date."""
 	_assert_can_manage_pickup_runs()
 	urgent_days = cint(frappe.db.get_single_value("DMS Purchase Settings", "urgent_transport_days")) or DEFAULT_URGENT_TRANSPORT_DAYS
 	ready = list_materials_ready_for_pickup()
@@ -475,10 +562,14 @@ def suggest_pickups() -> dict:
 		group["latitude"], group["longitude"] = (location[0], location[1]) if location[0] and location[1] else (None, None)
 		group["vehicle"] = pickup_combos.best_vehicle(options, group["mode"], group["weightKg"], group["boxes"])
 	radius_km = cint(frappe.db.get_single_value("DMS Purchase Settings", "combine_suppliers_within_km")) or pickup_combos.DEFAULT_COMBINE_KM
+	combined = pickup_combos.combine(ordered, options, radius_km, urgent_days)
+	min_fill = cint(frappe.db.get_single_value("DMS Purchase Settings", "full_load_min_fill_pct")) or pickup_combos.DEFAULT_FULL_LOAD_PCT
 	return {
 		"urgentDays": urgent_days,
 		"suggestions": ordered,
 		"combineWithinKm": radius_km,
-		"combined": pickup_combos.combine(ordered, options, radius_km, urgent_days),
+		"combined": combined,
+		"fullLoadMinFillPct": min_fill,
+		"fullLoads": _full_loads(ordered, combined, options, radius_km, min_fill, urgent_days),
 		"withoutLocation": sorted({g["supplierName"] for g in ordered if g["latitude"] is None}),
 	}

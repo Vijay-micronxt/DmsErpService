@@ -56,3 +56,13 @@ Manager only. Everyone reads the operational records.
   count and total of everything `claims_pending_year_end_reconciliation`
   still shows open, so that report actually gets looked at on the two days it
   matters instead of sitting unopened.
+
+## Payments from sales and purchase documents
+
+`payment_entry_api.py` raises a Payment Entry (ERPNext's `get_payment_entry`) against a Sales Order,
+Sales Invoice, Purchase Order or Purchase Invoice: draft, submit, then cancel / amend through
+`document_api`. Finance and Management only. Other drafts count against what may still be raised, since
+ERPNext's outstanding ignores them. A payment against a Sales Order raises `advance_paid`, which is what
+the dispatch advance gate reads. A fully billed order takes no payment; its invoice does. A Purchase
+Order's manual Paid / Unpaid mark is not changed by a payment. Not covered: refunds against returns and
+payments without a document.

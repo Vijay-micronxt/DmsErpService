@@ -68,7 +68,7 @@ Sales Invoice or Payment Entry (see `dashboard.api`'s own honest
 `outstandingReceivables: 0`). A real #2 needs AR tracking built first.
 
 **Cancel and amend** (`dms_erp.document_api`) is the other #5 caller: Quotation, Sales Order, Delivery
-Note, Sales Invoice, Purchase Order and Purchase Invoice. `cancel_document` and `submit_amendment` go
+Note, Sales Invoice, Purchase Order, Purchase Receipt, Purchase Invoice and Payment Entry. `cancel_document` and `submit_amendment` go
 through `gate_authorized_action` (payload actions of the same names, replayed from
 `document_api.APPROVAL_ACTIONS`). Making and editing the amendment draft is not gated, since a draft has
 no effect; submitting it is. A cancel is refused, naming them, while submitted documents hang off the

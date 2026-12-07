@@ -87,17 +87,101 @@ def _serialize(doc: "frappe.model.document.Document") -> dict:
 	}
 
 
+# list_series' exact-value filters, by argument name.
+_EXACT_FILTERS = ("supplier", "size", "thickness", "finish", "sub_finish", "color", "base_colour", "reorder_frequency")
+# What the search box looks through.
+_SEARCHED = ("series_name", "supplier", "size", "thickness", "finish", "sub_finish", "color", "base_colour", "design_attribute_1", "design_attribute_2")
+
+
+def _names_matching(fields: tuple, value) -> set:
+	matches: set = set()
+	for field in fields:
+		matches.update(frappe.get_all("Product Series", filters={field: value}, pluck="name"))
+	return matches
+
+
 @frappe.whitelist(methods=["GET"])
-def list_series(search: str | None = None, limit: int = 20, offset: int = 0):
+def list_series(
+	search: str | None = None,
+	limit: int = 20,
+	offset: int = 0,
+	supplier: str | None = None,
+	size: str | None = None,
+	thickness: str | None = None,
+	finish: str | None = None,
+	sub_finish: str | None = None,
+	color: str | None = None,
+	base_colour: str | None = None,
+	design: str | None = None,
+	reorder_frequency: str | None = None,
+	withdrawal: str | None = None,
+):
+	"""One page of series. Every filter is applied here, so it reaches all of them and not only the
+	pages a screen has loaded. `design` matches either design attribute; `withdrawal` is "on" or
+	"off" for withdrawal automation; `search` also finds a series by its supplier or attributes."""
 	limit, offset = clamp(limit, offset)
-	filters = {"series_name": ["like", f"%{search}%"]} if search else {}
+	given = dict(zip(_EXACT_FILTERS, (supplier, size, thickness, finish, sub_finish, color, base_colour, reorder_frequency)))
+	filters = {field: value for field, value in given.items() if value}
+	if withdrawal in ("on", "off"):
+		filters["withdrawal_automation_enabled"] = 1 if withdrawal == "on" else 0
+	# Each of these is "any of several columns", so they are resolved to names and intersected.
+	narrowed = None
+	if design:
+		narrowed = _names_matching(("design_attribute_1", "design_attribute_2"), design)
+	if search and search.strip():
+		found = _names_matching(_SEARCHED, ["like", f"%{search.strip()}%"])
+		narrowed = found if narrowed is None else narrowed & found
+	if narrowed is not None:
+		filters["name"] = ["in", list(narrowed) or [""]]
+
 	total = frappe.db.count("Product Series", filters=filters)
 	names = frappe.get_all("Product Series", filters=filters, pluck="name", order_by="series_name asc", limit_start=offset, limit_page_length=limit)
+	counts = _item_counts(names)
 	return {
-		"items": [_serialize(frappe.get_doc("Product Series", name)) for name in names],
+		"items": [{**_serialize(frappe.get_doc("Product Series", name)), "itemCount": counts.get(name, 0)} for name in names],
 		"total": total,
 		"limit": limit,
 		"offset": offset,
+	}
+
+
+def _item_counts(series: list[str]) -> dict:
+	if not series:
+		return {}
+	rows = frappe.get_all(
+		"Item",
+		filters={"custom_series_ref": ["in", series]},
+		fields=["custom_series_ref as series", "count(name) as items"],
+		group_by="custom_series_ref",
+	)
+	return {row.series: row["items"] for row in rows}
+
+
+@frappe.whitelist(methods=["GET"])
+def list_series_filter_options() -> dict:
+	"""The values each series filter can be set to: only those some series actually has, so no choice
+	leads to an empty list on its own."""
+
+	def used(*fields):
+		values = set()
+		for field in fields:
+			values.update(frappe.get_all("Product Series", filters={field: ["is", "set"]}, pluck=field, distinct=True))
+		return sorted(v for v in values if v)
+
+	suppliers = used("supplier")
+	labels = dict(
+		frappe.get_all("Supplier", filters={"name": ["in", suppliers or [""]]}, fields=["name", "supplier_name"], as_list=True)
+	)
+	return {
+		"suppliers": [{"value": s, "label": labels.get(s) or s} for s in suppliers],
+		"sizes": used("size"),
+		"thicknesses": used("thickness"),
+		"finishes": used("finish"),
+		"subFinishes": used("sub_finish"),
+		"colours": used("color"),
+		"baseColours": used("base_colour"),
+		"designs": used("design_attribute_1", "design_attribute_2"),
+		"reorderFrequencies": used("reorder_frequency"),
 	}
 
 
