@@ -105,6 +105,8 @@ doc_events = {
 	# it, however that order was changed (sales/drop_ship.py).
 	"Purchase Order": {
 		"validate": "dms_erp.sales.drop_ship.on_po_validate",
+		# A hook rather than a step in po_api, so submitting from Desk records the requirement too.
+		"before_submit": "dms_erp.purchase.requirement_api.record_on_order_submit",
 		"before_cancel": "dms_erp.sales.drop_ship.before_po_cancel",
 		"on_update": "dms_erp.sales.drop_ship.on_po_change",
 		"on_submit": "dms_erp.sales.drop_ship.on_po_change",

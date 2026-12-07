@@ -218,6 +218,8 @@ def _po_lines(lines: list[dict], expected_ready_date) -> list[dict]:
 				"schedule_date": line_ready_date,
 				"weight_per_unit": item_weight_per_box_kg(line_item) or 0,
 				"weight_uom": "Kg",
+				# Set when ordering against a purchase requirement; ERPNext checks the pair matches.
+				**{k: line[k] for k in ("material_request", "material_request_item") if line.get(k)},
 			}
 		)
 	return po_lines
@@ -337,8 +339,13 @@ def create_purchase_order(
 	reorder_plan: str | None = None,
 	drop_ship_sales_order: str | None = None,
 	submit: bool = True,
+	raise_requirement: bool = False,
 ):
-	"""`submit` false saves a draft, which nothing downstream counts until submit_draft_purchase_order.
+	"""`raise_requirement` records a purchase requirement when the order is submitted (see
+	purchase.requirement_api). It is implied when the order answers an inquiry, a reorder plan or a
+	vendor enquiry.
+
+	`submit` false saves a draft, which nothing downstream counts until submit_draft_purchase_order.
 
 	BRD C.3.1's "item-wise, multi-item" order pattern applies equally to a PO --
 	ERPNext's own Purchase Order was never single-item, only this API's original
@@ -402,6 +409,7 @@ def create_purchase_order(
 			"custom_source_inquiry": source_inquiry,
 			"custom_vendor_enquiry": vendor_enquiry,
 			"custom_reorder_plan": reorder_plan,
+			"custom_raise_requirement": 1 if cint(raise_requirement) or source_inquiry or reorder_plan or vendor_enquiry else 0,
 			"custom_drop_ship_sales_order": drop_ship_sales_order,
 			"custom_customer_billing_address": customer_billing_address,
 			"custom_customer_shipping_address": customer_shipping_address,

@@ -527,6 +527,21 @@ GET /api/method/dms_erp.sales.dealer_api.get_dealer?dealer=Sharma Tiles
 
 ---
 
+### 2.5a purchase requirements and document connections
+
+```
+GET  /api/method/dms_erp.purchase.requirement_api.list_requirements?search=&status=&limit=&offset=
+GET  /api/method/dms_erp.purchase.requirement_api.get_requirement?requirement=MAT-MR-2026-00001
+POST /api/method/dms_erp.purchase.requirement_api.create_requirement        {lines: [{item, qty}], required_by, inquiry?, remarks?, submit}
+POST /api/method/dms_erp.purchase.requirement_api.update_draft_requirement  {requirement, lines, required_by, remarks?}
+POST /api/method/dms_erp.purchase.requirement_api.submit_draft_requirement  {requirement}
+POST /api/method/dms_erp.purchase.requirement_api.delete_draft_requirement  {requirement}
+POST /api/method/dms_erp.purchase.requirement_api.order_requirement         {requirement, expected_ready_date, supplier?, lines?: [{id, qty}], submit}
+GET  /api/method/dms_erp.document_chain.get_document_chain?doctype=Sales Invoice&name=SINV-26-00009
+```
+
+Cancel and amend for a requirement go through `document_api` with `doctype = "Material Request"`.
+
 ### 2.6a cancel & amend (`dms_erp.document_api`)
 
 ```
