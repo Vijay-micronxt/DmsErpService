@@ -9,6 +9,7 @@ movement itself, never edited or created by hand here.
 import frappe
 from frappe import _
 
+from dms_erp.catalog.box_qty import item_units, total_text
 from dms_erp.catalog.utils import item_images, item_weight_per_box_kg
 from dms_erp.pagination import clamp
 
@@ -43,7 +44,21 @@ def _sales_orders(name: str) -> list[str]:
 	)
 
 
-def _serialize_row(row) -> dict:
+def _qty_texts(names: list[str]) -> dict:
+	"""Each note's total as boxes and pieces: a note mixes items, so only its lines can say."""
+	if not names:
+		return {}
+	rows = frappe.get_all(
+		"Delivery Note Item", filters={"parent": ["in", names]}, fields=["parent", "item_code", "stock_qty"], order_by=None
+	)
+	units = item_units(row.item_code for row in rows)
+	lines: dict = {}
+	for row in rows:
+		lines.setdefault(row.parent, []).append((row.item_code, row.stock_qty))
+	return {name: total_text(note, units) for name, note in lines.items()}
+
+
+def _serialize_row(row, qty_text: str | None = None) -> dict:
 	return {
 		"id": row.name,
 		"date": row.posting_date,
@@ -55,6 +70,7 @@ def _serialize_row(row) -> dict:
 		"vehicleNo": row.get("vehicle_no"),
 		"lrNo": row.get("lr_no"),
 		"totalQty": row.total_qty,
+		"totalQtyText": qty_text,
 	}
 
 
@@ -122,7 +138,8 @@ def list_delivery_notes(
 		{**params, "limit": limit, "offset": offset},
 		as_dict=True,
 	)
-	return {"items": [_serialize_row(r) for r in rows], "total": total, "limit": limit, "offset": offset}
+	texts = _qty_texts([r.name for r in rows])
+	return {"items": [_serialize_row(r, texts.get(r.name)) for r in rows], "total": total, "limit": limit, "offset": offset}
 
 
 def _linked_invoices(name: str, orders: list[str]) -> list[str]:
@@ -185,7 +202,7 @@ def get_delivery_note(delivery_note: str):
 		)
 
 	return {
-		**_serialize_row(doc),
+		**_serialize_row(doc, total_text((row.item_code, row.stock_qty) for row in doc.items)),
 		"salesOrders": orders,
 		# Only the first five; the rest come from delivery_note_invoices ("Show more").
 		"invoices": invoices[:5],

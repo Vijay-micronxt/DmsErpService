@@ -147,6 +147,7 @@ def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 		"code": item_doc.item_code,
 		"name": item_doc.item_name,
 		"size": item_doc.custom_size,
+		"thickness": item_doc.get("custom_thickness"),
 		"finish": item_doc.custom_finish,
 		"color": item_doc.custom_color,
 		# BRD C.1.2 -- Colour (above) and Base Colour, the broad family.
@@ -191,6 +192,7 @@ def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 		"isReorderable": is_reorderable(status),
 		"isSellable": is_sellable(status),
 		"piecesPerBox": item_doc.custom_pieces_per_box,
+		"stockUom": item_doc.stock_uom,
 		"sqftPerBox": item_doc.custom_sqft_per_box,
 		"weightPerBoxKg": item_doc.custom_weight_per_box_kg,
 		"heightMm": item_doc.get("custom_height_mm"),
@@ -322,9 +324,11 @@ _BULK_ITEM_FIELDS = (
 	"name",
 	"item_code",
 	"item_name",
+	"stock_uom",
 	"item_group",
 	"lead_time_days",
 	"custom_size",
+	"custom_thickness",
 	"custom_finish",
 	"custom_color",
 	"custom_base_colour",
@@ -461,6 +465,7 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"code": row.item_code,
 				"name": row.item_name,
 				"size": row.get("custom_size"),
+				"thickness": row.get("custom_thickness"),
 				"finish": row.get("custom_finish"),
 				"color": row.get("custom_color"),
 				"baseColour": row.get("custom_base_colour"),
@@ -487,6 +492,7 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"isReorderable": is_reorderable(status),
 				"isSellable": is_sellable(status),
 				"piecesPerBox": row.get("custom_pieces_per_box"),
+				"stockUom": row.get("stock_uom"),
 				"sqftPerBox": row.get("custom_sqft_per_box"),
 				"weightPerBoxKg": row.get("custom_weight_per_box_kg"),
 				"heightMm": row.get("custom_height_mm"),
@@ -747,6 +753,7 @@ def create_product(
 	hsn_code: str | None = None,
 	moq: int = 0,
 	production_moq: int = 0,
+	thickness: str | None = None,
 ):
 	_assert_can_manage_products()
 
@@ -775,6 +782,7 @@ def create_product(
 	# Descriptive attributes the caller left empty come from the Series, like finish above.
 	series_doc = frappe.get_cached_doc("Product Series", series_ref)
 	size = size or series_doc.get("size")
+	thickness = thickness or series_doc.get("thickness")
 	color = color or series_doc.get("color")
 	base_colour = base_colour or series_doc.get("base_colour")
 	colour_attribute_1 = colour_attribute_1 or series_doc.get("colour_attribute_1")
@@ -791,6 +799,7 @@ def create_product(
 			"stock_uom": DEFAULT_STOCK_UOM,
 			"is_stock_item": 1,
 			"custom_size": size,
+			"custom_thickness": thickness,
 			"custom_finish": finish,
 			"custom_color": color,
 			"custom_base_colour": base_colour,
@@ -854,6 +863,7 @@ def update_product(item: str, patch: dict):
 		"name": "item_name",
 		"category": "item_group",
 		"size": "custom_size",
+		"thickness": "custom_thickness",
 		"finish": "custom_finish",
 		"color": "custom_color",
 		"baseColour": "custom_base_colour",
