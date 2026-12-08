@@ -374,15 +374,17 @@ Pick Tasks; everyone reads.
   writes flags: `missing`, `qty_diff`, `extra`, `unmatched`, `unreadable`. The PO number and date it reads fill the document only
   if staff have not typed them. Any failure ends as status `Unavailable` ("review by eye") or `Needs review`; nothing raises. The
   AI is never shown the linked items -- it reads what is printed and the comparison is ours. (3) *Gate*: `assert_po_attached`,
-  called by the dealer's `convert_to_order` only, and only when DMS Sales Settings > `require_po_attachment` is ticked (off by
-  default, so nothing changes until a site opts in); it checks that a PO is on file, never what the check made of it. Staff,
-  WhatsApp and quotation-accept paths are not gated. Once an order exists the file can no longer be replaced (the order carries its
+  called by the dealer's `convert_to_order` and `accept_quotation`, and only when DMS Sales Settings > `require_po_attachment` is ticked (off by
+  default, so nothing changes until a site opts in); it checks that a PO is on file, never what the check made of it. Staff and
+  WhatsApp paths are not gated. Once an order exists the file can no longer be replaced (the order carries its
   own link to the same stored file; `content_hash` is kept so deleting one File row never removes the other's file). The check
   result and flags are staff-only: `dealer_portal_api.get_my_po` / `attach_po` return only `{required, attached, fileName}`.
   Flags never block an order. The portal asks for the PO on the screen that *sends* the enquiry ("Review & send" ->
   "Send enquiry"), both the number and the file optional: `raise_inquiries(..., customer_po)` keeps the number on the
   Inquiry (it is what `make_sales_order` copies to the order's `po_no`, and it becomes the Dealer Purchase Order's number), then
   the portal calls `attach_po`. A file that fails to upload does not undo the enquiry.
+  A quotation waiting to be accepted takes the PO the same way (`attach_quotation_po`), and the enquiry's PO carries over to
+  it, so a dealer is not asked twice.
   **What a dealer sends is a draft (20 Nov 2026).** `convert_to_order` now saves a DRAFT Sales Order (`draft=True`): no stock
   reserved, the enquiry not yet closed, one draft per enquiry. Pacific reviews it and the PO, then submits it from the staff app
   (`order_api.submit_draft_order`, which replays every gate -- credit limit, channel, duplicate PO -- and closes the enquiry). The

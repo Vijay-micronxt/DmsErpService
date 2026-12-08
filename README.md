@@ -343,6 +343,7 @@ Manager`). Everyone reads.
 | `customer_po.update_dealer_po` / `recheck_dealer_po` / `review_dealer_po` | write-restricted; correct the number/links (each link must be the PO's own dealer's) / run the check again / stamp who reviewed it |
 | `customer_po.get_dealer_po_file` | read; the file's bytes as base64 (private files can't be opened with the JWT directly) |
 | `dealer_portal_api.attach_po` / `get_my_po` | a dealer's own enquiry only; multipart upload (creates or replaces that enquiry's Dealer Purchase Order) / `{required, attached, fileName}` -- never any check result |
+| `dealer_portal_api.attach_quotation_po` / `get_my_quotation_po` | the same for the dealer's own quotation while it can be accepted; a PO already sent with its enquiry counts. `accept_quotation` needs a file too when `require_po_attachment` is on |
 | `quotation_api.list_quotations` / `get_quotation` | native Quotation; paginated, optional `dealer`/`search` filters |
 | `quotation_api.create_quotation` | write-restricted; rejects items outside the dealer's catalog or with no approved price; rate = approved dealer price × (1 + markup%) |
 | `quotation_api.convert_to_order` | write-restricted; wraps ERPNext's native Quotation→Sales Order mapper |
