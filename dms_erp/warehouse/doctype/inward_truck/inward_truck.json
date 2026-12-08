@@ -13,12 +13,10 @@
   "eta",
   "column_break_1",
   "status",
-  "item",
   "boxes",
-  "batch_no",
+  "items_section",
+  "items",
   "po_section",
-  "purchase_order",
-  "purchase_order_item",
   "po_reference",
   "column_break_2",
   "allocation_slip",
@@ -76,41 +74,16 @@
    "reqd": 1
   },
   {
-   "fieldname": "item",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "label": "Item",
-   "options": "Item",
-   "reqd": 1
-  },
-  {
    "fieldname": "boxes",
    "fieldtype": "Int",
-   "label": "Boxes",
-   "reqd": 1
-  },
-  {
-   "fieldname": "batch_no",
-   "fieldtype": "Link",
-   "label": "Batch No",
-   "options": "Batch"
+   "label": "Total Boxes",
+   "read_only": 1,
+   "in_list_view": 1
   },
   {
    "fieldname": "po_section",
    "fieldtype": "Section Break",
-   "label": "Purchase Order Link"
-  },
-  {
-   "fieldname": "purchase_order",
-   "search_index": 1,
-   "fieldtype": "Link",
-   "label": "Purchase Order",
-   "options": "Purchase Order"
-  },
-  {
-   "fieldname": "purchase_order_item",
-   "fieldtype": "Data",
-   "label": "Purchase Order Item (row name)"
+   "label": "Links"
   },
   {
    "fieldname": "po_reference",
@@ -140,11 +113,23 @@
    "label": "Route Plan",
    "options": "Route Plan",
    "read_only": 1
+  },
+  {
+   "fieldname": "items_section",
+   "fieldtype": "Section Break",
+   "label": "Items"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Items",
+   "options": "Inward Truck Item",
+   "reqd": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-03 22:00:00.000000",
+ "modified": "2026-12-08 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Warehouse",
  "name": "Inward Truck",

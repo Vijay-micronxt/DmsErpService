@@ -113,7 +113,7 @@ frappe.provide("dms_erp.pickup");
 					rows.push({
 						...v,
 						transporter: t.id,
-						label: `${v.vehicleNumber} · ${v.vehicleType} · ${v.capacityTonnes} t · ${t.transporterName}`,
+						label: `${v.vehicleNumber} · ${v.vehicleType}${v.capacityTonnes ? ` · ${v.capacityTonnes} t` : ""} · ${t.transporterName}`,
 					});
 				}
 			}

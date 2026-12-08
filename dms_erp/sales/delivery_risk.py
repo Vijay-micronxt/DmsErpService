@@ -68,7 +68,7 @@ def _open_po_supply_by_item(as_of, grace_days: int) -> dict[str, list[dict]]:
 		select poi.name as line, poi.parent as po, po.supplier as supplier,
 			po.schedule_date as schedule_date, poi.item_code as item,
 			(poi.qty - coalesce(poi.received_qty, 0)) as pending_qty,
-			coalesce((select sum(it.boxes) from `tabInward Truck` it
+			coalesce((select sum(it.boxes) from `tabInward Truck Item` it
 					  where it.purchase_order_item = poi.name), 0) as booked_qty
 		from `tabPurchase Order Item` poi
 		inner join `tabPurchase Order` po on po.name = poi.parent

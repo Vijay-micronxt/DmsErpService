@@ -7,6 +7,7 @@ accepts the drafts `is_app_draft` allows."""
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 STATES = ("draft", "submitted", "cancelled")
 
@@ -51,3 +52,22 @@ def save_as_system(doc, action: str = "save"):
 	values = {"modified_by": user, **({"owner": user} if creating else {})}
 	frappe.db.set_value(doc.doctype, doc.name, values, update_modified=False)
 	return doc
+
+
+def apply_order_advances(invoice):
+	"""Takes the advance paid on the invoice's sales or purchase order(s) off the invoice, so only the
+	balance is left to pay. ERPNext's own "Get Advances", limited to payments made against those
+	orders: a party's other unadjusted money is Finance's to match, not ours to consume.
+
+	Left switched on, ERPNext reworks it on every save and on submit, so an advance recorded while
+	the invoice is still a draft is picked up too."""
+	field = "sales_order" if invoice.doctype == "Sales Invoice" else "purchase_order"
+	if invoice.get("is_return") or not any(row.get(field) for row in invoice.items):
+		return
+	invoice.allocate_advances_automatically = 1
+	invoice.only_include_allocated_payments = 1
+	invoice.set_advances()
+
+
+def advance_of(doc) -> float:
+	return flt(sum(flt(row.allocated_amount) for row in doc.get("advances") or []), 2)

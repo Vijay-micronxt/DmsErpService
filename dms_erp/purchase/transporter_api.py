@@ -104,14 +104,15 @@ def _validate_vehicle(vehicle: dict, exclude_row_name: str | None = None) -> dic
 	onto a Transporter's `vehicles` child table. Required-field and Select-option
 	checks (vehicle_number, mode) are left to Frappe's own doc.insert()/.save()
 	validation, same as every other doctype in this app -- only what Frappe can't
-	express on its own (capacity > 0, cross-parent vehicle-number uniqueness,
+	express on its own (capacity not negative, cross-parent vehicle-number uniqueness,
 	mobile format) is checked here."""
 	vehicle_number = _clean_vehicle_number(vehicle.get("vehicle_number"))
 	_assert_vehicle_number_available(vehicle_number, exclude_row_name=exclude_row_name)
 
-	capacity_tonnes = vehicle.get("capacity_tonnes")
-	if capacity_tonnes is not None and float(capacity_tonnes) <= 0:
-		frappe.throw(_("Capacity (Tonnes) must be greater than 0."), frappe.ValidationError)
+	# 0 means not known: the vehicles brought over from Tally mostly have no capacity on record.
+	capacity_tonnes = float(vehicle.get("capacity_tonnes") or 0)
+	if capacity_tonnes < 0:
+		frappe.throw(_("Capacity (Tonnes) can't be negative."), frappe.ValidationError)
 
 	transit_days = vehicle.get("transit_days")
 	if transit_days is not None and int(transit_days) < 0:
@@ -136,7 +137,7 @@ def _validate_vehicle(vehicle: dict, exclude_row_name: str | None = None) -> dic
 
 def check_transporter(doc):
 	"""The vehicle checks, for a Transporter saved directly (ERP Desk): a plate number belongs to one
-	vehicle across all fleets, capacity is positive and the driver's mobile is a real number."""
+	vehicle across all fleets, capacity is not negative and the driver's mobile is a real number."""
 	if doc.supplier and not frappe.db.get_value("Supplier", doc.supplier, "is_transporter"):
 		frappe.throw(_("Tick Is Transporter on supplier {0} before linking it.").format(doc.supplier), frappe.ValidationError)
 	before = doc.get_doc_before_save()

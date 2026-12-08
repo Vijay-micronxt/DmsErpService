@@ -1,9 +1,11 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_days, today
 
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
+from dms_erp.purchase import po_api
 from dms_erp.warehouse import allocation_api, inward_api, stock_api
 from dms_erp.warehouse.test_fixtures import ensure_company, make_bay, make_item, make_supplier
 from dms_erp.warehouse.setup import setup_warehouse
@@ -25,6 +27,52 @@ class TestAllocation(FrappeTestCase):
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
+
+	def test_one_truck_with_several_items_is_received_on_one_slip(self):
+		second = make_item("ALLOC-MULTI-ITEM", "Vitrified")
+		pricing_api.ensure_price_record(second, self.supplier, 300, 25, "2026-08-01")
+		truck = inward_api.add_truck(
+			supplier=self.supplier, items=[{"item": self.item, "boxes": 10}, {"item": second, "boxes": 6}]
+		)
+		self.assertEqual((truck["boxes"], len(truck["items"]), truck["item"]), (16, 2, None))
+
+		# Leaving an item off would silently lose it, so it has to be listed, even if only as short.
+		first = {"item": self.item, "batch_no": "ALLOC-MULTI-1", "lines": [{"bay": "ALLOC-A-01", "qty": 10}]}
+		with self.assertRaises(frappe.ValidationError):
+			allocation_api.create_allocation(inward_truck=truck["id"], items=[first])
+
+		slip = allocation_api.create_allocation(
+			inward_truck=truck["id"],
+			items=[
+				first,
+				{
+					"item": second,
+					"batch_no": "ALLOC-MULTI-2",
+					"shortage_qty": 2,
+					"lines": [{"bay": "ALLOC-A-02", "qty": 4}],
+				},
+			],
+			responsibility="Factory",
+		)
+
+		self.assertEqual(
+			{row["itemCode"]: (row["qty"], row["shortageQty"]) for row in slip["items"]},
+			{self.item: (10, 0), second: (4, 2)},
+		)
+		self.assertIsNone(slip["itemCode"])
+		self.assertTrue(slip["claim"])
+		self.assertEqual(frappe.db.count("Purchase Receipt Item", {"parent": slip["purchaseReceipt"]}), 2)
+		self.assertEqual(len(allocation_api.get_box_sticker_data(slip["id"])), 2)
+
+	def test_inward_truck_refuses_another_suppliers_order(self):
+		po = po_api.create_purchase_order(
+			item=self.item, ordered_qty=5, supplier=self.supplier, expected_ready_date=add_days(today(), 10)
+		)
+		with self.assertRaises(frappe.ValidationError):
+			inward_api.add_truck(
+				supplier=make_supplier("Allocation Other Supplier"),
+				items=[{"item": self.item, "boxes": 5, "purchase_order": po["id"]}],
+			)
 
 	def test_create_allocation_splits_across_bays_and_posts_receipt(self):
 		result = allocation_api.create_allocation(
@@ -115,7 +163,7 @@ class TestAllocation(FrappeTestCase):
 		)
 
 		rows = allocation_api.get_box_sticker_data(
-			frappe.get_all("Bay Allocation", filters={"batch_no": "ALLOC-BATCH-STICKER"}, pluck="name")[0]
+			frappe.get_all("Bay Allocation Line", filters={"batch_no": "ALLOC-BATCH-STICKER"}, pluck="parent")[0]
 		)
 		self.assertEqual(len(rows), 1)
 		row = rows[0]
@@ -315,7 +363,8 @@ class TestAllocation(FrappeTestCase):
 		)
 
 		fetched = allocation_api.get_allocation(created["id"])
-		self.assertEqual(fetched, created)
+		# Compared as sent over the wire: one side holds datetimes, the other their text.
+		self.assertEqual(frappe.as_json(fetched), frappe.as_json(created))
 
 		listed = allocation_api.list_allocations(item=self.item)
 		self.assertIn(created["id"], [a["id"] for a in listed["items"]])

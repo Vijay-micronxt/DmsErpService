@@ -261,7 +261,7 @@ class TestRoutePlanApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			pickup_run_api.create_pickup_run(supplier=self.supplier_a, vehicle_type=vt["id"], lines=[{"purchase_order_item": line_a, "qty": 1}])
 
-	def test_dispatch_creates_one_inward_truck_per_line_tagged_with_route_plan(self):
+	def test_dispatch_creates_one_inward_truck_per_supplier_tagged_with_route_plan(self):
 		plan = self._two_stop_plan(qty_a=10, qty_b=20)
 		dispatched = route_plan_api.advance_route_plan_status(plan["id"], "Dispatched")
 
@@ -286,6 +286,9 @@ class TestRoutePlanApi(FrappeTestCase):
 			lines=[{"purchase_order_item": line_id, "qty": 1000}],
 		)
 		self.assertEqual(plan["totalWeightKg"], 30000)
+		# Warned while it can still be changed, not only at dispatch.
+		self.assertIn("overloadWarning", plan)
+		self.assertIn("overloadWarning", route_plan_api.get_route_plan(plan["id"]))
 
 		dispatched = route_plan_api.advance_route_plan_status(plan["id"], "Dispatched")
 		self.assertEqual(dispatched["status"], "Dispatched")

@@ -64,6 +64,7 @@ from dms_erp.sales.utils import (
 	apply_tax_template,
 	assert_address_belongs_to,
 	clear_unrequested_default_tax,
+	default_billing_shipping_for,
 	resolve_tax_template_arg,
 )
 from dms_erp.warehouse.utils import default_company
@@ -154,8 +155,9 @@ def _serialize_line(row) -> dict:
 		"purchaseCost": purchase_cost,
 		"belowPurchaseCost": purchase_cost is not None and flt(row.rate) < purchase_cost,
 		# Sheet 7.8 -- the originally entered qty/unit, only when it wasn't Box.
-		"enteredQty": row.get("custom_entered_qty"),
-		"enteredUom": row.get("custom_entered_uom"),
+		# The Float column reads 0 on a line typed in boxes; that means "nothing entered".
+		"enteredQty": row.get("custom_entered_qty") or None,
+		"enteredUom": row.get("custom_entered_uom") if row.get("custom_entered_qty") else None,
 		# ISS-2026-00678 -- see order_api._serialize_line's matching field.
 		"damagedStock": bool(row.get("custom_damaged_stock")),
 		# ISS-2026-00712 -- the dealer's own batch choice, carried from the source
@@ -681,6 +683,7 @@ def create_quotation(
 		frappe.throw(_("A ship-to (shipping) address is required."), frappe.ValidationError)
 	assert_address_belongs_to(customer_address, "Customer", dealer)
 	assert_address_belongs_to(shipping_address_name, "Customer", dealer)
+	markup_pct = _checked_markup(markup_pct)
 	lines = normalize_order_line_uoms(lines)
 	if inquiries:
 		mismatched = [
@@ -1002,6 +1005,33 @@ def _describe_detail_edits(doc, edits: dict) -> str:
 	return ", ".join(parts)
 
 
+def _change_dealer(doc, dealer: str):
+	"""Moves a draft to another dealer, keeping its lines. Everything that described the old dealer is
+	replaced or cleared, so ERPNext refills it from the new one; the lines are re-priced by the
+	caller. A quotation answering an enquiry stays with the dealer who enquired."""
+	if doc.get("custom_inquiry"):
+		frappe.throw(
+			_("{0} answers enquiry {1}, so its dealer can't be changed. Raise a new quotation instead.").format(
+				doc.name, doc.custom_inquiry
+			),
+			frappe.ValidationError,
+		)
+	billing, shipping = default_billing_shipping_for(dealer)
+	if not billing:
+		frappe.throw(_("{0} has no billing address. Add one to the dealer first.").format(dealer), frappe.ValidationError)
+	doc.party_name = dealer
+	doc.customer_address, doc.shipping_address_name = billing, shipping
+	for field in (
+		"customer_name", "title", "address_display", "shipping_address", "contact_person", "contact_display",
+		"contact_mobile", "contact_email", "customer_group", "territory", "tax_category", "billing_address_gstin",
+		"place_of_supply", "gst_category", "payment_terms_template",
+	):
+		if doc.meta.has_field(field):
+			doc.set(field, None)
+	doc.set("payment_schedule", [])
+	doc.title = doc.customer_name = frappe.db.get_value("Customer", dealer, "customer_name")
+
+
 @frappe.whitelist(methods=["POST", "PUT"])
 def update_draft_quotation(
 	quotation: str,
@@ -1013,6 +1043,7 @@ def update_draft_quotation(
 	taxes_and_charges: str | None = None,
 	channel: str | None = None,
 	payment_terms: str | None = None,
+	dealer: str | None = None,
 ):
 	"""Saves the whole draft in place from the Quotation Builder: every line, the markup, freight,
 	pincode, validity, tax template and channel. This is what reopening a draft in the builder
@@ -1032,10 +1063,16 @@ def update_draft_quotation(
 		)
 	if not lines:
 		frappe.throw(_("At least one line is required."), frappe.ValidationError)
+	markup_pct = _checked_markup(markup_pct)
 	lines = normalize_order_line_uoms(lines)
 	if channel:
 		assert_valid_channel(channel)
 		doc.custom_order_channel = channel
+
+	if dealer and dealer != doc.party_name:
+		_change_dealer(doc, dealer)
+		if not channel:
+			doc.custom_order_channel = auto_classify_channel(dealer, lines)
 
 	assert_may_choose(doc.party_name, payment_terms, current=doc.payment_terms_template)
 	apply_terms(doc, payment_terms)

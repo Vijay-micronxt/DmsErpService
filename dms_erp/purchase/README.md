@@ -105,8 +105,8 @@ instead of a `0` stub, now that Warehouse exists.
   fleet/registration doctype; the truck itself stays a free-text plate number
   per run, same as `Inward Truck.vehicle_number` already was. Dispatching a run
   doesn't replace Inward Truck's own gate/unloading/put-away flow — it creates
-  one real `Inward Truck` per line via the same `inward_api.add_truck` every
-  direct booking already goes through, tagged back via a new `pickup_run` field
+  one real `Inward Truck` for the run, with a row per line, via the same `inward_api.add_truck`
+  every direct booking already goes through, tagged back via a new `pickup_run` field
   on Inward Truck for traceability; everything downstream is untouched.
 
 - **Suppliers** (`supplier_api.py`) — the same gap `sales.dealer_api` closed for
@@ -173,8 +173,8 @@ instead of a `0` stub, now that Warehouse exists.
   ready-for-pickup qty against Draft reservations from **both** booking
   models now (`exclude_pickup_run`/`exclude_route_plan`), so a line can't be
   double-booked across Pickup Run and Route Plan, or between two plans of
-  either kind. Dispatching a Route Plan creates one `Inward Truck` per line
-  exactly like Pickup Run's dispatch does, tagged via Inward Truck's new
+  either kind. Dispatching a Route Plan creates one `Inward Truck` per supplier
+  (a row per line), as Pickup Run's dispatch does for its one supplier, tagged via Inward Truck's new
   `route_plan` field; an overloaded plan (total weight over the chosen
   vehicle's `capacity_tonnes`) is flagged as a warning in the dispatch
   response, not blocked — BRD asks for "overload warnings", not prevention.
@@ -214,6 +214,39 @@ instead of a `0` stub, now that Warehouse exists.
   supplier-facing channel, so the app now tells the people who act on it: saving a new non-zero number sends a Notification Log
   to every other Purchase and Warehouse user (not Management, not whoever saved it; the same number again or 0 tells nobody).
   It must not exceed the line's ordered qty and is refused rather than quietly cut down, so a typo (2000 for 200) is visible.
+
+## One reorder draft per supplier
+
+`reorder_drafts.py` adds each newly urgent item to its supplier's open reorder draft rather than making
+one order per item, and Purchase Requirements can tick several items of one supplier into that draft
+(`combine_reorder_draft`). Only drafts marked `custom_reorder_draft` (or, for older ones, remarked
+"Reorder suggestion:") are touched, and an existing line is never rewritten.
+
+## Rates on orders and receipts
+
+Orders raised in the app had no rate, so stock came in at zero value. `rates.py` suggests one: the
+approved purchase cost, else the last price this supplier invoiced, else anyone's, else the item's
+last purchase rate, else a proposal not yet approved. Purchase invoices are read directly because
+`last_purchase_rate` is blank on many items migrated from Tally.
+
+An order line with no rate gets the suggestion on save; a typed or existing rate is never replaced.
+Goods put away with no order take the same suggestion. Goods against an order keep the order's rate,
+even zero, because ERPNext checks a receipt's rate against its order. Nothing known means zero, and
+the app and Desk ask before submitting it. Rates on orders are sent only to Purchase, Management and
+Finance; warehouse screens get the names of unpriced items, not figures.
+
+## Map coordinates
+
+Supplier locations and the route start point are checked on the document (`coordinates.py`), so ERP
+Desk is held to it too: out-of-range values are refused, and on an Indian site so is a pair typed the
+wrong way round, which otherwise shows up only as a route that can't be worked out. Only a changed
+pair is checked.
+
+## Vehicles from Tally
+
+`tally_vehicle_import.py` builds the Transporter master from the migrated `Tally Vehicle` records. It is
+run by hand (see its docstring), reports first, and can be run again. Vehicle capacity is optional (0 =
+not known) because Tally holds none; every capacity check is skipped for such a vehicle.
 
 ## MSME reminders and pickup suggestions
 

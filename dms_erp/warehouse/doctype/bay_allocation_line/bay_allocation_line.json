@@ -5,11 +5,35 @@
  "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
+  "item",
+  "batch_no",
   "bay",
   "qty",
-  "confirmed"
+  "confirmed",
+  "purchase_order",
+  "purchase_order_item",
+  "shortage_qty",
+  "damaged_qty"
  ],
  "fields": [
+  {
+   "fieldname": "item",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_global_search": 1,
+   "label": "Item",
+   "options": "Item",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "batch_no",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Batch No",
+   "options": "Batch",
+   "reqd": 1
+  },
   {
    "fieldname": "bay",
    "fieldtype": "Link",
@@ -31,12 +55,36 @@
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "Confirmed"
+  },
+  {
+   "fieldname": "purchase_order",
+   "fieldtype": "Link",
+   "label": "Purchase Order",
+   "options": "Purchase Order",
+   "search_index": 1
+  },
+  {
+   "fieldname": "purchase_order_item",
+   "fieldtype": "Data",
+   "label": "Purchase Order Item (row name)"
+  },
+  {
+   "fieldname": "shortage_qty",
+   "fieldtype": "Float",
+   "label": "Shortage Qty (Boxes)",
+   "description": "Recorded on the item's first line."
+  },
+  {
+   "fieldname": "damaged_qty",
+   "fieldtype": "Float",
+   "label": "Damaged Qty (Boxes)",
+   "description": "Recorded on the item's first line."
   }
  ],
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-08-24 00:00:00.000000",
+ "modified": "2026-12-08 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Warehouse",
  "name": "Bay Allocation Line",

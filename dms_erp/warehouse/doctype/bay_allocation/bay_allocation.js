@@ -8,7 +8,7 @@ frappe.ui.form.on("Bay Allocation", {
 			frm.add_custom_button(__("Receive Stock"), () => wh.receive_stock()).addClass("btn-primary");
 			return;
 		}
-		["inward_truck", "item", "batch_no", "total_qty", "status", "lines", "shortage_qty", "damaged_qty"].forEach((field) =>
+		["inward_truck", "total_qty", "status", "lines", "shortage_qty", "damaged_qty"].forEach((field) =>
 			frm.set_df_property(field, "read_only", 1)
 		);
 		if (frm.doc.status !== "Placed") {
@@ -28,7 +28,8 @@ frappe.ui.form.on("Bay Allocation", {
 					.map(
 						(c) => `<div class="text-center" style="display:inline-block;margin:8px">
 						<img src="${c.qrCode}" width="140" height="140" alt="QR">
-						<div><b>${wh.esc(c.bayCode)}</b> · ${wh.esc(dms_erp.qty_text([{ item: frm.doc.item, qty: c.qty }]))}</div></div>`
+						<div><b>${wh.esc(c.bayCode)}</b> · ${wh.esc(dms_erp.qty_text([{ item: c.itemCode, qty: c.qty }]))}</div>
+						<div class="small text-muted">${wh.esc(c.itemCode)}</div></div>`
 					)
 					.join(""),
 			});

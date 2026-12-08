@@ -152,7 +152,11 @@ def _blockers(doctype: str, name: str) -> list[dict]:
 	if doctype == "Purchase Order":
 		# Not submittable, so ERPNext wouldn't stop this, but putting that truck away would then try
 		# to receive against a cancelled order.
-		for truck in frappe.get_all("Inward Truck", filters={"purchase_order": name, "status": ["!=", "Put-away"]}, pluck="name"):
+		for truck in frappe.get_all(
+			"Inward Truck",
+			filters=[["Inward Truck Item", "purchase_order", "=", name], ["Inward Truck", "status", "!=", "Put-away"]],
+			pluck="name",
+		):
 			found.add(("Inward Truck", truck))
 
 	return [{"doctype": dt, "name": n} for dt, n in sorted(found)]

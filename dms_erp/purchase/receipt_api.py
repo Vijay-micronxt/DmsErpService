@@ -25,6 +25,14 @@ WRITE_ROLES = {"DMS Warehouse", "DMS Purchase", "DMS Management", "System Manage
 _ROW_SYSTEM_FIELDS = {"name", "idx", "parent", "parentfield", "parenttype", "docstatus", "creation", "modified", "modified_by", "owner", "doctype"}
 
 
+# Warehouse staff count and put away; what was paid for the goods is not theirs to see.
+RATE_ROLES = {"DMS Purchase", "DMS Finance", "DMS Management", "System Manager"}
+
+
+def _may_see_rates() -> bool:
+	return bool(set(frappe.get_roles(frappe.session.user)) & RATE_ROLES)
+
+
 def _assert_can_read():
 	assert_roles(READ_ROLES, _("You don't have access to Purchase Receipts."))
 
@@ -52,7 +60,9 @@ def _bay_codes(warehouses) -> dict[str, str]:
 
 def _serialize(doc) -> dict:
 	bays = _bay_codes(row.warehouse for row in doc.items)
+	priced = _may_see_rates()
 	return {
+		"showRates": priced,
 		"id": doc.name,
 		"state": STATES[doc.docstatus or 0],
 		"editable": doc.docstatus == 0 and not doc.amended_from and _is_app_draft(doc),
@@ -68,7 +78,7 @@ def _serialize(doc) -> dict:
 		"billedPct": doc.get("per_billed") or 0,
 		"totalQty": doc.total_qty,
 		"totalQtyText": total_text((row.item_code, row.stock_qty) for row in doc.items),
-		"grandTotal": doc.grand_total,
+		"grandTotal": doc.grand_total if priced else None,
 		"lines": [
 			{
 				"rowId": row.name,
@@ -77,8 +87,8 @@ def _serialize(doc) -> dict:
 				"itemName": row.item_name,
 				"qty": row.qty,
 				"uom": row.uom,
-				"rate": row.rate,
-				"amount": row.amount,
+				"rate": row.rate if priced else None,
+				"amount": row.amount if priced else None,
 				"bay": bays.get(row.warehouse) or row.warehouse,
 				"batchNo": row.get("batch_no"),
 			}
@@ -136,7 +146,10 @@ def get_purchase_receipt(receipt: str):
 
 
 def _open_trucks(po: str) -> list[str]:
-	return frappe.get_all("Inward Truck", filters={"purchase_order": po, "status": ["!=", "Put-away"]}, pluck="name")
+	trucks = frappe.get_all(
+		"Inward Truck", filters=[["Inward Truck Item", "purchase_order", "=", po], ["Inward Truck", "status", "!=", "Put-away"]], pluck="name"
+	)
+	return list(dict.fromkeys(trucks))
 
 
 def _pending_rows(po) -> list:
@@ -169,11 +182,82 @@ def get_receipt_options(po: str) -> dict:
 				"itemGroup": row.item_group,
 				"pendingQty": flt(row.qty) - flt(row.received_qty),
 				"uom": row.uom,
+				# A flag, not the figure: whoever receives goods need not see what they cost.
+				"noRate": flt(row.rate) <= 0,
 				"needsBatch": bool(frappe.get_cached_value("Item", row.item_code, "has_batch_no")),
 			}
 			for row in pending
 		],
 	}
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def preview_purchase_receipt(po: str, lines: list[dict] | None = None) -> dict:
+	"""What a receipt of these quantities against the order would hold, with ERPNext's own rates,
+	taxes and totals. Saves nothing and creates no batch. `lines` is [{poItem, qty}]; one order line
+	may appear more than once (a split), and without `lines` everything still to come is shown."""
+	from erpnext.buying.doctype.purchase_order.purchase_order import make_purchase_receipt
+
+	from dms_erp.document_api import _as_system
+
+	_assert_can_read()
+	order = frappe.get_doc("Purchase Order", po)
+	pending = {row.name: flt(row.qty) - flt(row.received_qty) for row in _pending_rows(order)}
+	if lines is None:
+		wanted = pending
+	else:
+		wanted = {}
+		for line in lines:
+			wanted[line.get("poItem")] = wanted.get(line.get("poItem"), 0) + flt(line.get("qty"))
+	with _as_system():
+		doc = make_purchase_receipt(po)
+	kept = []
+	for row in doc.items:
+		qty = flt(wanted.get(row.purchase_order_item))
+		if row.purchase_order_item in pending and qty > 0:
+			factor = flt(row.conversion_factor) or 1
+			row.update({"qty": qty, "received_qty": qty, "rejected_qty": 0, "stock_qty": qty * factor})
+			kept.append(row)
+	doc.set("items", kept)
+	if kept:
+		doc.run_method("calculate_taxes_and_totals")
+	result = {
+		"showRates": True,
+		"supplier": order.supplier,
+		"supplierName": order.supplier_name,
+		"supplierGstin": order.get("supplier_gstin") or None,
+		"company": order.company,
+		"companyGstin": order.get("company_gstin") or None,
+		"placeOfSupply": order.get("place_of_supply") or None,
+		"currency": order.currency,
+		"orderDate": order.transaction_date,
+		"items": [
+			{
+				"poItem": row.purchase_order_item,
+				"itemCode": row.item_code,
+				"hsn": row.get("gst_hsn_code") or None,
+				"qty": row.qty,
+				"uom": row.uom,
+				"rate": row.rate,
+				"amount": row.amount,
+			}
+			for row in kept
+		],
+		"taxes": [
+			{"description": t.description or t.account_head, "rate": t.rate, "amount": t.tax_amount} for t in doc.taxes or []
+		]
+		if kept
+		else [],
+		"netTotal": doc.net_total if kept else 0,
+		"taxTotal": doc.total_taxes_and_charges if kept else 0,
+		"roundingAdjustment": (doc.get("rounding_adjustment") or 0) if kept else 0,
+		"roundedTotal": (doc.get("rounded_total") or doc.grand_total) if kept else 0,
+	}
+	if not _may_see_rates():
+		result.update(showRates=False, taxes=[], netTotal=None, taxTotal=None, roundingAdjustment=None, roundedTotal=None)
+		for item in result["items"]:
+			item.update(rate=None, amount=None)
+	return result
 
 
 def _assert_open_order(po: str):
@@ -343,27 +427,33 @@ def delete_draft_purchase_receipt(receipt: str):
 
 
 def record_allocations(doc):
-	"""One Bay Allocation per item and batch of a submitted receipt, as put-away would have written."""
+	"""The Bay Allocation of a submitted receipt, as put-away would have written it."""
 	bays = _bay_codes(row.warehouse for row in doc.items)
-	grouped: dict[tuple, list] = {}
-	for row in doc.items:
-		batch_no = row.get("batch_no")
+	lines = [
+		{
+			"item": row.item_code,
+			"batch_no": row.get("batch_no"),
+			"bay": row.warehouse,
+			"qty": flt(row.stock_qty) or flt(row.qty),
+			"confirmed": 1,
+			"purchase_order": row.purchase_order,
+			"purchase_order_item": row.purchase_order_item,
+		}
+		for row in doc.items
 		# Bay Allocation needs a batch, and only describes stock that went into a bay.
-		if batch_no and row.warehouse in bays and flt(row.qty) > 0:
-			grouped.setdefault((row.item_code, batch_no, row.purchase_order), []).append(row)
-	for (item, batch_no, po), rows in grouped.items():
-		frappe.get_doc(
-			{
-				"doctype": "Bay Allocation",
-				"item": item,
-				"batch_no": batch_no,
-				"total_qty": sum(flt(r.stock_qty) or flt(r.qty) for r in rows),
-				"status": "Confirmed",
-				"purchase_order": po,
-				"purchase_receipt": doc.name,
-				"lines": [{"bay": r.warehouse, "qty": flt(r.stock_qty) or flt(r.qty), "confirmed": 1} for r in rows],
-			}
-		).insert(ignore_permissions=True)
+		if row.get("batch_no") and row.warehouse in bays and flt(row.qty) > 0
+	]
+	if not lines:
+		return
+	frappe.get_doc(
+		{
+			"doctype": "Bay Allocation",
+			"total_qty": sum(line["qty"] for line in lines),
+			"status": "Confirmed",
+			"purchase_receipt": doc.name,
+			"lines": lines,
+		}
+	).insert(ignore_permissions=True)
 
 
 def release_allocations(receipt: str):

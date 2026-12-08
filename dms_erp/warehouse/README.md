@@ -45,11 +45,21 @@ in this module.
   ETA tracking has no ERPNext equivalent). Does not itself move stock. Its optional
   `vehicle_type` and `vehicle_number` are snapshots from the registered Transporter
   fleet; `vehicle_type` is free text because the separate `Vehicle Type` doctype is
-  only for box-capacity checks on supplier Pickup Runs.
+  only for box-capacity checks on supplier Pickup Runs. LR, vehicle number and ETA can be
+  entered or corrected later (`update_truck_details`) at any status, because a truck raised from a
+  dispatch starts without them.
+- **Several items, one supplier** — an Inward Truck holds its load in an `items` child table
+  (`Inward Truck Item`), and every Bay Allocation Line names its own item, batch and PO line. One
+  truck therefore becomes one slip and one Purchase Receipt, even across several orders of the same
+  supplier (BRD "transactional (+ Item child)"). Another supplier's goods are refused on the same
+  truck, because a Purchase Receipt has exactly one supplier. Every item on the truck must be listed
+  when it is received; an item that did not arrive is entered as short, not left off, otherwise its
+  order would silently stay open with no claim. `patches/move_inward_items_to_rows.py` moved the
+  older one-item records into this shape.
 - **Bay Allocation** (`allocation_api.py`, `doctype/bay_allocation`) — a custom
   doctype for the suggest/confirm/split-across-bays workflow (no ERPNext
   equivalent), but confirming one **posts and submits a native Purchase Receipt**
-  (one item row per bay split) — that's the actual stock-effecting event. Scan-
+  (one row per item per bay) — that's the actual stock-effecting event. Scan-
   confirmed put-away (`confirm_putaway`, `resolve_scan`) happens after that and is a
   floor-confirmation gate only; it does not move stock again. `list_allocations`/
   `get_allocation` (Phase 9) are plain reads over the doctype — they were missing
@@ -82,7 +92,7 @@ staff app's server methods; nothing is reimplemented in JavaScript.
 
 Linking a Purchase Receipt back to a Purchase Order (so PO received-qty tracks
 correctly) is deliberately deferred to Phase 4, once real POs exist in this app —
-`Inward Truck.purchase_order`/`purchase_order_item` are informational links only for
+`Inward Truck Item.purchase_order`/`purchase_order_item` are informational links only for
 now.
 
 `warehouseKpis`/`warehouseAlerts` (from the frontend's `warehouse-dashboard.ts`) are

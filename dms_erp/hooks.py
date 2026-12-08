@@ -28,7 +28,8 @@ doctype_list_js = {"Sales Order": "public/js/dms_order_list.js"}
 doctype_js = {
 	"Warehouse": "public/js/dms_warehouse_form.js",
 	"Sales Order": ["public/js/dms_drop_ship_order.js", "public/js/dms_order_actions.js"],
-	"Purchase Order": ["public/js/dms_drop_ship_purchase.js", "public/js/dms_purchase_actions.js"],
+	"Purchase Order": ["public/js/dms_drop_ship_purchase.js", "public/js/dms_purchase_actions.js", "public/js/dms_zero_rate.js"],
+	"Purchase Receipt": "public/js/dms_zero_rate.js",
 }
 extend_bootinfo = "dms_erp.catalog.box_qty.add_to_bootinfo"
 
@@ -70,6 +71,7 @@ after_migrate = "dms_erp.setup.install.after_migrate"
 # See quotation_api.guard_native_submit's own docstring for the full picture,
 # including why it deliberately skips already-validated documents.
 doc_events = {
+	"Supplier": {"validate": "dms_erp.purchase.coordinates.check_supplier"},
 	# A bay edited in ERP Desk gets the same checks and computed capacity as one saved from the staff app.
 	"Warehouse": {"validate": "dms_erp.warehouse.bay_api.on_warehouse_validate"},
 	"Sales Invoice": {

@@ -43,16 +43,27 @@ frappe.pages["dms-warehouse-scan"].on_page_load = (wrapper) => {
 
 	async function show_bay(bay) {
 		$result.find(".alert").text(`${bay.code} — ${bay.type}`);
-		const [lots, waiting] = await Promise.all([
+		const [lots, waiting_lines] = await Promise.all([
 			wh.read("stock_api.list_stock", { bay: bay.id }),
 			frappe.db.get_list("Bay Allocation", {
 				filters: [["Bay Allocation", "status", "!=", "Placed"], ["Bay Allocation Line", "bay", "=", bay.id]],
-				fields: ["name", "item", "batch_no", "total_qty"],
-				limit: 20,
+				fields: [
+					"name",
+					"`tabBay Allocation Line`.item as item",
+					"`tabBay Allocation Line`.batch_no as batch_no",
+					"`tabBay Allocation Line`.qty as qty",
+				],
+				limit: 100,
 			}),
 		]);
+		// One entry per slip, listing what it puts in this bay.
+		const slips = {};
+		for (const line of waiting_lines) (slips[line.name] ||= []).push(line);
+		const waiting = Object.entries(slips).map(([name, lines]) => ({ name, lines }));
 		section(__("Waiting for put-away"), waiting, __("Nothing waiting."), (a) => [
-			`<a href="/app/bay-allocation/${encodeURIComponent(a.name)}">${esc(a.name)}</a> · ${esc(a.item)} · ${esc(a.batch_no)} · ${qty(a.item, a.total_qty)}`,
+			`<a href="/app/bay-allocation/${encodeURIComponent(a.name)}">${esc(a.name)}</a><br>${a.lines
+				.map((l) => `${esc(l.item)} · ${esc(l.batch_no)} · ${qty(l.item, l.qty)}`)
+				.join("<br>")}`,
 			button(__("Confirm Put-away"), async () => {
 				await wh.write("allocation_api.confirm_putaway", { allocation: a.name });
 				again();

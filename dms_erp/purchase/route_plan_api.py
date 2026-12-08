@@ -29,7 +29,7 @@ lets staff manually override that order afterward, recomputing legs for the
 now-fixed order rather than leaving totals stale.
 
 Dispatching a plan doesn't replace Inward Truck's own gate/unloading/
-put-away flow -- same as Pickup Run, it creates one Inward Truck per line
+put-away flow -- same as Pickup Run, it creates one Inward Truck per supplier
 (via `inward_api.add_truck`), tagged via Inward Truck's new `route_plan`
 field. Overload (total weight over the chosen vehicle's capacity_tonnes) is
 a soft warning returned alongside the dispatch response, not a hard block --
@@ -238,7 +238,9 @@ def _serialize_stop(row) -> dict:
 
 
 def _serialize(doc) -> dict:
-	return {
+	"""An overweight draft carries its warning every time it is read, so the planner can still change
+	the load or the vehicle. Warning only at dispatch came too late for that."""
+	result = {
 		"id": doc.name,
 		"transporter": doc.transporter or None,
 		"transporterVehicle": doc.transporter_vehicle or None,
@@ -263,10 +265,24 @@ def _serialize(doc) -> dict:
 		"stops": [_serialize_stop(row) for row in sorted(doc.stops, key=lambda r: r.sequence_no)],
 		"lines": [_serialize_line(row) for row in doc.lines],
 	}
+	# A vehicle since removed from its transporter must not stop the plan from opening.
+	vehicle_gone = doc.transporter_vehicle and not frappe.db.exists("Transporter Vehicle", doc.transporter_vehicle)
+	if doc.status == "Draft" and not vehicle_gone:
+		warning = _overload_warning(doc)
+		if warning:
+			result["overloadWarning"] = warning
+	return result
 
 
-def plan_filters(status=None, search=None, from_date=None, to_date=None) -> dict:
+def plan_filters(status=None, search=None, from_date=None, to_date=None, supplier=None) -> dict:
 	filters = {}
+	# A plan visits several suppliers; it matches if any stop is this one.
+	visiting = None
+	if supplier:
+		visiting = set(
+			frappe.get_all("Route Plan Stop", filters={"supplier": supplier, "parenttype": "Route Plan"}, pluck="parent")
+		)
+		filters["name"] = ["in", list(visiting) or [""]]
 	if status:
 		filters["status"] = status
 	date_range_filter(filters, "scheduled_date", from_date, to_date)
@@ -281,6 +297,8 @@ def plan_filters(status=None, search=None, from_date=None, to_date=None) -> dict
 			| set(frappe.get_all("Route Plan", filters={**filters, "driver": pattern}, pluck="name"))
 			| set(frappe.get_all("Route Plan Stop", filters={"supplier": pattern, "parenttype": "Route Plan"}, pluck="parent"))
 		)
+		if visiting is not None:
+			matches &= visiting
 		filters["name"] = ["in", list(matches) or [""]]
 	return filters
 
@@ -759,33 +777,34 @@ def _overload_warning(doc) -> str | None:
 	"""BRD C.5 asks for an overload WARNING, not prevention -- dispatch still goes ahead."""
 	vehicle = _vehicle_of(doc)
 	capacity_kg = vehicle["capacity_tonnes"] * 1000
+	boxes = sum(cint(row.qty) for row in doc.lines)
 	if capacity_kg and flt(doc.total_weight_kg) > capacity_kg:
-		return _("This route totals {0} kg, over {1}'s {2} kg capacity — dispatched anyway, review before the truck leaves.").format(
+		over = _("This route totals {0} kg, over {1}'s {2} kg capacity").format(
 			round(doc.total_weight_kg), vehicle["number"], round(capacity_kg)
 		)
-	boxes = sum(cint(row.qty) for row in doc.lines)
-	if vehicle["capacity_boxes"] and boxes > vehicle["capacity_boxes"]:
-		return _("This route totals {0} boxes, over {1}'s {2} box capacity — dispatched anyway, review before the truck leaves.").format(
+	elif vehicle["capacity_boxes"] and boxes > vehicle["capacity_boxes"]:
+		over = _("This route totals {0} boxes, over {1}'s {2} box capacity").format(
 			boxes, vehicle["number"], vehicle["capacity_boxes"]
 		)
-	return None
+	else:
+		return None
+	if doc.status == "Draft":
+		return _("{0} — reduce the load or choose a bigger vehicle.").format(over)
+	return _("{0} — dispatched anyway, review before the truck leaves.").format(over)
 
 
 def book_trucks(doc):
-	"""Dispatching a plan puts one Inward Truck per line in the gate queue."""
+	"""Dispatching a plan puts one Inward Truck per supplier in the gate queue."""
 	before = doc.get_doc_before_save()
 	if not (before and before.status == "Draft" and doc.status == "Dispatched"):
 		return
 	number = _vehicle_of(doc)["number"]
+	loads: dict[str, list] = {}
 	for row in doc.lines:
-		inward_api.add_truck(
-			supplier=row.supplier,
-			item=row.item,
-			boxes=row.qty,
-			vehicle_number=number,
-			purchase_order=row.purchase_order,
-			purchase_order_item=row.purchase_order_item,
-			route_plan=doc.name,
+		loads.setdefault(row.supplier, []).append(
+			{"item": row.item, "boxes": row.qty, "purchase_order": row.purchase_order, "purchase_order_item": row.purchase_order_item}
 		)
+	for supplier, items in loads.items():
+		inward_api.add_truck(supplier=supplier, items=items, vehicle_number=number, route_plan=doc.name)
 	if doc.flags.overload_warning:
 		frappe.msgprint(doc.flags.overload_warning, indicator="orange", alert=True)

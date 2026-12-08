@@ -730,6 +730,14 @@ def _own_inquiry_name(inquiry: str, dealer: str) -> str:
 	return inquiry
 
 
+def _uploaded_po() -> tuple[str, bytes]:
+	if "file" not in frappe.request.files:
+		frappe.throw(_("No file uploaded."), frappe.ValidationError)
+	uploaded = frappe.request.files["file"]
+	# One byte past the limit is read, so an oversized upload is refused without loading all of it.
+	return uploaded.filename, uploaded.stream.read(po_files.MAX_PO_BYTES + 1)
+
+
 @frappe.whitelist(methods=["POST"])
 def attach_po(inquiry: str):
 	"""The dealer attaches (or replaces) their purchase order on one of their own enquiries -- a
@@ -738,13 +746,30 @@ def attach_po(inquiry: str):
 	background check makes of it is for staff and is never sent here (sales.customer_po.po_state)."""
 	dealer = _current_dealer()
 	_own_inquiry_name(inquiry, dealer)
-	if "file" not in frappe.request.files:
-		frappe.throw(_("No file uploaded."), frappe.ValidationError)
-	uploaded = frappe.request.files["file"]
-	# One byte past the limit is read, so an oversized upload is refused without loading all of it.
-	content = uploaded.stream.read(po_files.MAX_PO_BYTES + 1)
-	po_files.attach_po(inquiry, uploaded.filename, content, by=frappe.session.user)
+	filename, content = _uploaded_po()
+	po_files.attach_po(inquiry, filename, content, by=frappe.session.user)
 	return po_files.po_state(inquiry)
+
+
+@frappe.whitelist(methods=["POST"])
+def attach_quotation_po(quotation: str):
+	"""attach_po for a quotation waiting to be accepted. Only while it can still be accepted, and only
+	for someone who may place the order."""
+	dealer_roles.require("raise_order")
+	dealer = _current_dealer()
+	doc = _own_quotation(quotation, dealer)
+	if doc.status not in QUOTATION_ACCEPTABLE_STATUSES:
+		frappe.throw(_("Quotation {0} is {1}, so its PO can no longer be changed.").format(quotation, doc.status), frappe.ValidationError)
+	filename, content = _uploaded_po()
+	return po_files.attach_quotation_po(quotation, filename, content, by=frappe.session.user)
+
+
+@frappe.whitelist(methods=["GET"])
+def get_my_quotation_po(quotation: str):
+	"""get_my_po for a quotation."""
+	dealer_roles.require("view_quotations")
+	_own_quotation(quotation, _current_dealer())
+	return po_files.quotation_po_state(quotation)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -1267,14 +1292,19 @@ def accept_quotation(quotation: str, expected_dispatch, customer_po: str):
 				frappe.ValidationError,
 			)
 
+	# Same "no PO, no order" rule as convert_to_order.
+	po_files.assert_quotation_po_attached(quotation)
+
 	try:
-		return dealer_roles.price_filtered(
-			_run_as_system(
-				lambda: _convert_to_order(
-					quotation, expected_dispatch=expected_dispatch, customer_po=customer_po.strip(), ignore_permissions=True
-				)
+		order = _run_as_system(
+			lambda: _convert_to_order(
+				quotation, expected_dispatch=expected_dispatch, customer_po=customer_po.strip(), ignore_permissions=True
 			)
 		)
+		# A new order links its PO as it is inserted; one that staff had already saved as a draft was
+		# inserted before the dealer attached anything.
+		_run_as_system(lambda: po_files.link_po_to_order(frappe.get_doc("Sales Order", order["id"])))
+		return dealer_roles.price_filtered(order)
 	except (frappe.PermissionError, frappe.ValidationError) as e:
 		frappe.throw(safe_customer_message(e, dealer), type(e))
 

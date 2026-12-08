@@ -41,9 +41,13 @@ class TestReorderDrafts(FrappeTestCase):
 				self._suggestion(watch, "Watch", 10, self.supplier),
 			]
 		)
-		self.assertEqual(len(created), 2)
+		# Both urgent items land on the supplier's one draft.
+		self.assertEqual(len(set(created)), 1)
 		doc = frappe.get_doc("Purchase Order", created[0])
-		self.assertEqual((doc.docstatus, doc.supplier, doc.items[0].item_code, doc.items[0].qty), (0, self.supplier, critical, 45))
+		self.assertEqual((doc.docstatus, doc.supplier), (0, self.supplier))
+		lines = {row.item_code: row.qty for row in doc.items}
+		self.assertEqual((lines[critical], lines[high]), (45, 5))
+		self.assertNotIn(watch, lines)
 
 	def test_the_last_suppliers_is_used_when_the_item_has_no_default(self):
 		item = make_item("RD-ITEM-LAST", "Vitrified")

@@ -28,6 +28,7 @@ from dms_erp.catalog.utils import (
 	item_weight_per_box_kg,
 	normalize_order_line_uoms,
 )
+from dms_erp.document_drafts import advance_of, apply_order_advances
 from dms_erp.loaded import Loaded
 from dms_erp.pagination import clamp
 from dms_erp.pricing.api import get_price_for_dealer
@@ -430,8 +431,9 @@ def _serialize_line(row, qty_invoiced: float = 0, images: list | None = None) ->
 		"sqmPerBox": sqm_per_box,
 		"totalSqm": round((sqm_per_box or 0) * row.qty, 4) if sqm_per_box is not None else None,
 		# Sheet 7.8 -- the originally entered qty/unit, only when it wasn't Box.
-		"enteredQty": row.get("custom_entered_qty"),
-		"enteredUom": row.get("custom_entered_uom"),
+		# The Float column reads 0 on a line typed in boxes; that means "nothing entered".
+		"enteredQty": row.get("custom_entered_qty") or None,
+		"enteredUom": row.get("custom_entered_uom") if row.get("custom_entered_qty") else None,
 		# ISS-2026-00678 -- this line is against damaged/insurance-claim bay stock the
 		# dealer explicitly asked for, not regular inventory -- see picking_api.
 		# ensure_pick_tasks, which reads this same field to route picking accordingly.
@@ -871,7 +873,10 @@ def _create_order(
 	items = [_priced_order_line(line["item"], dealer, line, expected_dispatch, lenient=draft) for line in lines]
 
 	if draft_order:
-		so = _load_draft_order(draft_order, dealer)
+		# Saving a draft may move it to another dealer; submitting it may not.
+		so = _load_draft_order(draft_order, None if draft else dealer)
+		if so.customer != dealer:
+			_change_draft_dealer(so, dealer)
 		so.update(
 			{
 				"transaction_date": today(),
@@ -1003,8 +1008,11 @@ def create_order(
 		# Only when submitting a draft, so an ordinary create's approval payload is unchanged.
 		create_kwargs["draft_order"] = draft_order
 	if payment_terms is not None and (payment_terms or draft_order):
-		current = frappe.db.get_value("Sales Order", draft_order, "payment_terms_template") if draft_order else None
-		assert_may_choose(dealer, payment_terms, current=current)
+		held = (
+			frappe.db.get_value("Sales Order", draft_order, ["customer", "payment_terms_template"]) if draft_order else None
+		)
+		# Terms already on the draft are only a given while it stays with the same dealer.
+		assert_may_choose(dealer, payment_terms, current=held[1] if held and held[0] == dealer else None)
 		create_kwargs["payment_terms"] = payment_terms
 	if draft_order and freight is None:
 		# So the credit-limit estimate counts the freight the draft already carries.
@@ -1073,6 +1081,29 @@ def _load_draft_order(order: str, dealer: str | None = None):
 	return doc
 
 
+def _change_draft_dealer(so, dealer: str):
+	"""Moves a draft order to another dealer. What described the old one is cleared so ERPNext refills
+	it; the caller replaces the lines (re-priced for the new dealer), addresses, tax and terms. An
+	order from an enquiry or quotation stays with the dealer who asked."""
+	if so.get("custom_source_type") in ("Inquiry", "Quotation"):
+		frappe.throw(
+			_("{0} comes from {1} {2}, so its dealer can't be changed. Raise a new order instead.").format(
+				so.name, so.custom_source_type, so.custom_source_ref
+			),
+			frappe.ValidationError,
+		)
+	so.customer = dealer
+	for field in (
+		"customer_name", "title", "address_display", "shipping_address", "contact_person", "contact_display",
+		"contact_mobile", "contact_email", "customer_group", "territory", "tax_category", "billing_address_gstin",
+		"place_of_supply", "gst_category", "payment_terms_template",
+	):
+		if so.meta.has_field(field):
+			so.set(field, None)
+	so.set("payment_schedule", [])
+	so.title = so.customer_name = frappe.db.get_value("Customer", dealer, "customer_name")
+
+
 def _draft_order_lines(doc) -> list[dict]:
 	"""The draft's lines back in create_order's own `lines` shape. A rate is carried over only
 	when it isn't simply the price-list rate less the line's discount, i.e. when staff typed it
@@ -1120,9 +1151,11 @@ def update_draft_order(
 	payment_terms: str | None = None,
 	freight: float | None = None,
 	delivery_pincode: str | None = None,
+	dealer: str | None = None,
 ):
 	"""Saves a draft order in place from the order builder (reopened with ?draft=). Same rules as
-	saving a new draft: no approval gates, no price/stock checks. The dealer and source can't change."""
+	saving a new draft: no approval gates, no price/stock checks. The dealer can be changed unless the
+	order came from an enquiry (see _change_draft_dealer); the source can't change."""
 	_assert_can_manage_orders()
 	doc = _load_draft_order(order)
 	_refuse_amendment(doc)
@@ -1134,7 +1167,7 @@ def update_draft_order(
 		)
 	inquiry = doc.custom_source_ref if doc.custom_source_type == "Inquiry" else None
 	return create_order(
-		dealer=doc.customer,
+		dealer=dealer or doc.customer,
 		lines=lines,
 		expected_dispatch=expected_dispatch,
 		customer_address=customer_address,
@@ -1550,12 +1583,22 @@ def _create_delivery_note(order: str) -> dict:
 	Sales Invoice Item rows. Final amounts are never hand-summed here -- only
 	ERPNext's own calculate_taxes_and_totals, re-run after the split, derives
 	them."""
-	from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
-
 	doc = frappe.get_doc("Sales Order", order)
 	_assert_lines_ready_for_delivery(doc)
 
-	dn = make_delivery_note(order)
+	dn = _build_delivery_note(doc)
+	dn.insert(ignore_permissions=True)
+	dn.submit()
+	return {"id": dn.name}
+
+
+def _build_delivery_note(doc):
+	"""The unsaved Delivery Note of an order: ERPNext's mapping, split by the bays and batches the
+	goods will be drawn from. Shared with preview_delivery_note, so what is shown before Dispatch
+	is what Dispatch posts."""
+	from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
+
+	dn = make_delivery_note(doc.name)
 	mapped_rows = list(dn.items)
 	dn.items = []
 	for row in mapped_rows:
@@ -1573,9 +1616,83 @@ def _create_delivery_note(order: str) -> dict:
 
 	_stamp_transport(dn, doc)
 	dn.run_method("calculate_taxes_and_totals")
-	dn.insert(ignore_permissions=True)
-	dn.submit()
-	return {"id": dn.name}
+	return dn
+
+
+def _document_preview(doc) -> dict:
+	"""An unsaved Delivery Note or Sales Invoice, as the staff app's form shows it."""
+	bays = dict(
+		frappe.get_all(
+			"Warehouse",
+			filters={"name": ["in", [row.warehouse for row in doc.items if row.get("warehouse")] or [""]]},
+			fields=["name", "custom_bay_code"],
+			as_list=True,
+		)
+	)
+	return {
+		"customer": doc.customer,
+		"customerName": doc.get("customer_name"),
+		"customerGstin": doc.get("billing_address_gstin") or None,
+		"billingAddress": doc.get("address_display") or None,
+		"shippingAddress": doc.get("shipping_address") or None,
+		"company": doc.company,
+		"companyGstin": doc.get("company_gstin") or None,
+		"placeOfSupply": doc.get("place_of_supply") or None,
+		"poNumber": doc.get("po_no") or None,
+		"paymentTerms": doc.get("payment_terms_template") or None,
+		"dueDate": doc.get("due_date"),
+		"currency": doc.currency,
+		"items": [
+			{
+				"line": row.get("dn_detail") or row.get("so_detail"),
+				"salesOrder": row.get("sales_order") or row.get("against_sales_order"),
+				"itemCode": row.item_code,
+				"itemName": row.item_name,
+				"hsn": row.get("gst_hsn_code") or None,
+				"qty": row.qty,
+				"uom": row.uom,
+				"rate": row.rate,
+				"amount": row.amount,
+				"bay": bays.get(row.get("warehouse")) or row.get("warehouse"),
+				"batchNo": row.get("batch_no") or None,
+			}
+			for row in doc.items
+		],
+		"taxes": [
+			{"description": t.description or t.account_head, "rate": t.rate, "amount": t.tax_amount} for t in doc.taxes or []
+		],
+		"netTotal": doc.net_total,
+		"taxTotal": doc.total_taxes_and_charges,
+		"roundingAdjustment": doc.get("rounding_adjustment") or 0,
+		"roundedTotal": doc.get("rounded_total") or doc.grand_total,
+		"advance": advance_of(doc),
+	}
+
+
+@frappe.whitelist(methods=["GET"])
+def preview_delivery_note(order: str):
+	"""What moving the order to Dispatched would post, without posting it. `reason` says why it
+	can't be dispatched yet; the lines are then shown as ordered, without bays and batches."""
+	from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
+
+	_assert_can_manage_orders()
+	doc = frappe.get_doc("Sales Order", order)
+	reason = None
+	if doc.custom_fulfillment_stage != "Ready to Dispatch":
+		reason = _("{0} is {1}. It can be dispatched once it is Ready to Dispatch.").format(
+			order, doc.custom_fulfillment_stage or _("a draft")
+		)
+	dn = None
+	if not reason:
+		try:
+			_assert_lines_ready_for_delivery(doc)
+			dn = _build_delivery_note(doc)
+		except frappe.ValidationError as e:
+			reason = str(e)
+			frappe.clear_last_message()
+	if dn is None:
+		dn = make_delivery_note(order) if doc.docstatus == 1 else None
+	return {"reason": reason, **(_document_preview(dn) if dn is not None else {})}
 
 
 def _cancel_order_action(order: str, note: str | None = None) -> dict:
@@ -1650,7 +1767,9 @@ def _serialize_invoice(doc) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def create_sales_invoice(order: str, qty_by_item: dict | None = None):
+def create_sales_invoice(
+	order: str, qty_by_item: dict | None = None, payment_terms: str | None = None, delivery_note: str | None = None
+):
 	"""BRD Figure 4's order-to-cash flow (Sales Order -> reserve stock -> Delivery
 	Note -> Sales Invoice + e-Way bill -> Payment Tracking) has never had a Sales
 	Invoice step anywhere in this app -- every "this app posts no Sales Invoice"
@@ -1687,6 +1806,58 @@ def create_sales_invoice(order: str, qty_by_item: dict | None = None):
 	_serialize) starts returning real rows for this order the moment this runs."""
 	_assert_can_manage_orders()
 
+	from dms_erp.sales.invoice_api import as_billing_system, record_author
+
+	with as_billing_system() as user:
+		invoice = _build_sales_invoice(order, qty_by_item, payment_terms, delivery_note)
+		invoice.insert(ignore_permissions=True)
+	record_author(invoice.name, user, created=True)
+
+	return _serialize_invoice(invoice)
+
+
+def _map_delivery_note(order: str, delivery_note: str):
+	"""ERPNext's Delivery Note -> Sales Invoice mapper, so the invoice names the note it bills.
+
+	It only knows what was billed against the note's own rows, not what was billed from the order,
+	so each row is capped at what the order line still has pending; otherwise boxes already billed
+	from the order screen would be offered a second time."""
+	from erpnext.stock.doctype.delivery_note.delivery_note import make_sales_invoice
+
+	note = frappe.get_doc("Delivery Note", delivery_note)
+	if note.docstatus != 1 or note.is_return or {row.against_sales_order for row in note.items} != {order}:
+		frappe.throw(
+			_("{0} is not a posted delivery note of {1} alone.").format(delivery_note, order), frappe.ValidationError
+		)
+	invoice = make_sales_invoice(delivery_note)
+	billed = _invoiced_qty_by_line(order)
+	left = {
+		row.name: flt(row.qty) - billed.get(row.name, 0)
+		for row in frappe.get_all("Sales Order Item", filters={"parent": order}, fields=["name", "qty"])
+	}
+	rows = []
+	for row in invoice.items:
+		qty = min(flt(row.qty), left.get(row.so_detail, 0))
+		if qty <= 0:
+			continue
+		left[row.so_detail] -= qty
+		if qty != flt(row.qty):
+			row.qty = qty
+			row.amount = flt(row.rate) * qty
+			row.base_amount = row.amount * flt(invoice.conversion_rate)
+		rows.append(row)
+	invoice.items = rows
+	return invoice
+
+
+def _build_sales_invoice(order: str, qty_by_item: dict | None, payment_terms: str | None, delivery_note: str | None = None):
+	"""The unsaved invoice of an order, or of one delivery note of it, with every check
+	create_sales_invoice makes. Call it inside as_billing_system.
+
+	qty_by_item is keyed by the delivery note row when billing a note (one order line can leave in
+	several batches), else by the order line."""
+	from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+
 	doc = frappe.get_doc("Sales Order", order)
 	billable = {row.name for row in doc.items if drop_ship.is_billable(doc, row)}
 	if not billable:
@@ -1706,53 +1877,76 @@ def create_sales_invoice(order: str, qty_by_item: dict | None = None):
 			frappe.ValidationError,
 		)
 
-	from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
-	from dms_erp.sales.invoice_api import as_billing_system, record_author
+	invoice = (
+		_map_delivery_note(order, delivery_note) if delivery_note else make_sales_invoice(order, ignore_permissions=True)
+	)
+	# On a part supplier-delivered order, bill only what has gone, from either side.
+	mapped = len(invoice.items)
+	asked = qty_by_item or {}
+	# A line asked for at 0 stays off this invoice and open on the order.
+	invoice.items = [
+		row
+		for row in invoice.items
+		if row.so_detail in billable and not (_bill_key(row) in asked and flt(asked[_bill_key(row)]) == 0)
+	]
+	if not invoice.items:
+		frappe.throw(_("Nothing left to invoice on {0}.").format(order), frappe.ValidationError)
+	# The note's rows may have been capped after the mapper totalled them.
+	changed = bool(delivery_note) or len(invoice.items) != mapped
+	for index, row in enumerate(invoice.items, start=1):
+		row.idx = index
+		requested = asked.get(_bill_key(row))
+		if requested is None:
+			continue
+		requested = flt(requested)
+		if requested <= 0 or requested > row.qty:
+			frappe.throw(
+				_("Qty to invoice for {0} must be more than 0 and at most the pending qty ({1}).").format(
+					row.item_code, row.qty
+				),
+				frappe.ValidationError,
+			)
+		row.qty = requested
+		row.amount = flt(row.rate) * requested
+		row.base_amount = row.amount * flt(invoice.conversion_rate)
+		changed = True
+	if changed:
+		# Never hand-summed -- same rule create_consolidated_sales_invoice's own docstring states:
+		# only ERPNext's calculate_taxes_and_totals derives totals, re-run because the changes above
+		# land after make_sales_invoice already ran it once.
+		invoice.run_method("calculate_taxes_and_totals")
 
-	with as_billing_system() as user:
-		invoice = make_sales_invoice(order, ignore_permissions=True)
-		# On a part supplier-delivered order, bill only what has gone, from either side.
-		mapped = len(invoice.items)
-		invoice.items = [row for row in invoice.items if row.so_detail in billable]
-		if not invoice.items:
-			frappe.throw(_("Nothing left to invoice on {0}.").format(order), frappe.ValidationError)
-		if len(invoice.items) != mapped:
-			for index, row in enumerate(invoice.items, start=1):
-				row.idx = index
-			invoice.run_method("calculate_taxes_and_totals")
+	# BRD C.4.3 -- the retail/bulk tag follows the order onto its invoice.
+	invoice.custom_order_channel = doc.custom_order_channel
+	invoice.customer_address = doc.customer_address
+	invoice.shipping_address_name = doc.shipping_address_name
+	_stamp_transport(invoice, doc)
+	apply_terms(invoice, payment_terms or doc.payment_terms_template or None)
+	invoice.run_method("calculate_taxes_and_totals")
 
-		if qty_by_item:
-			for row in invoice.items:
-				requested = qty_by_item.get(row.so_detail)
-				if requested is None:
-					continue
-				requested = flt(requested)
-				if requested <= 0 or requested > row.qty:
-					frappe.throw(
-						_("Qty to invoice for {0} must be more than 0 and at most the pending qty ({1}).").format(
-							row.item_code, row.qty
-						),
-						frappe.ValidationError,
-					)
-				row.qty = requested
-				row.amount = flt(row.rate) * requested
-				row.base_amount = row.amount * flt(invoice.conversion_rate)
-			# Never hand-summed -- same rule create_consolidated_sales_invoice's own
-			# docstring states: only ERPNext's own calculate_taxes_and_totals derives
-			# totals, re-run here because the qty/amount overrides above land after
-			# make_sales_invoice already ran it once.
-			invoice.run_method("calculate_taxes_and_totals")
+	apply_order_advances(invoice)
+	return invoice
 
-		# BRD C.4.3 -- the retail/bulk tag follows the order onto its invoice.
-		invoice.custom_order_channel = doc.custom_order_channel
-		invoice.customer_address = doc.customer_address
-		invoice.shipping_address_name = doc.shipping_address_name
-		_stamp_transport(invoice, doc)
-		apply_terms(invoice, doc.payment_terms_template or None)
-		invoice.insert(ignore_permissions=True)
-	record_author(invoice.name, user, created=True)
 
-	return _serialize_invoice(invoice)
+@frappe.whitelist(methods=["GET", "POST"])
+def preview_sales_invoice(
+	order: str, qty_by_item: dict | None = None, payment_terms: str | None = None, delivery_note: str | None = None
+):
+	"""The invoice create_sales_invoice would save, with ERPNext's own taxes and totals, without
+	saving it."""
+	_assert_can_manage_orders()
+
+	from dms_erp.sales.invoice_api import as_billing_system
+
+	with as_billing_system():
+		invoice = _build_sales_invoice(order, qty_by_item, payment_terms, delivery_note)
+		invoice.run_method("set_missing_values")
+		invoice.run_method("calculate_taxes_and_totals")
+		return _document_preview(invoice)
+
+
+def _bill_key(row) -> str:
+	return row.get("dn_detail") or row.so_detail
 
 
 def _draft_invoice_of(order: str) -> str | None:
@@ -1839,6 +2033,8 @@ def create_consolidated_sales_invoice(orders: list[str] | str):
 				},
 			)
 		apply_terms(invoice, base.payment_terms_template or None)
+		invoice.run_method("calculate_taxes_and_totals")
+		apply_order_advances(invoice)
 		invoice.insert(ignore_permissions=True)
 	record_author(invoice.name, user, created=True)
 

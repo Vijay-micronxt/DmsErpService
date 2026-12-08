@@ -227,11 +227,43 @@ def attach_po(inquiry: str, filename: str, content: bytes, by: str | None = None
 	return {"attached": True, "fileName": frappe.db.get_value(DPO, existing, "file_name")}
 
 
+def for_quotation(quotation: str) -> str | None:
+	"""A quotation's PO: one attached to the quotation itself, else the one that came with the enquiry
+	it was made from, so a dealer who already sent it is not asked again."""
+	return latest_for("quotation", quotation) or latest_for(
+		"inquiry", frappe.db.get_value("Quotation", quotation, "custom_inquiry")
+	)
+
+
+def attach_quotation_po(quotation: str, filename: str, content: bytes, by: str | None = None) -> dict:
+	"""attach_po for a quotation the dealer is about to accept."""
+	dpo = for_quotation(quotation)
+	if dpo:
+		replace_file(dpo, filename, content, by=by)
+		if not frappe.db.get_value(DPO, dpo, "quotation"):
+			frappe.db.set_value(DPO, dpo, "quotation", quotation, update_modified=False)
+	else:
+		create_po(None, filename, content, by=by, quotation=quotation)
+	return quotation_po_state(quotation)
+
+
+def quotation_po_state(quotation: str) -> dict:
+	"""The dealer's view of a quotation's PO, the same three facts as po_state."""
+	return _dealer_view(for_quotation(quotation))
+
+
 def assert_po_attached(inquiry_doc) -> None:
 	"""The gate. A no-op unless the setting is on; never reads the AI check's outcome."""
+	_assert_has_file(latest_for("inquiry", inquiry_doc.name))
+
+
+def assert_quotation_po_attached(quotation: str) -> None:
+	_assert_has_file(for_quotation(quotation))
+
+
+def _assert_has_file(dpo: str | None) -> None:
 	if not po_required():
 		return
-	dpo = latest_for("inquiry", inquiry_doc.name)
 	file_name = frappe.db.get_value(DPO, dpo, "po_file") if dpo else None
 	if not file_name or not frappe.db.exists("File", file_name):
 		frappe.throw(_("Please attach your PO before placing the order."), frappe.ValidationError)
@@ -291,6 +323,9 @@ def link_po_to_order(doc, method=None) -> None:
 			updates["sales_order"] = doc.name
 		if source_type == "Quotation" and not frappe.db.get_value(DPO, dpo, "quotation"):
 			updates["quotation"] = source_ref
+		# The number typed when ordering belongs on the PO record too, unless it already has one.
+		if doc.get("po_no") and not frappe.db.get_value(DPO, dpo, "customer_po_number"):
+			updates["customer_po_number"] = doc.po_no
 		if updates:
 			frappe.db.set_value(DPO, dpo, updates, update_modified=False)
 		file_name = frappe.db.get_value(DPO, dpo, "po_file")
@@ -579,6 +614,10 @@ def po_state(inquiry: str, for_staff: bool = False) -> dict:
 	dpo = latest_for("inquiry", inquiry)
 	if for_staff and dpo:
 		return dpo_state(dpo)
+	return _dealer_view(dpo)
+
+
+def _dealer_view(dpo: str | None) -> dict:
 	row = frappe.db.get_value(DPO, dpo, ["po_file", "file_name"], as_dict=True) if dpo else None
 	_file, name = _file_info(row)
 	return {"required": po_required(), "attached": bool(_file), "fileName": name}

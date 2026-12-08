@@ -12,7 +12,8 @@ from dms_erp.catalog import dealer_catalog_api
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
-from dms_erp.sales import customer_po, dealer_portal_api
+from dms_erp.sales import customer_po, dealer_portal_api, quotation_api
+from dms_erp.sales.utils import default_billing_shipping_for
 from dms_erp.warehouse.test_fixtures import (
 	ensure_company,
 	make_dealer,
@@ -241,6 +242,23 @@ class TestDealerPurchaseOrder(FrappeTestCase):
 		self.assertEqual((linked[0].file_url, linked[0].content_hash), (po_file.file_url, po_file.content_hash))
 		with self.assertRaises(frappe.ValidationError):  # an order exists now: the file can no longer change
 			customer_po.replace_file(dpo, "late.png", PNG)
+
+	def test_accepting_a_quotation_needs_the_same_po_and_reuses_the_enquirys_file(self):
+		dealer_address, shipping = default_billing_shipping_for(self.dealer)
+		quotation = quotation_api.create_quotation(
+			self.dealer, [{"item": self.item_a, "qty": 5}], 0, dealer_address, shipping, inquiries=[self.inquiry]
+		)["id"]
+		frappe.db.set_single_value("DMS Sales Settings", "require_po_attachment", 1)
+		with self.assertRaises(frappe.ValidationError):
+			customer_po.assert_quotation_po_attached(quotation)
+		self._attach()
+		self.assertTrue(customer_po.quotation_po_state(quotation)["attached"])
+		frappe.set_user(self.dealer_user)
+		order = dealer_portal_api.accept_quotation(quotation, add_days(today(), 5), "PO-Q-1")
+		frappe.set_user("Administrator")
+		self.assertEqual(
+			frappe.db.get_value(customer_po.DPO, self._dpo(), ["sales_order", "customer_po_number"]), (order["id"], "PO-Q-1")
+		)
 
 	# --- the check ----------------------------------------------------------------------------
 

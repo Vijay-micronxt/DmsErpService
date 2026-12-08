@@ -19,6 +19,7 @@ from frappe import _
 from frappe.utils import getdate, today
 
 from dms_erp.catalog.utils import item_images, item_weight_per_box_kg
+from dms_erp.document_drafts import advance_of, apply_order_advances
 from dms_erp.pagination import clamp
 from dms_erp.sales.payment_terms import apply_terms, assert_may_choose, reset_schedule
 
@@ -171,6 +172,8 @@ def _invoice_detail(doc) -> dict:
 	return {
 		**_serialize_row(doc),
 		"dueDate": doc.due_date,
+		# Money already received on the order and taken off this invoice.
+		"advance": advance_of(doc),
 		"state": ("draft", "submitted", "cancelled")[doc.docstatus or 0],
 		"paymentTerms": doc.get("payment_terms_template"),
 		"amendedFrom": doc.get("amended_from"),
@@ -287,6 +290,7 @@ def submit_sales_invoice(invoice: str):
 			doc.posting_date = today()
 			reset_schedule(doc)
 		doc.flags.ignore_permissions = True
+		apply_order_advances(doc)
 		doc.submit()
 	record_author(doc.name, user)
 	return _invoice_detail(doc)

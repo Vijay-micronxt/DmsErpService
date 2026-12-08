@@ -179,9 +179,14 @@ def fill_registered(orders: list[dict], options: list[dict], radius_km: float, m
 	loads = []
 	while waiting and vehicles:
 		best = None
+		tried = set()
 		for vehicle in vehicles:
 			capacity_kg = int(vehicle["capacityTonnes"] * 1000)
 			container = "container" in (vehicle["name"] or "").lower()
+			# A fleet has many lorries of one size, and each would find the very same load.
+			if (capacity_kg, container) in tried:
+				continue
+			tried.add((capacity_kg, container))
 			pool = [o for o in waiting if not (container and o["mode"] == "Truck")]
 			seen = set()
 			for seed in pool:

@@ -83,7 +83,7 @@ class TestPurchaseFlow(FrappeTestCase):
 			with self.assertRaises(frappe.ValidationError):
 				receipt_api.create_purchase_receipt(po, [{"poItem": line, "batchNo": "PFLOW-B1", **bad}])
 		frappe.get_doc(
-			{"doctype": "Inward Truck", "supplier": self.supplier, "item": self.item, "boxes": 100, "status": "Scheduled", "purchase_order": po, "lr_number": "PF-LR"}
+			{"doctype": "Inward Truck", "supplier": self.supplier, "items": [{"item": self.item, "boxes": 100, "purchase_order": po}], "status": "Scheduled", "lr_number": "PF-LR"}
 		).insert(ignore_permissions=True, ignore_mandatory=True)
 		with self.assertRaises(frappe.ValidationError):
 			self._receipt(po, line)
@@ -161,6 +161,30 @@ class TestPurchaseFlow(FrappeTestCase):
 		draft = payment_entry_api.create_payment("Purchase Order", po, amount=1000, account=self.cash)
 		payment_entry_api.submit_payment(draft["id"])
 		self.assertEqual(flt(frappe.db.get_value("Purchase Order", po, "advance_paid")), 1000)
+
+	def test_an_advance_on_the_order_leaves_only_the_balance_on_the_bill(self):
+		po, _line = self._po()
+		advance = payment_entry_api.create_payment("Purchase Order", po, amount=1000, account=self.cash)
+		payment_entry_api.submit_payment(advance["id"])
+
+		self.assertEqual(purchase_invoice_api.preview_purchase_invoice("Purchase Order", po)["advance"], 1000)
+		draft = purchase_invoice_api.create_purchase_invoice("Purchase Order", po, bill_no=f"BILL-{po}", expense_account=self.account)
+		self.assertEqual(draft["advance"], 1000)
+		invoice = purchase_invoice_api.submit_purchase_invoice(draft["id"])
+
+		self.assertAlmostEqual(invoice["outstanding"], invoice["total"] - 1000, delta=1)
+		self.assertEqual(payment_entry_api.get_payment_options("Purchase Invoice", draft["id"])["suggested"], invoice["outstanding"])
+
+	def test_warehouse_staff_see_a_receipt_without_its_rates(self):
+		po, line = self._po()
+		receipt = self._receipt(po, line)["id"]
+		_user("pflow-warehouse@example.com", "DMS Warehouse")
+		frappe.set_user("pflow-warehouse@example.com")
+
+		shown = receipt_api.get_purchase_receipt(receipt)
+		self.assertEqual((shown["showRates"], shown["grandTotal"], shown["lines"][0]["rate"]), (False, None, None))
+		preview = receipt_api.preview_purchase_receipt(po)
+		self.assertEqual((preview["showRates"], preview["netTotal"], preview["taxes"]), (False, None, []))
 
 	def test_staff_amendment_of_a_payment_waits_for_approval(self):
 		invoice = self._invoice()

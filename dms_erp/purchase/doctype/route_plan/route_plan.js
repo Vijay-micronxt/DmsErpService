@@ -34,6 +34,7 @@ async function show_route(frm) {
 		? ` (${__("including the return")}: ${pk.distance(plan.returnLeg.distanceKm, plan.returnLeg.durationMinutes)})`
 		: "";
 	$route.find(".dms-total").text(total ? total + back : __("Not measured yet. Use Optimise Route."));
+	if (plan.overloadWarning) $('<p class="text-danger"></p>').text(plan.overloadWarning).prependTo($route);
 	pk.map($route.find(".dms-map"), plan);
 }
 

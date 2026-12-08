@@ -197,7 +197,7 @@ class TestPickupRunApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			pickup_run_api.add_pickup_run_line(run["id"], line1, 10)
 
-	def test_dispatch_creates_one_inward_truck_per_line_linked_back_to_the_run(self):
+	def test_dispatch_creates_one_inward_truck_with_every_line_linked_back_to_the_run(self):
 		line1 = self._ready_line(ready_qty=300)
 		line2 = self._ready_line(ready_qty=300)
 		run = pickup_run_api.create_pickup_run(
@@ -210,10 +210,11 @@ class TestPickupRunApi(FrappeTestCase):
 		dispatched = pickup_run_api.advance_pickup_run_status(run["id"], "Dispatched")
 		self.assertEqual(dispatched["status"], "Dispatched")
 
-		trucks = frappe.get_all("Inward Truck", filters={"pickup_run": run["id"]}, fields=["boxes", "vehicle_number", "purchase_order_item"])
-		self.assertEqual(len(trucks), 2)
-		self.assertEqual(sum(t.boxes for t in trucks), 200)
-		self.assertTrue(all(t.vehicle_number == "GJ-05-XX-9999" for t in trucks))
+		trucks = frappe.get_all("Inward Truck", filters={"pickup_run": run["id"]}, fields=["name", "boxes", "vehicle_number"])
+		self.assertEqual(len(trucks), 1)
+		self.assertEqual((trucks[0].boxes, trucks[0].vehicle_number), (200, "GJ-05-XX-9999"))
+		rows = frappe.get_all("Inward Truck Item", filters={"parent": trucks[0].name}, fields=["boxes", "purchase_order_item"])
+		self.assertEqual({r.purchase_order_item: r.boxes for r in rows}, {line1: 120, line2: 80})
 
 	def test_invalid_status_transition_is_rejected(self):
 		line = self._ready_line(ready_qty=200)

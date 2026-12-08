@@ -403,6 +403,90 @@ class TestOrderApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			order_api.advance_order_stage(order["id"], "Dispatched")
 
+	def test_the_previews_save_nothing_and_match_what_is_then_created(self):
+		self._stock(self.item, 10)
+		order = self._make_order(qty=10)
+		blocked = order_api.preview_delivery_note(order["id"])
+		self.assertTrue(blocked["reason"])
+
+		self._dispatch(order["id"])
+		before = frappe.db.count("Sales Invoice")
+		line = order_api.preview_sales_invoice(order["id"])["items"][0]["line"]
+		shown = order_api.preview_sales_invoice(order["id"], qty_by_item={line: 4})
+		self.assertEqual((shown["items"][0]["qty"], frappe.db.count("Sales Invoice")), (4, before))
+		# A line at 0 stays off the invoice; with only one line that leaves nothing to bill.
+		with self.assertRaises(frappe.ValidationError):
+			order_api.preview_sales_invoice(order["id"], qty_by_item={line: 0})
+		made = order_api.create_sales_invoice(order["id"], qty_by_item={line: 4})
+		self.assertAlmostEqual(made["grandTotal"], shown["roundedTotal"], delta=1)
+
+	def test_an_invoice_made_from_a_delivery_note_names_it_and_bills_only_what_is_left(self):
+		self._stock(self.item, 10)
+		order = self._make_order(qty=10)
+		self._dispatch(order["id"])
+		note = frappe.db.get_value("Delivery Note Item", {"against_sales_order": order["id"], "docstatus": 1}, "parent")
+
+		line = order_api.preview_sales_invoice(order["id"], delivery_note=note)["items"][0]["line"]
+		made = order_api.create_sales_invoice(order["id"], qty_by_item={line: 4}, delivery_note=note)
+		invoice = made["id"]
+		self.assertEqual(
+			frappe.db.get_value("Sales Invoice Item", {"parent": invoice}, ["delivery_note", "qty", "docstatus"]),
+			(note, 4, 0),
+		)
+
+		frappe.get_doc("Sales Invoice", invoice).submit()
+		self.assertEqual(order_api.preview_sales_invoice(order["id"], delivery_note=note)["items"][0]["qty"], 6)
+
+	def test_an_advance_on_the_order_leaves_only_the_balance_on_the_invoice(self):
+		from dms_erp.finance import payment_entry_api
+		from dms_erp.sales import invoice_api
+
+		self._stock(self.item, 10)
+		order = self._make_order(qty=10)
+		company = frappe.db.get_value("Sales Order", order["id"], "company")
+		account = payment_entry_api._bank_accounts(company)[0]["id"]
+		advance = payment_entry_api.create_payment("Sales Order", order["id"], 1000, account, reference_no="ADV-1")
+		payment_entry_api.submit_payment(advance["id"])
+		self._dispatch(order["id"])
+
+		self.assertEqual(order_api.preview_sales_invoice(order["id"])["advance"], 1000)
+		invoice = order_api.create_sales_invoice(order["id"])["id"]
+		invoice_api.submit_sales_invoice(invoice)
+
+		total, outstanding = frappe.db.get_value("Sales Invoice", invoice, ["grand_total", "outstanding_amount"])
+		self.assertAlmostEqual(outstanding, total - 1000, delta=1)
+		self.assertEqual(payment_entry_api.get_payment_options("Sales Invoice", invoice)["suggested"], outstanding)
+		# The order's advance gate still sees the money.
+		self.assertEqual(frappe.db.get_value("Sales Order", order["id"], "advance_paid"), 1000)
+
+	def test_the_dealer_of_a_draft_order_can_be_changed_but_not_when_it_answers_an_enquiry(self):
+		other = make_dealer("Order Other Dealer")
+		billing, shipping = make_dealer_addresses(other)
+		kwargs = {"expected_dispatch": DISPATCH, "lines": [{"item": self.item, "qty": 5}]}
+		draft = order_api.create_order(
+			dealer=self.dealer,
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+			save_as_draft=True,
+			**kwargs,
+		)
+		order_api.update_draft_order(
+			draft["id"], customer_address=billing, shipping_address_name=shipping, dealer=other, **kwargs
+		)
+		self.assertEqual(
+			frappe.db.get_value("Sales Order", draft["id"], ["customer", "customer_address"]), (other, billing)
+		)
+
+		frappe.db.set_value("Sales Order", draft["id"], {"custom_source_type": "Inquiry", "custom_source_ref": "X"})
+		with self.assertRaises(frappe.ValidationError):
+			order_api.update_draft_order(
+				draft["id"],
+				customer_address=self.billing_address,
+				shipping_address_name=self.shipping_address,
+				dealer=self.dealer,
+				**kwargs,
+			)
+
 	def test_create_sales_invoice_carries_the_orders_channel(self):
 		# BRD C.4.3 -- the retail/bulk tag follows the order onto its invoice.
 		bulk_order = order_api.create_order(
@@ -832,10 +916,9 @@ class TestOrderApi(FrappeTestCase):
 		self.assertTrue(order["ewayBillLikely"])
 
 	def test_create_sales_invoice_carries_the_orders_addresses(self):
+		self._stock(self.item, 10)
 		order = self._make_order()
-		order_api.confirm_advance_payment(order["id"])
-		for stage in ("Picking", "Ready to Dispatch", "Dispatched"):
-			order_api.advance_order_stage(order["id"], stage)
+		self._dispatch(order["id"])
 
 		invoice = order_api.create_sales_invoice(order["id"])
 		invoice_doc = frappe.get_doc("Sales Invoice", invoice["id"])
