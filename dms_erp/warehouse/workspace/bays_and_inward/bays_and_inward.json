@@ -1,0 +1,142 @@
+{
+ "charts": [],
+ "content": "[{\"id\": \"dmshead\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\">Warehouse</span>\", \"col\": 12}}, {\"id\": \"dmssc0\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Bay Map\", \"col\": 3}}, {\"id\": \"dmssc1\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Scan\", \"col\": 3}}, {\"id\": \"dmssc2\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Inward Trucks\", \"col\": 3}}, {\"id\": \"dmssc3\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Bay Allocations\", \"col\": 3}}, {\"id\": \"dmssc4\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Picking\", \"col\": 3}}, {\"id\": \"dmssc5\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Unallocated Stock\", \"col\": 3}}, {\"id\": \"dmssc6\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Bay Transfers\", \"col\": 3}}, {\"id\": \"dmshead2\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h4\\\">Pickup and Transport</span>\", \"col\": 12}}, {\"id\": \"dmspk0\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Pickup Planner\", \"col\": 3}}, {\"id\": \"dmspk1\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Pickup Runs\", \"col\": 3}}, {\"id\": \"dmspk2\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Route Plans\", \"col\": 3}}, {\"id\": \"dmspk3\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Transporters\", \"col\": 3}}, {\"id\": \"dmspk4\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Vehicle Types\", \"col\": 3}}, {\"id\": \"dmsHdrAppr\", \"type\": \"header\", \"data\": {\"text\": \"<span class=\\\"h5\\\"><b>Approvals and Orders</b></span>\", \"col\": 12}}, {\"id\": \"dmsAppr0\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Approval Requests\", \"col\": 3}}, {\"id\": \"dmsAppr1\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Sales Orders\", \"col\": 3}}, {\"id\": \"dmsAppr2\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Dealer Purchase Orders\", \"col\": 3}}, {\"id\": \"dmsAppr3\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Purchase Orders\", \"col\": 3}}, {\"id\": \"dmsAppr4\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Reorder Plans\", \"col\": 3}}]",
+ "creation": "2026-12-07 12:00:00.000000",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "for_user": "",
+ "hide_custom": 0,
+ "icon": "stock",
+ "idx": 0,
+ "is_hidden": 0,
+ "label": "Bays and Inward",
+ "links": [],
+ "modified": "2026-12-08 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Warehouse",
+ "name": "Bays and Inward",
+ "number_cards": [],
+ "owner": "Administrator",
+ "parent_page": "",
+ "public": 1,
+ "quick_lists": [],
+ "roles": [
+  {
+   "role": "System Manager"
+  },
+  {
+   "role": "DMS Warehouse"
+  },
+  {
+   "role": "DMS Management"
+  },
+  {
+   "role": "DMS Purchase"
+  }
+ ],
+ "sequence_id": 8.0,
+ "shortcuts": [
+  {
+   "label": "Bay Map",
+   "link_to": "dms-bay-map",
+   "type": "Page"
+  },
+  {
+   "label": "Scan",
+   "link_to": "dms-warehouse-scan",
+   "type": "Page"
+  },
+  {
+   "doc_view": "List",
+   "label": "Inward Trucks",
+   "link_to": "Inward Truck",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Bay Allocations",
+   "link_to": "Bay Allocation",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Picking",
+   "link_to": "Pick Task",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Unallocated Stock",
+   "link_to": "Unallocated Stock Entry",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Bay Transfers",
+   "link_to": "Stock Entry",
+   "stats_filter": "[[\"Stock Entry\", \"custom_transfer_type\", \"is\", \"set\"]]",
+   "type": "DocType"
+  },
+  {
+   "label": "Pickup Planner",
+   "link_to": "dms-pickup-planner",
+   "type": "Page"
+  },
+  {
+   "doc_view": "List",
+   "label": "Pickup Runs",
+   "link_to": "Pickup Run",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Route Plans",
+   "link_to": "Route Plan",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Transporters",
+   "link_to": "Transporter",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Vehicle Types",
+   "link_to": "Vehicle Type",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Approval Requests",
+   "link_to": "Approval Request",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Sales Orders",
+   "link_to": "Sales Order",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Dealer Purchase Orders",
+   "link_to": "Dealer Purchase Order",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Purchase Orders",
+   "link_to": "Purchase Order",
+   "type": "DocType"
+  },
+  {
+   "doc_view": "List",
+   "label": "Reorder Plans",
+   "link_to": "Reorder Plan",
+   "type": "DocType"
+  }
+ ],
+ "title": "Bays and Inward"
+}

@@ -21,6 +21,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate
 
+from dms_erp.sales import freight
 from dms_erp.warehouse.utils import default_company
 
 DUPLICATE_INQUIRY_WINDOW_DAYS = 7
@@ -153,7 +154,28 @@ def list_tax_templates() -> list[dict]:
 		fields=["name", "title", "is_default"],
 		order_by="is_default desc, title asc",
 	)
-	return [{"id": r.name, "label": r.title or r.name, "isDefault": bool(r.is_default)} for r in rows]
+	# The rows let the builders show the GST while a document is still being typed; the saved
+	# document's figures remain ERPNext's own.
+	taxes = {}
+	for row in frappe.get_all(
+		"Sales Taxes and Charges",
+		filters={"parenttype": "Sales Taxes and Charges Template", "parent": ["in", [r.name for r in rows]]},
+		fields=["parent", "description", "rate", "charge_type", "included_in_print_rate"],
+		order_by="idx asc",
+		ignore_permissions=True,
+	):
+		taxes.setdefault(row.parent, []).append(
+			{
+				"description": row.description,
+				"rate": row.rate,
+				# Anything but a plain percentage added on top cannot be worked out from a subtotal.
+				"simple": row.charge_type == "On Net Total" and not row.included_in_print_rate,
+			}
+		)
+	return [
+		{"id": r.name, "label": r.title or r.name, "isDefault": bool(r.is_default), "rows": taxes.get(r.name, [])}
+		for r in rows
+	]
 
 
 def apply_tax_template(doc, taxes_and_charges: str | None) -> None:
@@ -285,7 +307,8 @@ def clear_unrequested_default_tax(doc) -> None:
 	expected case (no tax rows appeared, or the caller did want a template)."""
 	if not doc.flags.dont_auto_add_taxes:
 		return
-	if not doc.get("taxes") and not doc.get("taxes_and_charges"):
+	# A freight charge is not a tax the caller turned down; saving puts it back if it was cleared with one.
+	if not freight.tax_rows(doc) and not doc.get("taxes_and_charges"):
 		return
 	doc.set("taxes", [])
 	doc.taxes_and_charges = None

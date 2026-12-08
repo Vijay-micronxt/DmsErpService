@@ -47,6 +47,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt
 
+from dms_erp.catalog import dealer_codes
 from dms_erp.catalog.utils import (
 	DISCONTINUATION_STATUSES,
 	derive_sqft_per_box,
@@ -131,10 +132,6 @@ def _apply_series_defaults(series_ref, finish, pieces_per_box, sqft_per_box, wei
 	return finish, series_label, pieces_per_box, sqft_per_box, weight_per_box_kg, bulk_qty_threshold, retail_qty_threshold
 
 
-def _serialize_dealer_code(row) -> dict:
-	return {"dealer": row.dealer, "customerItemCode": row.customer_item_code, "sampleIssued": bool(row.sample_issued)}
-
-
 def _serialize_image(row) -> dict:
 	return {"image": row.image, "imageType": row.image_type, "isPrimary": bool(row.is_primary)}
 
@@ -206,7 +203,7 @@ def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 		"moq": item_doc.custom_moq or 0,
 		"productionMoq": item_doc.custom_production_moq or 0,
 		"altItemId": _get_alt_item(item_doc.name),
-		"dealerCodes": [_serialize_dealer_code(row) for row in item_doc.custom_dealer_codes],
+		"dealerCodes": dealer_codes.of_item(item_doc),
 		"images": [_serialize_image(row) for row in item_doc.custom_images],
 		# gst_hsn_code isn't a dms_erp field at all -- it's added to Item by the
 		# india_compliance app when installed (mandatory there for GST invoicing
@@ -426,14 +423,7 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 		if r.two_way:
 			alt_reverse.setdefault(r.alternative_item_code, r.item_code)
 
-	dealer_codes, images = {}, {}
-	for r in frappe.get_all(
-		"Item Dealer Code",
-		filters={"parent": ["in", codes], "parenttype": "Item", "parentfield": "custom_dealer_codes"},
-		fields=["parent", "dealer", "customer_item_code", "sample_issued"],
-		order_by="idx asc",
-	):
-		dealer_codes.setdefault(r.parent, []).append(_serialize_dealer_code(r))
+	codes_by_item, images = dealer_codes.of_items(codes), {}
 	for r in frappe.get_all(
 		"Product Image",
 		filters={"parent": ["in", codes], "parenttype": "Item", "parentfield": "custom_images"},
@@ -503,7 +493,7 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"moq": row.get("custom_moq") or 0,
 				"productionMoq": row.get("custom_production_moq") or 0,
 				"altItemId": alt_forward.get(code) or alt_reverse.get(code),
-				"dealerCodes": dealer_codes.get(code, []),
+				"dealerCodes": codes_by_item.get(code, []),
 				"images": images.get(code, []),
 				"hsnCode": row.get("gst_hsn_code"),
 			}
@@ -881,7 +871,6 @@ def update_product(item: str, patch: dict):
 		"widthMm": "custom_width_mm",
 		"leadTimeDays": "lead_time_days",
 		"hsnCode": "gst_hsn_code",
-		"dealerCodes": "custom_dealer_codes",
 		"images": "custom_images",
 		"seriesRef": "custom_series_ref",
 		"bulkQtyThreshold": "custom_bulk_qty_threshold",
@@ -902,6 +891,9 @@ def update_product(item: str, patch: dict):
 			# item, and doing that first would be undone (or hit a timestamp conflict) when
 			# doc.save() writes back the copy loaded above.
 			alt_change = (value,)
+			continue
+		if key == "dealerCodes":
+			dealer_codes.replace(doc, value)
 			continue
 		fieldname = field_map.get(key)
 		if fieldname:
@@ -1009,7 +1001,7 @@ def resolve_dealer_code(dealer: str, code: str) -> dict | None:
 	never the internal item_code. Returns None (not a throw) when the code doesn't
 	resolve for that dealer, since "not found" is an expected, routine outcome here
 	(a mistyped code), not an error condition."""
-	item_code = frappe.db.get_value("Item Dealer Code", {"dealer": dealer, "customer_item_code": code}, "parent")
+	item_code = dealer_codes.item_for(dealer, code)
 	if not item_code:
 		return None
 	return _serialize(frappe.get_doc("Item", item_code))

@@ -34,6 +34,7 @@ from dms_erp.pricing.api import get_price_for_dealer
 from dms_erp.sales import drop_ship
 from dms_erp.sales import customer_po as po_files
 from dms_erp.sales import dealer_roles, quote_requests, shortfall
+from dms_erp.sales import freight as freight_rules
 from dms_erp.sales.dealer_api import _assert_email_available
 from dms_erp.sales.invoice_api import _has as _invoice_has
 from dms_erp.sales.invoice_api import _invoice_detail
@@ -142,7 +143,7 @@ def _catalog_search_matches(candidate_codes: set[str], search: str) -> set[str]:
 	partial code like "oak-1" never matched "DEMO-OAK-1" even though the search
 	box's own placeholder ("Search item name or your code") promises code search.
 	resolve_code (the exact-match fallback below, for the *whole* code) still
-	covers the dealer's own private code via Item Dealer Code, which this LIKE
+	covers the dealer's own private code (catalog.dealer_codes), which this LIKE
 	search can't reach without a join -- this only extends the substring search to
 	the company's own item_code, the gap the client actually hit."""
 	if not candidate_codes:
@@ -1120,10 +1121,8 @@ def _serialize_dealer_quotation(doc) -> dict:
 	internal, none of it a dealer's business. What's here is what the offer
 	actually says: items, rates, discounts, tax, freight, validity.
 
-	Freight is a separate line, not folded into grand_total: it's stored on the
-	Quotation as its own field (custom_freight), ERPNext's tax engine never sees
-	it, so `totalPayable` adds it explicitly -- the same "goods + freight" total
-	the staff Quotation Builder shows."""
+	Freight is shown as its own line. It is also a charge inside grand_total, with GST
+	on it (sales/freight.py), so it is left out of the tax rows here."""
 	expired = bool(doc.valid_till) and getdate(doc.valid_till) < getdate(today())
 	can_accept = doc.docstatus == 1 and doc.status in QUOTATION_ACCEPTABLE_STATUSES and not expired
 	freight = flt(doc.custom_freight)
@@ -1158,11 +1157,12 @@ def _serialize_dealer_quotation(doc) -> dict:
 		"canAccept": can_accept,
 		"lines": lines,
 		"netTotal": doc.net_total,
-		"taxes": [{"description": row.description, "rate": row.rate, "amount": row.tax_amount} for row in doc.taxes],
-		"totalTaxesAndCharges": doc.total_taxes_and_charges,
+		"taxes": [{"description": row.description, "rate": row.rate, "amount": row.tax_amount} for row in freight_rules.tax_rows(doc)],
+		"totalTaxesAndCharges": flt(doc.total_taxes_and_charges) - freight_rules.charged(doc),
 		"freight": freight,
 		"deliveryPincode": doc.get("custom_delivery_pincode"),
-		"totalPayable": flt(doc.grand_total) + freight,
+		# A quotation saved before freight became a charge does not have it in its grand total.
+		"totalPayable": flt(doc.grand_total) + (0 if freight_rules.charged(doc) else freight),
 		"inquiryIds": frappe.get_all("Inquiry", filters={"linked_quotation": doc.name}, pluck="name"),
 	})
 

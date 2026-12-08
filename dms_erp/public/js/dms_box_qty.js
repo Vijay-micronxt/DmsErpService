@@ -61,6 +61,15 @@
 		return (part.negative ? "-" : "") + join(part.boxes, part.loose);
 	}
 
+	// For screens that draw their own lists (bay map, scanning).
+	frappe.provide("dms_erp");
+	dms_erp.qty_text = (lines) => {
+		const pieces = (frappe.boot && frappe.boot.dms_pieces_per_box) || {};
+		const items = lines.map((line) => ({ item_code: line.item, qty: line.qty }));
+		const total = items.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
+		return totalText({ items }, pieces) || `${Number(total.toFixed(2)).toLocaleString("en-IN")} Box`;
+	};
+
 	const formatters = frappe.form.formatters;
 	const plain = formatters.Float;
 	formatters.Float = function (value, df, options, doc) {

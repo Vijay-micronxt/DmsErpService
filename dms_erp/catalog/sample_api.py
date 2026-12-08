@@ -45,6 +45,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_months, flt, getdate, now_datetime, today
 
+from dms_erp.catalog import dealer_codes
 from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
 from dms_erp.pagination import clamp
 from dms_erp.qr_utils import qr_data_uri
@@ -93,6 +94,29 @@ def _assert_can_manage_display():
 TOP_DEALER_WINDOW_MONTHS = 6
 
 
+def retail_invoice_filter() -> tuple[list[str], dict]:
+	"""What counts as a retail sale, as SQL conditions on `si` (Sales Invoice) joined to `c` (its
+	Customer), with their parameters. One definition for the top-dealer ranking (BRD C.10.4) and the
+	annual retail sales that product withdrawal reads (BRD C.10.5), so the two cannot disagree."""
+	from dms_erp.sales.invoice_api import _has, _type_condition
+
+	conditions = [
+		"si.docstatus = 1",
+		_type_condition("Sales"),
+		# Dealer types pinned to a channel that isn't retail demand (Bulk, Project today) -- read
+		# from the Dealer Type / Order Channel masters, not written out here.
+		"ifnull(c.custom_dealer_type, '') not in %(non_retail_types)s",
+	]
+	if _has("custom_order_channel"):
+		# A missing channel (Tally-migrated invoices) counts as the default channel, as before.
+		conditions.append("ifnull(si.custom_order_channel, %(default_channel)s) in %(retail_channels)s")
+	return conditions, {
+		"non_retail_types": non_retail_dealer_types(),
+		"retail_channels": retail_demand_channels(),
+		"default_channel": default_channel(),
+	}
+
+
 @frappe.whitelist(methods=["GET"])
 def top_dealers(item: str | None = None, months: int = TOP_DEALER_WINDOW_MONTHS, limit: int = 20) -> list[dict]:
 	"""BRD C.10.4 -- "top dealers for sample/display planning are identified from retail
@@ -104,27 +128,9 @@ def top_dealers(item: str | None = None, months: int = TOP_DEALER_WINDOW_MONTHS,
 	narrows it to dealers who bought that item -- who to give its display to."""
 	_assert_can_manage_display()
 
-	from dms_erp.sales.invoice_api import _has, _type_condition
-
-	conditions = [
-		"si.docstatus = 1",
-		"si.posting_date >= %(since)s",
-		_type_condition("Sales"),
-		# Dealer types pinned to a channel that isn't retail demand (Bulk, Project today) -- read
-		# from the Dealer Type / Order Channel masters, not written out here.
-		"ifnull(c.custom_dealer_type, '') not in %(non_retail_types)s",
-	]
-	if _has("custom_order_channel"):
-		# A missing channel (Tally-migrated invoices) counts as the default channel, as before.
-		conditions.append("ifnull(si.custom_order_channel, %(default_channel)s) in %(retail_channels)s")
-	params = {
-		"since": add_months(today(), -int(months)),
-		"limit": int(limit),
-		"item": item,
-		"non_retail_types": non_retail_dealer_types(),
-		"retail_channels": retail_demand_channels(),
-		"default_channel": default_channel(),
-	}
+	conditions, params = retail_invoice_filter()
+	conditions.append("si.posting_date >= %(since)s")
+	params.update({"since": add_months(today(), -int(months)), "limit": int(limit), "item": item})
 	if item:
 		value_sql, item_join = "sum(sii.net_amount)", "inner join `tabSales Invoice Item` sii on sii.parent = si.name"
 		conditions.append("sii.item_code = %(item)s")
@@ -485,20 +491,20 @@ def render_sample_sticker_html(request: str) -> str:
 
 
 def _grant_dealer_item_sample(dealer: str, item: str):
-	"""Sets sample_issued on this dealer's Item Dealer Code row, creating one if this
-	dealer has never had a row for this item. customer_item_code is reqd on that
+	"""Marks the sample issued on this dealer's Customer Items row, creating one if this
+	dealer has never had a row for this item. The code is required on that
 	child doctype, and issuing a sample shouldn't be blocked on the dealer's own code
 	being known yet -- it defaults to the company item code as a placeholder;
 	update_product's dealerCodes patch is where a real one gets set later."""
 	item_doc = frappe.get_doc("Item", item)
-	row = next((r for r in item_doc.custom_dealer_codes if r.dealer == dealer), None)
+	row = dealer_codes.row_for(item_doc, dealer)
 	if row:
-		row.sample_issued = 1
-		row.sample_issued_date = today()
+		row.custom_sample_issued = 1
+		row.custom_sample_issued_date = today()
 	else:
 		item_doc.append(
-			"custom_dealer_codes",
-			{"dealer": dealer, "customer_item_code": item, "sample_issued": 1, "sample_issued_date": today()},
+			"customer_items",
+			{"customer_name": dealer, "ref_code": item, "custom_sample_issued": 1, "custom_sample_issued_date": today()},
 		)
 	item_doc.save(ignore_permissions=True)
 
@@ -519,9 +525,9 @@ def _revoke_dealer_item_sample_if_no_active_placement(dealer: str, item: str):
 		return
 
 	item_doc = frappe.get_doc("Item", item)
-	row = next((r for r in item_doc.custom_dealer_codes if r.dealer == dealer), None)
-	if row and row.sample_issued:
-		row.sample_issued = 0
+	row = dealer_codes.row_for(item_doc, dealer)
+	if row and row.custom_sample_issued:
+		row.custom_sample_issued = 0
 		item_doc.save(ignore_permissions=True)
 
 	_set_product_visibility(dealer, item, False)

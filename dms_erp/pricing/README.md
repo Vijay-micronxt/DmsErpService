@@ -30,6 +30,11 @@ price, which is exactly what blocks quoting) and it does not re-run the Series r
 before the field existed read as "Dealer". Rates on any *other* selling Price List (a
 dealer's tagged export/project list) are still maintained in ERPNext, not here.
 
+`price_list` also accepts "MRP" (BRD C.7.1 / C.14.2). It is typed by the approver, with no suggested
+figure, because the BRD gives no formula for it. It is not one of the dealer tiers, so it is absent
+from tier prices, series rates and dealer classification. The dealer price list prints an MRP column
+once at least one of its items has an approved MRP.
+
 Landing cost follows BRD C.7.1: purchase cost + freight + loading + insurance (`insurance_pct` of the purchase cost)
 + handling + other costs (`ItemPriceProposal.landing_cost`). `save_cost_inputs` leaves `loading`/`insurance_pct`
 unchanged when a caller doesn't send them.

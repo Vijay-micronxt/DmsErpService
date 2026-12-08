@@ -66,6 +66,20 @@ in this module.
   (Phase 14) are now returned in the serialized response too; they were accepted
   as inputs and stored from the start, just never echoed back.
 
+## ERP Desk
+
+The same work can be done in Desk (workspace "Bays and Inward"). Desk buttons and pages call the
+staff app's server methods; nothing is reimplemented in JavaScript.
+
+- A Desk save goes straight to the document, so rules that must always hold live on the documents:
+  a Bay Allocation cannot be created without its stock or edited after receipt, a bay's capacity is
+  computed on every `Warehouse` save, and Unallocated Stock Entry can only be resolved properly.
+- Screens: `public/js/dms_warehouse.js` (shared dialogs), the doctype `.js` files, and the pages
+  `dms-bay-map` and `dms-warehouse-scan`.
+- A hand-made Stock Entry is still plain ERPNext and does not check bay capacity; use Move Stock.
+  Blocking it on the doctype would also block stock arriving from other sources such as Tally sync.
+- The DMS roles still have no Desk access (`setup/install.py`). Desk users need a Desk role as well.
+
 Linking a Purchase Receipt back to a Purchase Order (so PO received-qty tracks
 correctly) is deliberately deferred to Phase 4, once real POs exist in this app —
 `Inward Truck.purchase_order`/`purchase_order_item` are informational links only for

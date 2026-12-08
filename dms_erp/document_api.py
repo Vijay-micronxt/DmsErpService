@@ -253,17 +253,8 @@ def _cancel_document(doctype: str, name: str, reason: str | None = None) -> dict
 		doc.append("custom_stage_history", {"stage": "Cancelled", "at": now_datetime(), "by": frappe.session.user, "note": reason})
 	with _as_system():
 		doc.flags.ignore_permissions = True
+		doc.flags.dms_gated = True
 		doc.cancel()
-
-	if doctype == "Purchase Receipt":
-		from dms_erp.purchase.receipt_api import release_allocations
-
-		release_allocations(name)
-
-	if doctype == "Sales Order":
-		# Nothing left to pick. Picked ones stay as the record of stock someone has already moved.
-		for task in frappe.get_all("Pick Task", filters={"sales_order": name, "status": ["!=", "Picked"]}, pluck="name"):
-			frappe.delete_doc("Pick Task", task, ignore_permissions=True, force=True)
 
 	return {"id": name, "cancelled": True}
 
@@ -533,25 +524,11 @@ def _submit_amendment(doctype: str, name: str) -> dict:
 			"custom_stage_history",
 			{"stage": "Confirmed", "at": now_datetime(), "by": frappe.session.user, "note": f"Amended from {doc.amended_from}"},
 		)
-	if doctype == "Purchase Receipt":
-		from dms_erp.purchase.receipt_api import _assert_bays_fit
-
-		_assert_bays_fit(doc)
 	with _as_system():
 		doc.flags.dms_prevalidated = True
+		doc.flags.dms_gated = True
 		doc.flags.ignore_permissions = True
 		doc.submit()
-
-	if doctype == "Purchase Receipt":
-		from dms_erp.purchase.receipt_api import record_allocations
-
-		record_allocations(doc)
-
-	# The inquiry should lead to the live document, not the cancelled one.
-	field = {"Quotation": "linked_quotation", "Sales Order": "linked_sales_order"}.get(doctype)
-	if field and frappe.get_meta("Inquiry").has_field(field):
-		for inquiry in frappe.get_all("Inquiry", filters={field: doc.amended_from}, pluck="name"):
-			frappe.db.set_value("Inquiry", inquiry, field, name)
 
 	return {"id": name}
 

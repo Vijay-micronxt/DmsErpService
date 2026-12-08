@@ -13,10 +13,23 @@ required_apps = ["frappe", "erpnext"]
 
 # The internal staff app (React/TanStack SPA) talks to this app purely over whitelisted
 # JSON API methods using JWT bearer tokens. Nothing here redirects anyone into /app: no
-# website_route_rules and no website hook. Desk gets one script, which only changes how a
-# quantity is drawn (boxes and pieces), and the pieces-per-box figures it needs.
+# website_route_rules and no website hook. In Desk, one script changes how a quantity is drawn
+# (boxes and pieces) and others give warehouse and pickup screens the staff app's actions,
+# calling the same server methods.
 
-app_include_js = "/assets/dms_erp/js/dms_box_qty.js"
+app_include_js = [
+	"/assets/dms_erp/js/dms_box_qty.js",
+	"/assets/dms_erp/js/dms_warehouse.js",
+	"/assets/dms_erp/js/dms_pickup.js",
+	"/assets/dms_erp/js/dms_documents.js",
+	"/assets/dms_erp/js/dms_dealer_po.js",
+]
+doctype_list_js = {"Sales Order": "public/js/dms_order_list.js"}
+doctype_js = {
+	"Warehouse": "public/js/dms_warehouse_form.js",
+	"Sales Order": ["public/js/dms_drop_ship_order.js", "public/js/dms_order_actions.js"],
+	"Purchase Order": ["public/js/dms_drop_ship_purchase.js", "public/js/dms_purchase_actions.js"],
+}
 extend_bootinfo = "dms_erp.catalog.box_qty.add_to_bootinfo"
 
 before_request = ["dms_erp.auth.middleware.authenticate_request"]
@@ -57,6 +70,8 @@ after_migrate = "dms_erp.setup.install.after_migrate"
 # See quotation_api.guard_native_submit's own docstring for the full picture,
 # including why it deliberately skips already-validated documents.
 doc_events = {
+	# A bay edited in ERP Desk gets the same checks and computed capacity as one saved from the staff app.
+	"Warehouse": {"validate": "dms_erp.warehouse.bay_api.on_warehouse_validate"},
 	"Sales Invoice": {
 		"on_submit": "dms_erp.sales.tally_sync.on_submit",
 		"on_update_after_submit": "dms_erp.sales.tally_sync.on_update_after_submit",
@@ -110,6 +125,8 @@ doc_events = {
 		"validate": "dms_erp.sales.drop_ship.on_po_validate",
 		# A hook rather than a step in po_api, so submitting from Desk records the requirement too.
 		"before_submit": "dms_erp.purchase.requirement_api.record_on_order_submit",
+		"before_update_after_submit": "dms_erp.purchase.po_api.before_update_after_submit",
+		"on_update_after_submit": "dms_erp.purchase.po_api.on_update_after_submit",
 		"before_cancel": "dms_erp.sales.drop_ship.before_po_cancel",
 		"on_update": "dms_erp.sales.drop_ship.on_po_change",
 		"on_submit": "dms_erp.sales.drop_ship.on_po_change",
@@ -126,6 +143,22 @@ doc_events = {
 		"on_cancel": "dms_erp.warehouse.utils.clear_stock_lots_cache",
 	},
 }
+
+# Cancel and amend rules (desk_rules.py) for every document the staff app gates, added alongside the
+# handlers above. Names start with "_" so Frappe does not read them as hooks.
+for _doctype in (
+	"Quotation", "Sales Order", "Delivery Note", "Sales Invoice", "Purchase Order", "Material Request",
+	"Purchase Invoice", "Purchase Receipt", "Payment Entry",
+):
+	_events = doc_events.setdefault(_doctype, {})
+	for _event in ("before_insert", "validate", "before_submit", "on_submit", "before_cancel", "on_cancel"):
+		_existing = _events.get(_event) or []
+		_existing = [_existing] if isinstance(_existing, str) else _existing
+		_events[_event] = [f"dms_erp.desk_rules.{_event}", *_existing]
+
+# Freight becomes a charge with GST wherever the document is saved from (sales/freight.py).
+for _doctype in ("Quotation", "Sales Order", "Delivery Note", "Sales Invoice"):
+	doc_events[_doctype]["before_validate"] = "dms_erp.sales.freight.before_validate"
 
 # BRD C.4.1: nobody is told a draft reorder plan needs review -- a daily digest to
 # the purchase team is the smallest fix that closes that gap (see reorder_api.py).

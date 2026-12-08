@@ -17,6 +17,7 @@ Two deliberate details:
     Print Format and is still built here.
 """
 
+import base64
 from html import escape
 
 import frappe
@@ -132,7 +133,7 @@ def _dealer_lines(customer: str) -> list[str]:
 POSTED_ONLY = {"Delivery Note", "Sales Invoice", "Purchase Receipt"}
 
 
-def _print_from_desk(doctype: str, name: str, print_format: str | None = None) -> str:
+def _print_from_desk(doctype: str, name: str, print_format: str | None = None, as_pdf: bool = False):
 	"""The document as the doctype's Print Format in Desk lays it out. `print_format` is an optional Desk
 	Print Format name; left out, it is the doctype's default one (Frappe's Standard when none is set)."""
 	_assert_can_print()
@@ -143,9 +144,28 @@ def _print_from_desk(doctype: str, name: str, print_format: str | None = None) -
 	# without it the print engine demands the logged-in user's own read/print permission on the document.
 	frappe.flags.ignore_print_permissions = True
 	try:
-		return frappe.get_print(doctype, name, print_format=print_format, doc=doc)
+		return frappe.get_print(doctype, name, print_format=print_format, doc=doc, as_pdf=as_pdf)
 	finally:
 		frappe.flags.ignore_print_permissions = False
+
+
+PRINTABLE = {
+	"Quotation", "Sales Order", "Purchase Order", "Inquiry", "Delivery Note", "Sales Invoice",
+	"Purchase Receipt", "Pickup Run", "Route Plan",
+}
+
+
+@frappe.whitelist(methods=["GET"])
+def download_pdf(doctype: str, name: str, print_format: str | None = None) -> dict:
+	"""The same printout as a PDF. The "Get PDF" link inside Frappe's print page cannot work for the
+	staff app: the page is shown in the app's own window, so the link asked the app's server for it
+	(404), and Frappe's download endpoint wants a Desk session the app does not have. Returned as
+	base64 inside the JSON envelope so the app fetches it with its own token. `doctype` is limited to
+	the documents the app prints, because the render below skips Frappe's per-user permission."""
+	if doctype not in PRINTABLE:
+		frappe.throw(_("{0} cannot be printed from here.").format(doctype), frappe.PermissionError)
+	content = _print_from_desk(doctype, name, print_format, as_pdf=True)
+	return {"filename": f"{name.replace('/', '-')}.pdf", "content": base64.b64encode(content).decode()}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -198,11 +218,12 @@ def render_dealer_price_list_html(dealer: str) -> str:
 	"""BRD C.14.2: the dealer's own list -- only the items their catalog shows, at the rate
 	pricing.get_price_for_dealer resolves for them (tagged list, else their tier, else the flat
 	Dealer list), so one dealer's printout never carries another tier's number. Staff only, for
-	the same reason as dealer_catalog_export. An MRP column appears only when the site has a
-	Price List named "MRP"; nothing is guessed when it doesn't."""
+	the same reason as dealer_catalog_export. An MRP column appears only when at least one listed
+	item has an approved MRP, so a dealer is not handed a column of dashes; nothing is guessed."""
 	from dms_erp.auth.api import STAFF_ROLES
 	from dms_erp.catalog.dealer_catalog_api import catalog_for
 	from dms_erp.pricing.api import get_dealer_price, get_price_for_dealer
+	from dms_erp.pricing.setup import MRP_PRICE_LIST
 
 	if not set(frappe.get_roles(frappe.session.user)) & set(STAFF_ROLES):
 		frappe.throw(_("Only staff can print a dealer's price list."), frappe.PermissionError)
@@ -219,11 +240,12 @@ def render_dealer_price_list_html(dealer: str) -> str:
 	)
 	tagged = frappe.db.get_value("Customer", dealer, "default_price_list")
 	tier = tagged or frappe.db.get_value("Customer", dealer, "custom_dealer_classification") or "Standard Dealer"
-	with_mrp = bool(frappe.db.exists("Price List", "MRP"))
+	mrps = {it.name: get_dealer_price(it.name, MRP_PRICE_LIST) for it in items}
+	with_mrp = any(value is not None for value in mrps.values())
 	rows = []
 	for it in items:
 		rate = get_price_for_dealer(it.name, dealer)
-		mrp = get_dealer_price(it.name, "MRP") if with_mrp else None
+		mrp = mrps[it.name]
 		mrp_cell = f"<td class='n'>{_money(mrp) if mrp is not None else '—'}</td>" if with_mrp else ""
 		rows.append(
 			f"<tr><td><b>{_e(it.name)}</b></td><td>{_e(it.item_name)}</td><td>{_e(it.custom_series or '')}</td>"

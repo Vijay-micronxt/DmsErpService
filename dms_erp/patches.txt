@@ -11,3 +11,5 @@ dms_erp.patches.migrate_inquiry_items_to_child_table
 dms_erp.patches.index_tally_sync_status
 dms_erp.patches.index_sales_invoice_amended_from
 dms_erp.patches.index_cancel_check_tables
+dms_erp.patches.move_dealer_codes_to_customer_items
+dms_erp.patches.set_freight_account

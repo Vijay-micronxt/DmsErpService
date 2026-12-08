@@ -17,6 +17,23 @@ from dms_erp.setup.client_scripts import sync_client_scripts
 ITEM_GROUPS = ["Vitrified", "Floor Tiles", "Wall Tiles", "Outdoor / Parking"]
 
 CUSTOM_FIELDS = {
+	# Dealer codes are ERPNext's own Customer Items on the Item (catalog/dealer_codes.py); these two
+	# are what it has no field for.
+	"Item Customer Detail": [
+		{
+			"fieldname": "custom_sample_issued",
+			"fieldtype": "Check",
+			"label": "Sample Issued",
+			"in_list_view": 1,
+			"insert_after": "ref_code",
+		},
+		{
+			"fieldname": "custom_sample_issued_date",
+			"fieldtype": "Date",
+			"label": "Sample Issued Date",
+			"insert_after": "custom_sample_issued",
+		},
+	],
 	"Item": [
 		{
 			"fieldname": "dms_attributes_section",
@@ -156,24 +173,10 @@ CUSTOM_FIELDS = {
 			"insert_after": "custom_moq",
 		},
 		{
-			"fieldname": "custom_dealer_codes_section",
-			"fieldtype": "Section Break",
-			"label": "Dealer Codes & Catalog Visibility",
-			"insert_after": "custom_moq",
-		},
-		{
-			"fieldname": "custom_dealer_codes",
-			"fieldtype": "Table",
-			"label": "Dealer Codes",
-			"options": "Item Dealer Code",
-			"description": "The dealer's own code for this item. A dealer sees an item in their catalog only once a sample has been issued to them.",
-			"insert_after": "custom_dealer_codes_section",
-		},
-		{
 			"fieldname": "custom_images_section",
 			"fieldtype": "Section Break",
 			"label": "Image Gallery",
-			"insert_after": "custom_dealer_codes",
+			"insert_after": "custom_default_supplier",
 		},
 		{
 			"fieldname": "custom_images",

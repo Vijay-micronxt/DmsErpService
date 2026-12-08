@@ -306,13 +306,14 @@ def get_pickup_run(pickup_run: str):
 def create_pickup_run(
 	supplier: str,
 	vehicle_type: str,
-	lines: list[dict],
+	lines: list[dict] | str,
 	vehicle_number: str | None = None,
 	scheduled_date=None,
 	transporter_vehicle: str | None = None,
 	driver: str | None = None,
 ):
 	_assert_can_manage_pickup_runs()
+	lines = frappe.parse_json(lines)  # ERP Desk sends lists as JSON text
 
 	if not lines:
 		frappe.throw(_("A Pickup Run needs at least one line."), frappe.ValidationError)
@@ -375,36 +376,66 @@ def advance_pickup_run_status(pickup_run: str, next_status: str):
 	_assert_can_manage_pickup_runs()
 
 	doc = frappe.get_doc("Pickup Run", pickup_run)
-	allowed = PICKUP_RUN_TRANSITIONS.get(doc.status, set())
-	if next_status not in allowed:
-		frappe.throw(_("Cannot move a {0} Pickup Run to {1}.").format(doc.status, next_status), frappe.ValidationError)
+	doc.status = next_status
+	doc.save(ignore_permissions=True)  # check_run and book_trucks do the rest
+	return _serialize(doc)
 
-	if next_status == "Dispatched":
-		# Re-validate right before committing to real Inward Trucks — something
-		# else may have consumed the same ready stock since this run was drafted.
-		proposed = [{"purchase_order_item": row.purchase_order_item, "qty": row.qty} for row in doc.lines]
-		_validate_lines(
+
+def _booking(doc) -> tuple:
+	"""What a run books: changing any of it needs the ready quantity and capacity checked again."""
+	return (
+		doc.supplier,
+		doc.vehicle_type,
+		doc.get("transporter_vehicle") or None,
+		sorted((row.purchase_order_item, cint(row.qty)) for row in doc.lines),
+	)
+
+
+def check_run(doc):
+	"""The rules every save of a Pickup Run must pass. Called by the doctype, so a form saved in ERP
+	Desk is held to them exactly like one saved from the staff app."""
+	before = doc.get_doc_before_save()
+	if not before:
+		if (doc.status or "Draft") != "Draft":
+			frappe.throw(_("A new Pickup Run starts as Draft."), frappe.ValidationError)
+	else:
+		if doc.status != before.status and doc.status not in PICKUP_RUN_TRANSITIONS.get(before.status, set()):
+			frappe.throw(_("Cannot move a {0} Pickup Run to {1}.").format(before.status, doc.status), frappe.ValidationError)
+		if before.status != "Draft" and _booking(doc) != _booking(before):
+			frappe.throw(_("Only a Draft Pickup Run can be changed."), frappe.ValidationError)
+
+	dispatching = bool(before) and before.status == "Draft" and doc.status == "Dispatched"
+	if dispatching and not doc.lines:
+		frappe.throw(_("A Pickup Run needs at least one line."), frappe.ValidationError)
+	# Checked again at dispatch: something else may have taken the same ready stock since the draft.
+	if doc.lines and (dispatching or not before or _booking(doc) != _booking(before)):
+		total_boxes, enriched = _validate_lines(
 			doc.supplier,
 			doc.vehicle_type,
-			proposed,
-			exclude_pickup_run=doc.name,
+			[{"purchase_order_item": row.purchase_order_item, "qty": row.qty} for row in doc.lines],
+			exclude_pickup_run=None if doc.is_new() else doc.name,
 			transporter_vehicle=doc.get("transporter_vehicle"),
 		)
+		for row, values in zip(doc.lines, enriched):
+			row.update(values)
+		doc.total_boxes = total_boxes
 
-		for row in doc.lines:
-			inward_api.add_truck(
-				supplier=doc.supplier,
-				item=row.item,
-				boxes=row.qty,
-				vehicle_number=doc.vehicle_number,
-				purchase_order=row.purchase_order,
-				purchase_order_item=row.purchase_order_item,
-				pickup_run=doc.name,
-			)
 
-	doc.status = next_status
-	doc.save(ignore_permissions=True)
-	return _serialize(doc)
+def book_trucks(doc):
+	"""Dispatching a run puts one Inward Truck per line in the gate queue."""
+	before = doc.get_doc_before_save()
+	if not (before and before.status == "Draft" and doc.status == "Dispatched"):
+		return
+	for row in doc.lines:
+		inward_api.add_truck(
+			supplier=doc.supplier,
+			item=row.item,
+			boxes=row.qty,
+			vehicle_number=doc.vehicle_number,
+			purchase_order=row.purchase_order,
+			purchase_order_item=row.purchase_order_item,
+			pickup_run=doc.name,
+		)
 
 
 DEFAULT_URGENT_TRANSPORT_DAYS = 12

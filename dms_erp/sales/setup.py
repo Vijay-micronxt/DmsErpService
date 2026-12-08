@@ -43,6 +43,19 @@ ORDER_SOURCE_TYPES = ["Inquiry", "Quotation", "Direct"]
 DELIVERY_MODES = ["Our Transporter", "Dealer Own Vehicle"]
 
 CUSTOM_FIELDS = {
+	# Marks the one charge row sales/freight.py keeps in step with the document's Freight field.
+	"Sales Taxes and Charges": [
+		{
+			"fieldname": "custom_dms_freight",
+			"fieldtype": "Check",
+			"label": "Freight Charge",
+			"hidden": 1,
+			"insert_after": "description",
+		},
+	],
+	"Delivery Note": [
+		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges"},
+	],
 	"Payment Terms Template": [
 		{
 			"fieldname": "custom_advance_pct",
@@ -60,7 +73,13 @@ CUSTOM_FIELDS = {
 			"insert_after": "valid_till",
 		},
 		{"fieldname": "custom_markup_pct", "fieldtype": "Percent", "label": "Retail Markup %", "insert_after": "dms_quotation_section"},
-		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "insert_after": "custom_markup_pct"},
+		{
+			"fieldname": "custom_freight",
+			"fieldtype": "Currency",
+			"label": "Freight",
+			"description": "Before GST. Added to the taxes table as a charge, with GST on it.",
+			"insert_after": "custom_markup_pct",
+		},
 		{
 			"fieldname": "custom_delivery_pincode",
 			"fieldtype": "Data",
@@ -81,6 +100,8 @@ CUSTOM_FIELDS = {
 		},
 	],
 	"Sales Order": [
+		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges"},
+		{"fieldname": "custom_delivery_pincode", "fieldtype": "Data", "label": "Delivery Pincode", "insert_after": "custom_freight"},
 		{
 			"fieldname": "dms_fulfillment_section",
 			"fieldtype": "Section Break",
@@ -273,6 +294,7 @@ CUSTOM_FIELDS = {
 		},
 	],
 	"Sales Invoice": [
+		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges"},
 		{
 			"fieldname": "custom_order_channel",
 			"fieldtype": "Link",

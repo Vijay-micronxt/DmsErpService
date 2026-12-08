@@ -41,7 +41,7 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import cint, flt
 
 from dms_erp.catalog.utils import item_weight_per_box_kg
 from dms_erp.pagination import clamp, date_range_filter
@@ -455,8 +455,8 @@ def _remembered(parts: list, ask) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def create_route_plan(
-	stops: list[dict],
-	lines: list[dict],
+	stops: list[dict] | str,
+	lines: list[dict] | str,
 	transporter: str | None = None,
 	transporter_vehicle: str | None = None,
 	scheduled_date=None,
@@ -467,6 +467,8 @@ def create_route_plan(
 	"""The truck is either a transporter's registered vehicle (`transporter` + `transporter_vehicle`)
 	or a `vehicle_type` with its `vehicle_number` typed in, the same two ways a Pickup Run takes it."""
 	_assert_can_manage_route_plans()
+	# ERP Desk sends lists as JSON text.
+	stops, lines = frappe.parse_json(stops), frappe.parse_json(lines)
 	return _create_route_plan(stops, lines, transporter, transporter_vehicle, scheduled_date, vehicle_type, vehicle_number, driver)
 
 
@@ -645,7 +647,7 @@ def _stop_loads(doc, stops) -> list[float] | None:
 
 
 @frappe.whitelist(methods=["POST", "PUT"])
-def resequence_route_stops(route_plan: str, stop_order: list[str]):
+def resequence_route_stops(route_plan: str, stop_order: list[str] | str):
 	"""`stop_order` is the staff-chosen ordering, given as the ordered list of
 	Route Plan Stop row names (same "row name as reference" convention used
 	elsewhere in this app). Recomputes legs via
@@ -653,7 +655,7 @@ def resequence_route_stops(route_plan: str, stop_order: list[str]):
 	order, rather than re-optimizing, since the order is now staff's to keep,
 	not the provider's to re-decide."""
 	_assert_can_manage_route_plans()
-	return _resequence_route_stops(route_plan, stop_order)
+	return _resequence_route_stops(route_plan, frappe.parse_json(stop_order))
 
 
 def _resequence_route_stops(route_plan: str, stop_order: list[str]) -> dict:
@@ -696,46 +698,94 @@ def advance_route_plan_status(route_plan: str, next_status: str):
 
 def _advance_route_plan_status(route_plan: str, next_status: str) -> dict:
 	doc = frappe.get_doc("Route Plan", route_plan)
-	allowed = ROUTE_PLAN_TRANSITIONS.get(doc.status, set())
-	if next_status not in allowed:
-		frappe.throw(_("Cannot move a {0} Route Plan to {1}.").format(doc.status, next_status), frappe.ValidationError)
-
-	overload_warning = None
-	if next_status == "Dispatched":
-		# Re-validate right before committing to real Inward Trucks — something
-		# else may have consumed the same ready stock since this plan was drafted.
-		stop_suppliers = {row.supplier for row in doc.stops}
-		proposed = [{"purchase_order_item": row.purchase_order_item, "qty": row.qty} for row in doc.lines]
-		total_weight_kg, _enriched = _validate_lines(stop_suppliers, proposed, exclude_route_plan=doc.name)
-
-		vehicle = _vehicle_of(doc)
-		capacity_kg = vehicle["capacity_tonnes"] * 1000
-		boxes = sum(row.qty for row in doc.lines)
-		if vehicle["capacity_boxes"] and boxes > vehicle["capacity_boxes"]:
-			overload_warning = _("This route totals {0} boxes, over {1}'s {2} box capacity — dispatched anyway, review before the truck leaves.").format(
-				boxes, vehicle["number"], vehicle["capacity_boxes"]
-			)
-		if capacity_kg and total_weight_kg > capacity_kg:
-			# BRD C.5 asks for an overload WARNING, not prevention — dispatch
-			# still proceeds, flagged for the planner to review.
-			overload_warning = _(
-				"This route totals {0} kg, over {1}'s {2} kg capacity — dispatched anyway, review before the truck leaves."
-			).format(round(total_weight_kg), vehicle["number"], round(capacity_kg))
-
-		for row in doc.lines:
-			inward_api.add_truck(
-				supplier=row.supplier,
-				item=row.item,
-				boxes=row.qty,
-				vehicle_number=vehicle["number"],
-				purchase_order=row.purchase_order,
-				purchase_order_item=row.purchase_order_item,
-				route_plan=doc.name,
-			)
-
 	doc.status = next_status
-	doc.save(ignore_permissions=True)
+	doc.save(ignore_permissions=True)  # check_plan and book_trucks do the rest
 	result = _serialize(doc)
-	if overload_warning:
-		result["overloadWarning"] = overload_warning
+	if doc.flags.overload_warning:
+		result["overloadWarning"] = doc.flags.overload_warning
 	return result
+
+
+def _booking(doc) -> tuple:
+	"""What a plan books: changing any of it needs the ready quantity checked again."""
+	return (
+		sorted(row.supplier for row in doc.stops),
+		sorted((row.purchase_order_item, cint(row.qty)) for row in doc.lines),
+	)
+
+
+def check_plan(doc):
+	"""The rules every save of a Route Plan must pass. Called by the doctype, so a form saved in ERP
+	Desk is held to them exactly like one saved from the staff app."""
+	before = doc.get_doc_before_save()
+	if not before:
+		if (doc.status or "Draft") != "Draft":
+			frappe.throw(_("A new Route Plan starts as Draft."), frappe.ValidationError)
+	else:
+		if doc.status != before.status and doc.status not in ROUTE_PLAN_TRANSITIONS.get(before.status, set()):
+			frappe.throw(_("Cannot move a {0} Route Plan to {1}.").format(before.status, doc.status), frappe.ValidationError)
+		if before.status != "Draft" and _booking(doc) != _booking(before):
+			frappe.throw(_("Only a Draft Route Plan can be changed."), frappe.ValidationError)
+		# Distances measured for a different set of places describe another trip.
+		if _booking(doc)[0] != _booking(before)[0]:
+			_clear_measurements(doc)
+
+	dispatching = bool(before) and before.status == "Draft" and doc.status == "Dispatched"
+	if dispatching and not doc.lines:
+		frappe.throw(_("A Route Plan needs at least one line."), frappe.ValidationError)
+	if doc.lines and (dispatching or not before or _booking(doc) != _booking(before)):
+		suppliers = [row.supplier for row in doc.stops]
+		if len(suppliers) != len(set(suppliers)):
+			frappe.throw(_("Each supplier can only appear once in a Route Plan's stops."), frappe.ValidationError)
+		# A stop typed into the form has no location yet: copy the supplier's, as the app does.
+		for row in doc.stops:
+			if not row.latitude or not row.longitude:
+				snapshot = _snapshot_stop(row.supplier, row.sequence_no)
+				row.latitude, row.longitude = snapshot["latitude"], snapshot["longitude"]
+		total_weight_kg, enriched = _validate_lines(
+			set(suppliers),
+			[{"purchase_order_item": row.purchase_order_item, "qty": row.qty} for row in doc.lines],
+			exclude_route_plan=None if doc.is_new() else doc.name,
+		)
+		for row, values in zip(doc.lines, enriched):
+			row.update(values)
+		doc.total_weight_kg = total_weight_kg
+
+	if dispatching:
+		doc.flags.overload_warning = _overload_warning(doc)
+
+
+def _overload_warning(doc) -> str | None:
+	"""BRD C.5 asks for an overload WARNING, not prevention -- dispatch still goes ahead."""
+	vehicle = _vehicle_of(doc)
+	capacity_kg = vehicle["capacity_tonnes"] * 1000
+	if capacity_kg and flt(doc.total_weight_kg) > capacity_kg:
+		return _("This route totals {0} kg, over {1}'s {2} kg capacity — dispatched anyway, review before the truck leaves.").format(
+			round(doc.total_weight_kg), vehicle["number"], round(capacity_kg)
+		)
+	boxes = sum(cint(row.qty) for row in doc.lines)
+	if vehicle["capacity_boxes"] and boxes > vehicle["capacity_boxes"]:
+		return _("This route totals {0} boxes, over {1}'s {2} box capacity — dispatched anyway, review before the truck leaves.").format(
+			boxes, vehicle["number"], vehicle["capacity_boxes"]
+		)
+	return None
+
+
+def book_trucks(doc):
+	"""Dispatching a plan puts one Inward Truck per line in the gate queue."""
+	before = doc.get_doc_before_save()
+	if not (before and before.status == "Draft" and doc.status == "Dispatched"):
+		return
+	number = _vehicle_of(doc)["number"]
+	for row in doc.lines:
+		inward_api.add_truck(
+			supplier=row.supplier,
+			item=row.item,
+			boxes=row.qty,
+			vehicle_number=number,
+			purchase_order=row.purchase_order,
+			purchase_order_item=row.purchase_order_item,
+			route_plan=doc.name,
+		)
+	if doc.flags.overload_warning:
+		frappe.msgprint(doc.flags.overload_warning, indicator="orange", alert=True)

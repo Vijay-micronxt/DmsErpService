@@ -1,34 +1,29 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import add_days, today
+from frappe.utils import add_months, today
 
-from dms_erp.catalog import series_api
-from dms_erp.catalog import withdrawal_api
+from dms_erp.catalog import series_api, withdrawal_api
 from dms_erp.catalog.setup import setup_catalog
-from dms_erp.pricing import api as pricing_api
-from dms_erp.pricing.setup import setup_pricing
-from dms_erp.sales import inquiry_api, order_api
-from dms_erp.warehouse.test_fixtures import (
-	ensure_company,
-	make_dealer,
-	make_dealer_addresses,
-	make_item,
-	make_supplier,
-)
+from dms_erp.catalog.test_top_dealers import _invoice
+from dms_erp.warehouse.test_fixtures import ensure_company, make_dealer, make_item
 
 SERIES = "Withdrawal Test Series"
 
 
 class TestWithdrawalApi(FrappeTestCase):
+	"""BRD C.10.5 -- shown long and widely enough, still not selling, and confirmed per item."""
+
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
 		ensure_company()
 		setup_catalog()
-		setup_pricing()
-		cls.supplier = make_supplier("Withdrawal Test Supplier")
-		cls.dealer = make_dealer("Withdrawal Test Dealer")
-		cls.billing_address, cls.shipping_address = make_dealer_addresses(cls.dealer)
+		cls.dealers = [make_dealer(f"Withdrawal Display Dealer {i}") for i in range(2)]
+		cls.bulk = make_dealer("Withdrawal Bulk Dealer")
+		frappe.db.set_value("Customer", cls.bulk, "custom_dealer_type", "Bulk")
+
+	def setUp(self):
+		self._make_series()
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
@@ -39,8 +34,8 @@ class TestWithdrawalApi(FrappeTestCase):
 		params = {
 			"series_name": SERIES,
 			"withdrawal_automation_enabled": True,
-			"withdrawal_no_sale_days_threshold": 14,
-			"withdrawal_min_store_count": 3,
+			"withdrawal_min_display_months": 3,
+			"withdrawal_min_store_count": 2,
 			"withdrawal_min_annual_sales_boxes": 100,
 		}
 		params.update(overrides)
@@ -48,59 +43,10 @@ class TestWithdrawalApi(FrappeTestCase):
 			frappe.delete_doc("Product Series", SERIES, force=True, ignore_permissions=True)
 		return series_api.create_series(**params)
 
-	def _delivered_sale(self, item, qty, days_ago):
-		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=item, qty=qty, source="Phone")
-		order = order_api.create_order(
-			dealer=self.dealer,
-			lines=[{"item": item, "qty": qty}],
-			expected_dispatch=today(),
-			customer_address=self.billing_address,
-			shipping_address_name=self.shipping_address,
-			inquiry=inquiry["id"],
-		)
-		order_api.confirm_advance_payment(order["id"])
-		for stage in ("Picking", "Ready to Dispatch", "Dispatched", "Delivered"):
-			order_api.advance_order_stage(order["id"], stage)
-		frappe.db.set_value("Sales Order", order["id"], "transaction_date", add_days(today(), -days_ago))
-		return order["id"]
-
-	def test_advances_status_when_all_three_signals_breach(self):
-		self._make_series()
-		item = make_item("WITHDRAW-BREACH-ITEM", "Vitrified")
+	def _item(self, code, stores=2, months_ago=4):
+		item = make_item(code, "Vitrified", has_batch_no=0)
 		frappe.db.set_value("Item", item, "custom_series_ref", SERIES)
-		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
-		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
-		self._delivered_sale(item, qty=10, days_ago=30)  # idle 30d >= 14d, 10 boxes < 100
-
-		moved = withdrawal_api.evaluate_product_withdrawals()
-
-		self.assertEqual(moved, 1)
-		self.assertEqual(frappe.db.get_value("Item", item, "custom_discontinuation_status"), "Partially Discontinued")
-
-	def test_skips_when_recently_sold(self):
-		self._make_series()
-		item = make_item("WITHDRAW-RECENT-ITEM", "Vitrified")
-		frappe.db.set_value("Item", item, "custom_series_ref", SERIES)
-		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
-		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
-		self._delivered_sale(item, qty=10, days_ago=2)  # idle only 2d < 14d threshold
-
-		moved = withdrawal_api.evaluate_product_withdrawals()
-
-		self.assertEqual(moved, 0)
-		self.assertEqual(frappe.db.get_value("Item", item, "custom_discontinuation_status"), "Active")
-
-	def test_skips_when_store_count_meets_threshold(self):
-		self._make_series()
-		item = make_item("WITHDRAW-INSTORE-ITEM", "Vitrified")
-		frappe.db.set_value("Item", item, "custom_series_ref", SERIES)
-		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
-		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
-		self._delivered_sale(item, qty=10, days_ago=30)
-		for i in range(3):  # meets the min_store_count=3 threshold -- store count now
-			# reads real Active Display Placement Slips (BRD C.10), not Dealer Catalog
-			# assignment, so that's what has to exist here.
-			dealer = make_dealer(f"Withdrawal In-Store Dealer {i}")
+		for dealer in self.dealers[:stores]:
 			request = frappe.get_doc(
 				{
 					"doctype": "Sample Request",
@@ -119,63 +65,77 @@ class TestWithdrawalApi(FrappeTestCase):
 					"item": item,
 					"dealer": dealer,
 					"display_qty": 1,
-					"placement_date": today(),
+					"placement_date": add_months(today(), -months_ago),
 					"status": "Active",
 				}
 			).insert(ignore_permissions=True)
+		return item
 
-		moved = withdrawal_api.evaluate_product_withdrawals()
+	def _waiting(self, item):
+		return [c for c in withdrawal_api.withdrawal_review()["candidates"] if c["item"] == item]
 
-		self.assertEqual(moved, 0)
-		self.assertEqual(frappe.db.get_value("Item", item, "custom_discontinuation_status"), "Active")
+	def _status(self, item):
+		return frappe.db.get_value("Item", item, "custom_discontinuation_status") or "Active"
 
-	def test_skips_when_annual_sales_meets_threshold(self):
-		self._make_series(withdrawal_min_annual_sales_boxes=5)
-		item = make_item("WITHDRAW-SELLING-ITEM", "Vitrified")
-		frappe.db.set_value("Item", item, "custom_series_ref", SERIES)
-		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
-		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
-		self._delivered_sale(item, qty=10, days_ago=30)  # 10 boxes >= 5 threshold
+	def test_lists_an_item_shown_long_and_widely_enough_but_the_job_changes_nothing(self):
+		item = self._item("WITHDRAW-DUE-ITEM")
 
-		moved = withdrawal_api.evaluate_product_withdrawals()
+		self.assertGreaterEqual(withdrawal_api.evaluate_product_withdrawals(), 1)
 
-		self.assertEqual(moved, 0)
-		self.assertEqual(frappe.db.get_value("Item", item, "custom_discontinuation_status"), "Active")
+		[candidate] = self._waiting(item)
+		self.assertEqual(candidate["nextStatus"], "Partially Discontinued")
+		self.assertEqual(candidate["displayStores"], 2)
+		self.assertEqual(self._status(item), "Active")
 
-	def test_ignores_series_missing_any_threshold(self):
-		self._make_series(withdrawal_min_store_count=0)  # opted in but incomplete
-		item = make_item("WITHDRAW-INCOMPLETE-ITEM", "Vitrified")
-		frappe.db.set_value("Item", item, "custom_series_ref", SERIES)
-		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
-		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
-		self._delivered_sale(item, qty=10, days_ago=30)
+	def test_too_few_stores_is_not_listed(self):
+		self.assertEqual(self._waiting(self._item("WITHDRAW-FEWSTORES-ITEM", stores=1)), [])
 
-		moved = withdrawal_api.evaluate_product_withdrawals()
+	def test_a_recent_display_does_not_count(self):
+		self.assertEqual(self._waiting(self._item("WITHDRAW-RECENT-ITEM", months_ago=1)), [])
 
-		self.assertEqual(moved, 0)
-		self.assertEqual(frappe.db.get_value("Item", item, "custom_discontinuation_status"), "Active")
+	def test_enough_retail_sales_keeps_the_item(self):
+		item = self._item("WITHDRAW-SELLING-ITEM")
+		_invoice(self.dealers[0], item, 100, 500)
+		self.assertEqual(self._waiting(item), [])
 
-	def test_never_advances_past_display_removal_pending(self):
-		self._make_series()
-		item = make_item("WITHDRAW-TERMINAL-ITEM", "Vitrified")
-		frappe.db.set_value("Item", item, "custom_series_ref", SERIES)
+	def test_bulk_sales_do_not_count_as_retail(self):
+		item = self._item("WITHDRAW-BULKSOLD-ITEM")
+		_invoice(self.bulk, item, 1000, 500)
+		[candidate] = self._waiting(item)
+		self.assertEqual(candidate["retailSalesBoxes"], 0)
+
+	def test_a_series_missing_a_limit_takes_no_part(self):
+		self._make_series(withdrawal_min_store_count=0)
+		self.assertEqual(self._waiting(self._item("WITHDRAW-INCOMPLETE-ITEM")), [])
+
+	def test_confirming_moves_one_step_and_lists_the_displays_to_pull_back(self):
+		item = self._item("WITHDRAW-CONFIRM-ITEM")
+
+		result = withdrawal_api.confirm_withdrawal(item, "Partially Discontinued")
+
+		self.assertEqual(self._status(item), "Partially Discontinued")
+		self.assertEqual({r["dealer"] for r in result["removals"]}, set(self.dealers))
+		# A second click on the same row must not push it a further step.
+		with self.assertRaises(frappe.ValidationError):
+			withdrawal_api.confirm_withdrawal(item, "Partially Discontinued")
+		self.assertEqual(self._status(item), "Partially Discontinued")
+
+	def test_only_management_can_confirm(self):
+		item = self._item("WITHDRAW-ROLE-ITEM")
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			withdrawal_api.confirm_withdrawal(item, "Partially Discontinued")
+
+	def test_never_offers_a_step_past_display_removal_pending(self):
+		item = self._item("WITHDRAW-TERMINAL-ITEM")
 		frappe.db.set_value("Item", item, "custom_discontinuation_status", "Display Removal Pending")
-		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
-		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
-		self._delivered_sale(item, qty=10, days_ago=30)
+		self.assertEqual(self._waiting(item), [])
 
-		moved = withdrawal_api.evaluate_product_withdrawals()
-
-		self.assertEqual(moved, 0)
-		self.assertEqual(
-			frappe.db.get_value("Item", item, "custom_discontinuation_status"), "Display Removal Pending"
-		)
-
-	def test_series_api_round_trips_withdrawal_thresholds(self):
+	def test_series_api_round_trips_withdrawal_limits(self):
 		created = self._make_series()
 		self.assertTrue(created["withdrawalAutomationEnabled"])
-		self.assertEqual(created["withdrawalNoSaleDaysThreshold"], 14)
-		self.assertEqual(created["withdrawalMinStoreCount"], 3)
+		self.assertEqual(created["withdrawalMinDisplayMonths"], 3)
+		self.assertEqual(created["withdrawalMinStoreCount"], 2)
 		self.assertEqual(created["withdrawalMinAnnualSalesBoxes"], 100)
 
 		updated = series_api.update_series(SERIES, {"withdrawalMinStoreCount": 7})

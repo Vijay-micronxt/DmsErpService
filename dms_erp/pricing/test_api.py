@@ -127,6 +127,19 @@ class TestPricingApi(FrappeTestCase):
 		# Approving the Dealer list would have published the Series' 700 over this.
 		self.assertEqual(pricing_api.get_dealer_price(item, price_list=DEALER_CLASSIFICATION_MASTER), 650)
 
+	def test_approving_mrp_leaves_dealer_prices_and_status_alone(self):
+		item = make_item("PRICE-APPROVE-MRP", "Vitrified")
+		pricing_api.ensure_price_record(item, self.supplier, 400, 25, "2026-08-01")
+
+		record = pricing_api.approve_price(item=item, final_price=900, price_list="MRP")
+
+		self.assertEqual(pricing_api.get_dealer_price(item, price_list="MRP"), 900)
+		self.assertEqual(record["history"][0]["priceList"], "MRP")
+		self.assertEqual(record["status"], "Pending")
+		self.assertEqual(
+			pricing_api.get_dealer_tier_prices(item), {"Standard Dealer": None, "Dealer": None, "Master Dealer": None}
+		)
+
 	def test_approve_price_rejects_an_unknown_price_list_and_writes_nothing(self):
 		item = make_item("PRICE-APPROVE-INVALID", "Vitrified")
 		pricing_api.ensure_price_record(item, self.supplier, 400, 25, "2026-08-01")

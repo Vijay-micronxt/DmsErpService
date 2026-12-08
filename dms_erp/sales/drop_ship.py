@@ -139,10 +139,11 @@ def get_drop_ship_options(order: str) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def create_drop_ship_orders(order: str, lines: list[dict], expected_ready_date) -> dict:
+def create_drop_ship_orders(order: str, lines: list[dict] | str, expected_ready_date) -> dict:
 	"""`lines` is [{line, supplier}] -- every line of the order, or only some. One draft purchase order
 	per supplier, addressed to the dealer; nothing reaches the supplier until Purchase submits it."""
 	po_api._assert_can_manage_purchase()
+	lines = frappe.parse_json(lines)  # ERP Desk sends lists as JSON text
 	doc = _load_open_order(order)
 	if not lines or not expected_ready_date:
 		frappe.throw(_("Choose at least one item and the date the supplier should deliver by."), frappe.ValidationError)

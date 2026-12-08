@@ -121,3 +121,12 @@ type as soon as it's raised.
 - Deciding one (`decide_approval`) is `DMS Management`/`System Manager` only
   (`DECIDE_ROLES`) -- the same "authorized user" bar every one of the six
   triggers sets.
+
+## ERP Desk
+
+Desk acts on documents directly, so trigger #5 is also enforced by `dms_erp/desk_rules.py` (doc_events):
+only Management can cancel, or submit an amendment, with Desk's own buttons, and doing so is logged here.
+Others use Request Cancel / Send for Approval (`public/js/dms_documents.js`), which call `document_api`.
+
+An Approval Request can only be raised by `raise_approval_request` and decided by `decide_approval`:
+editing the status by hand used to mark it Approved without running anything.

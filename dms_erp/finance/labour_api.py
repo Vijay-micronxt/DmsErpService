@@ -20,7 +20,7 @@ gap item scopes to.
 
 import frappe
 from frappe import _
-from frappe.utils import today
+from frappe.utils import getdate, today
 
 from dms_erp.finance import accounting
 from dms_erp.pagination import clamp
@@ -29,6 +29,7 @@ LABOUR_WRITE_ROLES = {"DMS Warehouse", "DMS Management", "System Manager"}
 # Paying labour is Finance's job; recording attendance stays with the warehouse.
 LABOUR_PAY_ROLES = LABOUR_WRITE_ROLES | {"DMS Finance"}
 PAYMENT_MODES = ["Cash", "Bank Transfer", "UPI", "Cheque"]
+SHIFTS = ["Day", "Night"]
 
 
 def _assert_can_pay_labour():
@@ -53,6 +54,8 @@ def _serialize(doc) -> dict:
 		"attendance": [
 			{
 				"date": row.date,
+				# Rows recorded before shifts existed were ordinary day work.
+				"shift": row.shift or SHIFTS[0],
 				"present": bool(row.present),
 				"workDone": row.work_done,
 				"linkedUnloadingVoucher": row.linked_unloading_voucher,
@@ -150,13 +153,38 @@ def create_labour_record(
 
 @frappe.whitelist(methods=["POST"])
 def add_attendance_day(
-	record: str, date, present: bool = True, work_done: str | None = None, linked_unloading_voucher: str | None = None
+	record: str,
+	date,
+	present: bool = True,
+	work_done: str | None = None,
+	linked_unloading_voucher: str | None = None,
+	shift: str | None = None,
 ):
+	"""BRD C.9.2 "days/shifts present": one line per date and shift. Each present line is paid at the
+	record's rate, so a labourer who works day and night is paid twice for that date."""
 	_assert_can_manage_labour()
+	shift = shift or SHIFTS[0]
+	if shift not in SHIFTS:
+		frappe.throw(_("Invalid shift: {0}").format(shift), frappe.ValidationError)
 
 	doc = frappe.get_doc("Labour Attendance And Payment", record)
+	# Each present line is paid, so the same shift entered twice was paid twice. Checked here rather
+	# than in the doctype's validate, which would also block payments on a record that already holds
+	# a repeated one.
+	if any(getdate(row.date) == getdate(date) and (row.shift or SHIFTS[0]) == shift for row in doc.attendance):
+		frappe.throw(
+			_("{0} ({1} shift) is already recorded for this labourer.").format(frappe.format(getdate(date), "Date"), shift),
+			frappe.DuplicateEntryError,
+		)
 	doc.append(
-		"attendance", {"date": date, "present": 1 if present else 0, "work_done": work_done, "linked_unloading_voucher": linked_unloading_voucher}
+		"attendance",
+		{
+			"date": date,
+			"shift": shift,
+			"present": 1 if present else 0,
+			"work_done": work_done,
+			"linked_unloading_voucher": linked_unloading_voucher,
+		},
 	)
 	_recompute_amount_due(doc)
 	_recompute_status(doc)

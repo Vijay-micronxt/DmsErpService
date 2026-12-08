@@ -53,6 +53,7 @@ from dms_erp.catalog.utils import (
 )
 from dms_erp.pagination import clamp
 from dms_erp.pricing.api import get_price_for_dealer
+from dms_erp.sales import freight as freight_rules
 from dms_erp.sales.order_channel import (
 	assert_valid_channel,
 	auto_classify_channel,
@@ -107,16 +108,17 @@ def _serialize(doc) -> dict:
 		"customerAddress": doc.customer_address,
 		"shippingAddressName": doc.shipping_address_name,
 		"lines": [_serialize_line(row) for row in doc.items],
-		"total": doc.grand_total,
+		# Without the freight charge: the apps show freight on its own line and add it to this.
+		"total": flt(doc.grand_total) - freight_rules.charged(doc),
 		"netTotal": doc.net_total,
 		# See order_api._serialize's matching fields -- same "never computed here,
 		# only ever copied from the template and totalled by ERPNext" contract.
 		"taxesAndCharges": doc.taxes_and_charges,
 		"taxes": [
 			{"accountHead": row.account_head, "description": row.description, "rate": row.rate, "amount": row.tax_amount}
-			for row in doc.taxes
+			for row in freight_rules.tax_rows(doc)
 		],
-		"totalTaxesAndCharges": doc.total_taxes_and_charges,
+		"totalTaxesAndCharges": flt(doc.total_taxes_and_charges) - freight_rules.charged(doc),
 		"status": doc.status,
 		"paymentTerms": doc.get("payment_terms_template"),
 		"amendedFrom": doc.get("amended_from"),
@@ -372,6 +374,7 @@ def _amend_with_lines(
 		return _serialize(doc)
 
 	original_name = doc.name
+	doc.flags.dms_amending = True
 	doc.cancel()
 
 	amended = frappe.copy_doc(doc)

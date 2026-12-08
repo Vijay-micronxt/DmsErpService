@@ -35,6 +35,7 @@ import frappe
 from frappe import _
 from frappe.utils import now_datetime, sbool
 
+from dms_erp.catalog import dealer_codes
 from dms_erp.catalog.utils import is_sellable
 from dms_erp.pricing.api import get_price_for_dealer
 
@@ -286,16 +287,7 @@ def _dealer_catalog_export_html(dealer: str, include_price: str | int | bool = T
 		else []
 	)
 
-	dealer_codes = (
-		{
-			row.parent: row.customer_item_code
-			for row in frappe.get_all(
-				"Item Dealer Code", filters={"parent": ["in", item_codes], "dealer": dealer}, fields=["parent", "customer_item_code"]
-			)
-		}
-		if item_codes
-		else {}
-	)
+	item_codes_by_dealer = dealer_codes.codes_for(dealer, item_codes) if item_codes else {}
 	# Every image, not just the primary one: BRD C.14.1 has each catalog entry carry the
 	# product image, the application/room image and the additional images. Primary first,
 	# then the rest in the order staff arranged them.
@@ -318,7 +310,7 @@ def _dealer_catalog_export_html(dealer: str, include_price: str | int | bool = T
 			rate = get_price_for_dealer(it.name, dealer)
 			price_cell = f"<td class=\"price\">{f'₹{rate:,.2f}' if rate is not None else '—'}</td>"
 		thumb = _images_cell(images_by_item.get(it.name, []))
-		dealer_code = dealer_codes.get(it.name)
+		dealer_code = item_codes_by_dealer.get(it.name)
 		code_display = f"{_esc(it.name)}<br><span style=\"color:#8a9196\">{_esc(dealer_code)}</span>" if dealer_code else _esc(it.name)
 		rows.append(
 			f"""<tr>

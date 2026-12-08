@@ -32,7 +32,7 @@ from frappe.utils import now_datetime, nowdate
 
 from dms_erp.pagination import clamp
 from dms_erp.pricing.dealer_classification import DEALER_CLASSIFICATION_MASTER, DEALER_CLASSIFICATION_STANDARD
-from dms_erp.pricing.setup import DEALER_PRICE_LIST, PRICE_LISTS
+from dms_erp.pricing.setup import DEALER_PRICE_LIST, MRP_PRICE_LIST, PRICE_LISTS
 
 PRICING_WRITE_ROLES = {"DMS Purchase", "DMS Management", "System Manager"}
 
@@ -371,9 +371,11 @@ def approve_price(item: str, final_price: float, reason: str | None = None, pric
 	- It skips `_publish_series_tier_rates`, which would immediately overwrite the rate just
 	  approved with the Series' pre-configured one.
 	The history row records the list either way, so the audit trail never reads a Master
-	Dealer approval as a change to the Dealer price."""
+	Dealer approval as a change to the Dealer price.
+
+	"MRP" is approved the same way and behaves as a non-"Dealer" list."""
 	_assert_can_manage_pricing()
-	if price_list not in PRICE_LISTS:
+	if price_list not in [*PRICE_LISTS, MRP_PRICE_LIST]:
 		frappe.throw(_("Invalid price_list: {0}").format(price_list), frappe.ValidationError)
 
 	doc = frappe.get_doc("Item Price Proposal", item)

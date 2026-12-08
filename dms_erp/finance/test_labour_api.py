@@ -46,6 +46,26 @@ class TestLabourApi(FrappeTestCase):
 		)
 		self.assertEqual(record["attendance"][0]["linkedUnloadingVoucher"], "UNL-2026-0001")
 
+	def test_a_night_shift_on_the_same_date_is_a_second_payment(self):
+		record = labour_api.create_labour_record(labourer_name="Double Shift Labourer", daily_rate=600)
+		labour_api.add_attendance_day(record["id"], date="2026-09-01", shift="Day")
+
+		record = labour_api.add_attendance_day(record["id"], date="2026-09-01", shift="Night")
+
+		self.assertEqual(record["amountDue"], 1200)
+		self.assertEqual([a["shift"] for a in record["attendance"]], ["Day", "Night"])
+		with self.assertRaises(frappe.ValidationError):
+			labour_api.add_attendance_day(record["id"], date="2026-09-02", shift="Evening")
+
+	def test_the_same_date_cannot_be_recorded_twice(self):
+		record = labour_api.create_labour_record(labourer_name="Duplicate Day Labourer", daily_rate=600)
+		labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
+
+		with self.assertRaises(frappe.DuplicateEntryError):
+			labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
+
+		self.assertEqual(labour_api.get_labour_record(record["id"])["amountDue"], 600)
+
 	def test_record_payment_transitions_pending_to_partially_paid_to_paid(self):
 		record = labour_api.create_labour_record(labourer_name="Suresh Bhai", daily_rate=500)
 		record = labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)

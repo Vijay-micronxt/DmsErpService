@@ -262,3 +262,20 @@ Warehouse in Stock Settings (or on the item).
 - Only drafts raised from an order or receipt are listed or editable: Tally and Desk drafts are not.
 - Risk to know: a bill entered in Tally and also raised here is booked twice, and with ERP to Tally
   switched on for the type, one raised here is queued to be sent.
+
+## ERP Desk
+
+Pickup planning can also be done in Desk: the page `dms-pickup-planner`, buttons on Pickup Run, Route
+Plan, Sales Order and Purchase Order, and the shared dialogs and map in `public/js/dms_pickup.js`. All of
+them call the same server methods as the staff app.
+
+A Desk save goes straight to the document, so the rules live there: `check_run`, `check_plan` and
+`check_transporter` run on every save, and dispatching books the Inward Trucks (`book_trucks`) however
+the status was changed.
+
+Placed purchase orders have Update Ready Quantity, Mark Paid and Print Box Stickers. Both fields are
+editable on a submitted order, so their rules are in `po_api.before_update_after_submit`. Reorder Plan has
+Generate, Mark Reviewed, Create Purchase Orders (drafts, one per supplier) and Close.
+
+A Transporter may be linked to a Supplier marked Is Transporter. Dispatch then puts that supplier and its
+GST Transporter ID on the delivery note and invoice, which is what the e-Way Bill reads.

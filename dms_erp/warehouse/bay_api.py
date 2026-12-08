@@ -9,6 +9,7 @@ the warehouse dashboard need the whole result set, so they call list_all_bays
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from dms_erp.pagination import clamp
 from dms_erp.warehouse.units import clean_units, unit_field_values, units_of
@@ -178,6 +179,29 @@ def list_warehouse_groups(search: str | None = None):
 	return [{"id": r.name, "name": r.warehouse_name} for r in rows]
 
 
+def on_warehouse_validate(doc, method=None):
+	"""A bay is a Warehouse record, so ERP Desk saves it without passing through this module. These
+	are the rules create_bay/update_bay apply, repeated at the one point every save goes through --
+	above all, capacity is worked out from the sizes and never typed in."""
+	if doc.is_group or not doc.get("custom_bay_code"):
+		return
+	if doc.has_value_changed("custom_bay_code") and frappe.db.exists(
+		"Warehouse", {"custom_bay_code": doc.custom_bay_code, "name": ["!=", doc.name or ""]}
+	):
+		frappe.throw(_("Bay {0} already exists.").format(doc.custom_bay_code), frappe.DuplicateEntryError)
+	if doc.has_value_changed("custom_linked_main_bay"):
+		_assert_valid_main_bay_link(doc.get("custom_linked_main_bay"))
+	if doc.get("custom_bay_type") == "blocked":
+		doc.custom_bay_status = "blocked"
+
+	sizes = [fieldname for fieldname, _label in GEOMETRY_FIELDS.values()]
+	watched = [*sizes, "custom_capacity_boxes", "custom_dimensions"]
+	# A bay made before sizes existed has none, and keeps the capacity it was given.
+	complete = all(flt(doc.get(f)) > 0 for f in ("custom_length_mm", "custom_width_mm", "custom_height_mm"))
+	if complete and any(doc.has_value_changed(f) for f in watched):
+		doc.update(_geometry_values(*[doc.get(f) or 0 for f in sizes]))
+
+
 @frappe.whitelist(methods=["POST"])
 def create_warehouse_group(name: str):
 	# The two physical warehouses (warehouse/setup.py's PHYSICAL_WAREHOUSES) are
@@ -271,7 +295,7 @@ def create_bay(
 	back_margin_boxes: int,
 	front_margin_boxes: int,
 	top_clearance_mm: float,
-	suitable_categories: list[str] | None = None,
+	suitable_categories: list[str] | str | None = None,
 	status: str = "active",
 	linked_main_bay: str | None = None,
 	units: dict | str | None = None,
@@ -284,6 +308,8 @@ def create_bay(
 	if frappe.db.exists("Warehouse", {"custom_bay_code": code}):
 		frappe.throw(_("Bay {0} already exists.").format(code), frappe.DuplicateEntryError)
 	_assert_valid_main_bay_link(linked_main_bay)
+	if isinstance(suitable_categories, str):
+		suitable_categories = frappe.parse_json(suitable_categories)
 	geometry = _geometry_values(
 		length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm
 	)
@@ -326,10 +352,11 @@ def create_bay_grid(
 	back_margin_boxes: int,
 	front_margin_boxes: int,
 	top_clearance_mm: float,
-	categories: list[str] | None = None,
+	categories: list[str] | str | None = None,
 	units: dict | str | None = None,
 ):
 	_assert_can_manage_bays()
+	categories = frappe.parse_json(categories) if isinstance(categories, str) else categories
 
 	created = 0
 	for i in range(int(count)):

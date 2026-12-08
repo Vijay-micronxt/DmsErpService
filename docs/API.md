@@ -792,7 +792,7 @@ its name and parent worth a second call for.
 
 BRD C.1.1's central master concept: a Series carries a supplier, tile attributes (size/thickness/finish), UOM conversions and retail/bulk qty thresholds. `create_product`/`update_product`'s `series_ref` param propagates these onto an Item at creation (see Products / Item Master above). Doesn't publish prices directly — `priceListRates` is a source for future per-Series pricing work, not yet wired to any live Item Price.
 
-> **Withdrawal automation** (BRD C.10.5) — a daily scheduled job, `dms_erp.catalog.withdrawal_api.evaluate_product_withdrawals`, steps an Item's `custom_discontinuation_status` forward one stage (Active → Partially Discontinued → Factory Discontinued → Display Removal Pending — never as far as Pulled Back, which stays a human call) once all three signals below breach a Series' thresholds at once: days since the item's last Delivered sale, dealer-catalog store count, and trailing-12-month Delivered sales (boxes). A Series only opts in by setting `withdrawalAutomationEnabled` AND all three thresholds to a positive value — any Series left at the defaults is never touched.
+> **Product withdrawal** (BRD C.10.5) — a Series opts in with `withdrawalAutomationEnabled` and three limits above 0. An item qualifies when at least `withdrawalMinStoreCount` dealers have had it on display for `withdrawalMinDisplayMonths` months AND its retail invoice sales over 12 months are below `withdrawalMinAnnualSalesBoxes`. The daily job `dms_erp.catalog.withdrawal_api.evaluate_product_withdrawals` only notifies Management. `GET withdrawal_api.withdrawal_review` returns `{candidates, removals, canConfirm}`; `POST withdrawal_api.confirm_withdrawal(item, next_status)` (Management) moves one item one step (Active → Partially Discontinued → Factory Discontinued → Display Removal Pending, never Pulled Back) and returns the displays to pull back and suggested alternates.
 
 #### GET `dms_erp.catalog.series_api.list_series`
 
@@ -813,7 +813,7 @@ BRD C.1.1's central master concept: a Series carries a supplier, tile attributes
     "size": "600x600mm", "thickness": "9mm", "finish": "Glossy",
     "piecesPerBox": 4, "sqftPerBox": 17.44, "weightPerBoxKg": 32,
     "bulkQtyThreshold": 200, "retailQtyThreshold": 50,
-    "withdrawalAutomationEnabled": false, "withdrawalNoSaleDaysThreshold": null,
+    "withdrawalAutomationEnabled": false, "withdrawalMinDisplayMonths": null,
     "withdrawalMinStoreCount": null, "withdrawalMinAnnualSalesBoxes": null,
     "priceListRates": [{"priceList": "Standard Selling", "rate": 560}]
   }],
@@ -838,7 +838,7 @@ BRD C.1.1's central master concept: a Series carries a supplier, tile attributes
 | `pieces_per_box, sqft_per_box, weight_per_box_kg` | number | default 0 |  |
 | `bulk_qty_threshold, retail_qty_threshold` | int | default 0 |  |
 | `withdrawal_automation_enabled` | bool | default false | opt this series into the withdrawal-automation job — see the note above |
-| `withdrawal_no_sale_days_threshold, withdrawal_min_store_count, withdrawal_min_annual_sales_boxes` | int | default 0 | all three must be positive for the job to act on this series |
+| `withdrawal_min_display_months, withdrawal_min_store_count, withdrawal_min_annual_sales_boxes` | int | default 0 | all three must be positive for the job to act on this series |
 | `price_list_rates` | array | optional | `[{price_list, rate}, ...]` |
 
 **Response**: same shape as `get_series`.
@@ -851,7 +851,7 @@ BRD C.1.1's central master concept: a Series carries a supplier, tile attributes
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `series` | string | required | Series name |
-| `patch` | object | required | keys: supplier, size, thickness, finish, piecesPerBox, sqftPerBox, weightPerBoxKg, bulkQtyThreshold, retailQtyThreshold, withdrawalAutomationEnabled, withdrawalNoSaleDaysThreshold, withdrawalMinStoreCount, withdrawalMinAnnualSalesBoxes, priceListRates |
+| `patch` | object | required | keys: supplier, size, thickness, finish, piecesPerBox, sqftPerBox, weightPerBoxKg, bulkQtyThreshold, retailQtyThreshold, withdrawalAutomationEnabled, withdrawalMinDisplayMonths, withdrawalMinStoreCount, withdrawalMinAnnualSalesBoxes, priceListRates |
 
 **Response**: same shape as `get_series`.
 
@@ -942,7 +942,7 @@ Item Price Proposal (custom doctype, holds the audit trail) publishes to native 
 | `item` | string | required |  |
 | `final_price` | number | required |  |
 | `reason` | string | optional |  |
-| `price_list` | string | optional | one of "Standard Dealer", "Dealer", "Master Dealer"; defaults to "Dealer". Anything else is rejected and nothing is written. |
+| `price_list` | string | optional | one of "Standard Dealer", "Dealer", "Master Dealer", "MRP"; defaults to "Dealer". "MRP" behaves like the other non-Dealer lists. Anything else is rejected and nothing is written. |
 
 **Response**
 
@@ -3326,7 +3326,7 @@ Beyond consignment-linked Unloading Charge above: labourers tracked directly (BR
 
 #### POST `dms_erp.finance.labour_api.add_attendance_day`
 
-**Add an attendance day** — Recomputes amountDue from every Present day in the table.
+**Add an attendance day** — One line per date and `shift` (`Day` default, or `Night`). Recomputes amountDue from every Present day in the table.
 
 **Params**
 
