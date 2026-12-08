@@ -14,6 +14,7 @@ Idempotent and safe to re-run on every `bench migrate`, same as every other
 setup_* module -- add_permission() itself no-ops a grant that's already set.
 """
 
+import frappe
 from frappe.permissions import add_permission, update_permission_property
 
 # (doctype, role) -> ptypes to grant. Mirrors CATALOG_WRITE_ROLES (catalog/api.py),
@@ -43,7 +44,35 @@ QUOTATION_REVIEW_ROLES = ["Accounts User", "Accounts Manager"]
 QUOTATION_REVIEW_PTYPES = ["read", "write", "create", "submit", "print"]
 
 
+# ERPNext refuses to build a quotation, sales order or purchase order for a user who may not see the
+# party's ledger account (accounts.party.get_party_account), and a Tally-migrated site gives nearly
+# every dealer and supplier their own. "select" passes that check and lets a Link field name the
+# account, without opening it or its balance.
+ACCOUNT_SELECT_ROLES = ["DMS Sales", "DMS Purchase", "DMS Management"]
+
+
+# Roles that have to look something up but have no business changing it: sales staff pick items onto
+# quotations and orders, while the item master stays with purchase.
+READ_ONLY_GRANTS: dict[str, list[str]] = {"Item": ["DMS Sales"]}
+
+
+def _grant_only(doctype, role, ptype):
+	"""One right and nothing else. A rule already there is left as it is: somebody may have
+	widened it on purpose."""
+	if frappe.db.exists("Custom DocPerm", {"parent": doctype, "role": role, "permlevel": 0}):
+		return
+	add_permission(doctype, role, ptype=ptype)
+	# A new rule starts with read and export on.
+	for other in {"read", "export"} - {ptype}:
+		update_permission_property(doctype, role, 0, other, 0)
+
+
 def setup_permissions():
+	for role in ACCOUNT_SELECT_ROLES:
+		_grant_only("Account", role, "select")
+	for doctype, roles in READ_ONLY_GRANTS.items():
+		for role in roles:
+			_grant_only(doctype, role, "read")
 	for doctype, roles in GRANTS.items():
 		for role in roles:
 			add_permission(doctype, role, ptype="read")

@@ -78,6 +78,16 @@ CUSTOM_FIELDS = {
 			"insert_after": "custom_reorder_plan",
 		},
 		{
+			"fieldname": "custom_reorder_draft",
+			"fieldtype": "Check",
+			"label": "Reorder Draft",
+			"description": "Set on a draft made from reorder suggestions: further urgent items of the same supplier are added to it.",
+			"read_only": 1,
+			"no_copy": 1,
+			"print_hide": 1,
+			"insert_after": "custom_raise_requirement",
+		},
+		{
 			"fieldname": "custom_drop_ship_sales_order",
 			"fieldtype": "Link",
 			"options": "Sales Order",

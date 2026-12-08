@@ -28,7 +28,7 @@ carry pre-configured price_list_rates.
 
 import frappe
 from frappe import _
-from frappe.utils import now_datetime, nowdate
+from frappe.utils import flt, now_datetime, nowdate
 
 from dms_erp.pagination import clamp
 from dms_erp.pricing.dealer_classification import DEALER_CLASSIFICATION_MASTER, DEALER_CLASSIFICATION_STANDARD
@@ -331,6 +331,11 @@ def save_cost_inputs(
 	insurance_pct: float | None = None,
 ):
 	_assert_can_manage_pricing()
+	# A negative cost lowers the landing cost, and with it the price proposed to dealers. Margin may be
+	# negative: clearance stock is sold below cost.
+	costs = (purchase_cost, freight, loading, insurance_pct, handling, other_costs)
+	if any(flt(value) < 0 for value in costs):
+		frappe.throw(_("Costs and charges can't be negative."), frappe.ValidationError)
 
 	# Upsert, not update-only: every Tally-migrated item (all of them, on a migrated
 	# site) has live Item Prices but no proposal, because proposals were only ever

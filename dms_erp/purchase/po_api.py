@@ -19,6 +19,7 @@ from frappe.utils import add_days, cint, getdate, today
 from dms_erp.catalog.utils import SQFT_TO_SQM, item_default_supplier, item_weight_per_box_kg
 from dms_erp.loaded import Loaded, fetch_rows
 from dms_erp.pagination import clamp, date_range_filter
+from dms_erp.purchase.rates import can_see_rates, fill_missing_rates
 from dms_erp.qr_utils import qr_data_uri
 from dms_erp.warehouse.allocation_api import _BOX_STICKER_CSS
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
@@ -44,7 +45,10 @@ def _serialize_line(row) -> dict:
 	pieces_per_box = item.custom_pieces_per_box
 	sqft_per_box = item.custom_sqft_per_box
 	sqm_per_box = round(sqft_per_box * SQFT_TO_SQM, 4) if sqft_per_box is not None else None
+	# Absent, not zero, for roles that may open an order but not see what it costs.
+	cost = {"rate": row.rate or 0, "amount": row.amount or 0} if can_see_rates() else {}
 	return {
+		**cost,
 		"id": row.name,
 		"itemCode": row.item_code,
 		"itemName": item.item_name,
@@ -124,7 +128,7 @@ _PO_FIELDS = [
 	"custom_payment_status",
 	"custom_paid_on",
 ]
-_PO_ITEM_FIELDS = ["parent", "name", "item_code", "qty", "custom_ready_qty", "received_qty", "delivered_by_supplier"]
+_PO_ITEM_FIELDS = ["parent", "name", "item_code", "qty", "rate", "amount", "custom_ready_qty", "received_qty", "delivered_by_supplier"]
 
 
 def _purchase_orders_by_name(names: list[str]) -> list[Loaded]:
@@ -218,6 +222,8 @@ def _po_lines(lines: list[dict], expected_ready_date) -> list[dict]:
 				"schedule_date": line_ready_date,
 				"weight_per_unit": item_weight_per_box_kg(line_item) or 0,
 				"weight_uom": "Kg",
+				# Only when the caller typed one; otherwise fill_missing_rates suggests it.
+				**({"rate": float(line["rate"])} if float(line.get("rate") or 0) > 0 else {}),
 				# Set when ordering against a purchase requirement; ERPNext checks the pair matches.
 				**{k: line[k] for k in ("material_request", "material_request_item") if line.get(k)},
 			}
@@ -294,7 +300,13 @@ def update_draft_purchase_order(po: str, lines: list[dict], expected_ready_date,
 		if matches:
 			row = matches.pop(0)
 			row.qty, row.schedule_date = line["qty"], line["schedule_date"]
+			if line.get("rate"):
+				row.rate = line["rate"]
+			elif not row.rate:
+				fill_missing_rates([line], supplier)
+				row.rate = line.get("rate") or 0
 		else:
+			fill_missing_rates([line], supplier)
 			row = doc.append("items", line)
 		rows.append(row)
 	doc.set("items", rows)
@@ -304,6 +316,8 @@ def update_draft_purchase_order(po: str, lines: list[dict], expected_ready_date,
 	doc.custom_remarks = remarks
 	# Rebuilt from the new total; the saved one still adds up to the old amount.
 	doc.set("payment_schedule", [])
+	# The caller's role is already checked; without this ERPNext asks for rights on the supplier's address.
+	doc.flags.ignore_permissions = True
 	doc.run_method("set_missing_values")
 	doc.run_method("calculate_taxes_and_totals")
 	doc.save(ignore_permissions=True)
@@ -381,6 +395,8 @@ def create_purchase_order(
 			),
 			frappe.ValidationError,
 		)
+
+	fill_missing_rates(po_lines, supplier)
 
 	customer_billing_address = None
 	customer_shipping_address = None
@@ -517,7 +533,7 @@ def _notify_ready(doc, row, ready_qty: float):
 def line_progress(line: str):
 	row = frappe.get_doc("Purchase Order Item", line)
 	planned_qty = frappe.db.sql(
-		"select coalesce(sum(boxes), 0) from `tabInward Truck` where purchase_order_item=%s", (line,)
+		"select coalesce(sum(boxes), 0) from `tabInward Truck Item` where purchase_order_item=%s", (line,)
 	)[0][0]
 	received_qty = row.received_qty or 0
 	ready_qty = row.custom_ready_qty or 0
@@ -684,7 +700,7 @@ def remaining_ready_qty_for_line(
 	if ready_qty is None:
 		ready_qty = frappe.db.get_value("Purchase Order Item", po_item, "custom_ready_qty", for_update=True) or 0
 
-	booked = frappe.db.sql("select coalesce(sum(boxes), 0) from `tabInward Truck` where purchase_order_item=%s", (po_item,))[0][0]
+	booked = frappe.db.sql("select coalesce(sum(boxes), 0) from `tabInward Truck Item` where purchase_order_item=%s", (po_item,))[0][0]
 
 	reserved_pickup_run = frappe.db.sql(
 		"""
@@ -710,7 +726,9 @@ def remaining_ready_qty_for_line(
 	# boxes are already here, so no more than what is still outstanding can be collected.
 	ordered, received = frappe.db.get_value("Purchase Order Item", po_item, ["qty", "received_qty"]) or (0, 0)
 	on_the_way = frappe.db.sql(
-		"select coalesce(sum(boxes), 0) from `tabInward Truck` where purchase_order_item=%s and ifnull(allocation_slip, '') = ''",
+		"""select coalesce(sum(i.boxes), 0) from `tabInward Truck Item` i
+		inner join `tabInward Truck` t on t.name = i.parent
+		where i.purchase_order_item=%s and ifnull(t.allocation_slip, '') = ''""",
 		(po_item,),
 	)[0][0]
 	outstanding = (ordered or 0) - (received or 0) - on_the_way - reserved_pickup_run - reserved_route_plan

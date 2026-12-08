@@ -294,9 +294,9 @@ read.
 | `stock_api.list_stock` | optional `bay`/`item` filters; live aggregate over Stock Ledger Entry, not a stored table |
 | `stock_api.suggest_bays` | category/free-capacity scoring, ported from the frontend's `suggestBays` |
 | `stock_api.validate_allocation` | error/warning issues for a proposed bay+qty+category, ported from `validateAllocation` |
-| `inward_api.list_trucks` / `add_truck` / `advance_truck` | truck gate queue; write-restricted; `list_trucks` is paginated (`limit`/`offset`, `{items, total}`) |
+| `inward_api.list_trucks` / `get_truck` / `add_truck` / `advance_truck` | truck gate queue; write-restricted; `list_trucks` is paginated (`limit`/`offset`, `{items, total}`) |
 | `allocation_api.list_allocations` / `get_allocation` | paginated (`limit`/`offset`, `{items, total}`); optional `inward_truck`/`status`/`item` filters |
-| `allocation_api.create_allocation` | write-restricted; posts and submits a native Purchase Receipt — the actual stock-effecting event; optional `weight_per_box_kg` (saved on the batch), `supplier_invoice_no` / `supplier_invoice_date` (on the receipt) |
+| `allocation_api.create_allocation` | write-restricted; one slip for one supplier, any number of items (`items`); posts and submits a native Purchase Receipt — the actual stock-effecting event; optional `weight_per_box_kg` (saved on the batch), `supplier_invoice_no` / `supplier_invoice_date` (on the receipt) |
 | `allocation_api.suggest_batch_weight` | `item`, optional `exclude_batch`; the last received batch's weight per box plus the item's standard weight (BRD C.6.1 pre-fill) |
 | `allocation_api.mark_allocation_printed` / `confirm_putaway` | write-restricted; `confirm_putaway` does not move stock again |
 | `allocation_api.resolve_scan` | read-only; same `PI-BAY|`/`PI-ITEM|` code format as the frontend, plus bare-code lookup |
@@ -315,6 +315,8 @@ can read.
 | `po_api.create_purchase_order` | write-restricted; `lines` for several items (or `item`/`ordered_qty` for one); submits unless `submit` is false |
 | `po_api.update_draft_purchase_order` / `submit_draft_purchase_order` / `delete_draft_purchase_order` | write-restricted; plain drafts only. Amendment drafts are refused, so their approval can't be skipped |
 | `po_api.set_line_ready` | write-restricted; clamps to `[0, orderedQty]` |
+| `rates.get_purchase_rates` | Purchase, Management, Finance; suggested rate and its source per item (`items`, optional `supplier`). Order lines take an optional `rate`, and carry `rate` / `amount` back for those roles |
+| `rates.unpriced_inward_items` | warehouse roles; which of `items` a put-away would receive at zero (`inward_truck`, `supplier` optional) |
 | `po_api.line_progress` | `plannedQty` from linked Inward Trucks, `receivedQty` from ERPNext's native `received_qty` |
 | `reorder_drafts.open_reorder_draft` | write-restricted; the draft PO to review for a Critical / High item (`item`), made if missing; `po` null when no supplier is known. A job every 5 minutes drafts items as they turn urgent, once per shortage |
 | `reorder_api.reorder_suggestions` | read-only; real stock/safety-stock signal today, zeroed demand signals pending Phase 5 |

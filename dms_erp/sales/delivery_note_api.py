@@ -12,6 +12,7 @@ from frappe import _
 from dms_erp.catalog.box_qty import item_units, total_text
 from dms_erp.catalog.utils import item_images, item_weight_per_box_kg
 from dms_erp.pagination import clamp
+from dms_erp.sales.order_api import ORDER_WRITE_ROLES
 
 DELIVERY_NOTE_READ_ROLES = {"DMS Sales", "DMS Warehouse", "DMS Management", "DMS Finance", "System Manager"}
 # docstatus 1 is the normal case; 2 is a cancelled note, kept visible so a reversed dispatch
@@ -204,6 +205,8 @@ def get_delivery_note(delivery_note: str):
 	return {
 		**_serialize_row(doc, total_text((row.item_code, row.stock_qty) for row in doc.items)),
 		"salesOrders": orders,
+		# Whether this person may raise a sales invoice, so the button isn't offered to others.
+		"canInvoice": bool(set(frappe.get_roles(frappe.session.user)) & ORDER_WRITE_ROLES),
 		# Only the first five; the rest come from delivery_note_invoices ("Show more").
 		"invoices": invoices[:5],
 		"invoiceTotal": len(invoices),

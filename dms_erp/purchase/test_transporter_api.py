@@ -55,7 +55,11 @@ class TestTransporterApi(FrappeTestCase):
 
 	def test_invalid_capacity_rejected(self):
 		with self.assertRaises(frappe.ValidationError):
-			transporter_api.create_transporter(transporter_name="Test Transporter E", vehicles=[self._vehicle(capacity_tonnes=0)])
+			transporter_api.create_transporter(transporter_name="Test Transporter E", vehicles=[self._vehicle(capacity_tonnes=-1)])
+
+	def test_capacity_may_be_left_empty(self):
+		t = transporter_api.create_transporter(transporter_name="Test Transporter F", vehicles=[self._vehicle(capacity_tonnes=None)])
+		self.assertEqual(t["vehicles"][0]["capacityTonnes"], 0)
 
 	def test_invalid_mode_rejected(self):
 		# mode is a Select field -- Frappe's own doc.insert() validation rejects an

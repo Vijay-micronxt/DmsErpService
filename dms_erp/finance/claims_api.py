@@ -91,12 +91,8 @@ def _stock_entry_snapshot(stock_entry: str | None) -> dict:
 def _supplier_from_stock_entry(stock_entry: str) -> str | None:
 	"""Best-effort trace back to the originating Bay Allocation's Purchase
 	Receipt, then that receipt's own native supplier field -- Bay Allocation
-	itself has no supplier field of its own (a real, pre-existing bug: this
-	used to query one that doesn't exist, "Bay Allocation" has only item/
-	batch_no/purchase_order/purchase_receipt, confirmed via bay_allocation.
-	json -- it would have thrown OperationalError the moment it ever actually
-	matched a row). None (not a throw) when it can't be traced; accumulation
-	just won't group that claim."""
+	itself has no supplier field of its own. None (not a throw) when it can't
+	be traced; accumulation just won't group that claim."""
 	purchase_receipt = _purchase_receipt_from_stock_entry(stock_entry)
 	if not purchase_receipt:
 		return None
@@ -109,7 +105,10 @@ def _purchase_receipt_from_stock_entry(stock_entry: str) -> str | None:
 	ref" on the Claim Voucher). None when it can't be traced -- a claim with no
 	receipt reference is still valid, just not traceable to a specific receipt."""
 	row = frappe.get_doc("Stock Entry", stock_entry).items[0]
-	return frappe.db.get_value("Bay Allocation", {"item": row.item_code, "batch_no": row.batch_no}, "purchase_receipt")
+	allocation = frappe.db.get_value(
+		"Bay Allocation Line", {"item": row.item_code, "batch_no": row.batch_no, "parenttype": "Bay Allocation"}, "parent"
+	)
+	return frappe.db.get_value("Bay Allocation", allocation, "purchase_receipt") if allocation else None
 
 
 def _supplier_invoice_ref(purchase_receipt: str | None) -> dict:

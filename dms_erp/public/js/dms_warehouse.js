@@ -40,10 +40,12 @@ frappe.provide("dms_erp.warehouse");
 	// ---- Receive stock into bays (staff app: Bay Allocation) --------------------------------------
 
 	wh.receive_stock = (preset = {}, on_done) => {
-		const lines = [];
+		// One row per item per bay. An item split over two bays is two rows.
+		const rows = [];
+		let truck_rows = [];
 		const d = new frappe.ui.Dialog({
 			title: __("Receive Stock into Bays"),
-			size: "large",
+			size: "extra-large",
 			fields: [
 				{
 					fieldname: "inward_truck",
@@ -54,32 +56,29 @@ frappe.provide("dms_erp.warehouse");
 					onchange: () => fill_from_truck(),
 				},
 				{ fieldname: "supplier", fieldtype: "Link", options: "Supplier", label: __("Supplier"), reqd: 1 },
-				{ fieldname: "item", fieldtype: "Link", options: "Item", label: __("Item"), reqd: 1, onchange: () => show_weight() },
-				{ fieldname: "batch_no", fieldtype: "Data", label: __("Batch No"), reqd: 1, onchange: () => show_weight() },
 				{ fieldtype: "Column Break" },
-				{ fieldname: "total_qty", fieldtype: "Float", label: __("Boxes Received"), reqd: 1 },
-				{ fieldname: "weight_per_box_kg", fieldtype: "Float", label: __("Batch Weight per Box (kg)") },
 				{ fieldname: "supplier_invoice_no", fieldtype: "Data", label: __("Supplier Invoice No") },
 				{ fieldname: "supplier_invoice_date", fieldtype: "Date", label: __("Supplier Invoice Date") },
-				{ fieldtype: "Section Break", label: __("Bays") },
+				{ fieldtype: "Section Break", label: __("Items and Bays") },
 				{ fieldname: "suggest", fieldtype: "Button", label: __("Suggest Bays"), click: () => suggest() },
-				{ fieldname: "suggestions", fieldtype: "HTML" },
 				{
-					fieldname: "lines",
+					fieldname: "rows",
 					fieldtype: "Table",
-					label: __("Put into"),
+					label: __("Received"),
+					description: __("To split an item over two bays, add a row with the same item."),
 					in_place_edit: true,
-					data: lines,
-					get_data: () => lines,
+					data: rows,
+					get_data: () => rows,
 					fields: [
-						{ fieldname: "bay", fieldtype: "Link", options: "Warehouse", label: __("Bay"), in_list_view: 1, reqd: 1, get_query: bayQuery },
-						{ fieldname: "qty", fieldtype: "Float", label: __("Boxes"), in_list_view: 1, reqd: 1 },
+						{ fieldname: "item", fieldtype: "Link", options: "Item", label: __("Item"), in_list_view: 1, reqd: 1, columns: 2 },
+						{ fieldname: "batch_no", fieldtype: "Data", label: __("Batch No"), in_list_view: 1, columns: 2 },
+						{ fieldname: "bay", fieldtype: "Link", options: "Warehouse", label: __("Bay"), in_list_view: 1, get_query: bayQuery, columns: 2 },
+						{ fieldname: "qty", fieldtype: "Float", label: __("Boxes"), in_list_view: 1, columns: 1 },
+						{ fieldname: "shortage_qty", fieldtype: "Float", label: __("Short"), in_list_view: 1, columns: 1 },
+						{ fieldname: "damaged_qty", fieldtype: "Float", label: __("Damaged"), in_list_view: 1, columns: 1 },
+						{ fieldname: "weight_per_box_kg", fieldtype: "Float", label: __("Batch kg/Box"), in_list_view: 1, columns: 1 },
 					],
 				},
-				{ fieldtype: "Section Break", label: __("Shortage or Damage"), collapsible: 1 },
-				{ fieldname: "shortage_qty", fieldtype: "Float", label: __("Boxes Short") },
-				{ fieldname: "damaged_qty", fieldtype: "Float", label: __("Boxes Damaged") },
-				{ fieldtype: "Column Break" },
 				{
 					fieldname: "responsibility",
 					fieldtype: "Select",
@@ -92,73 +91,82 @@ frappe.provide("dms_erp.warehouse");
 			primary_action: () => submit(),
 		});
 
+		const redraw = () => {
+			rows.forEach((row, i) => (row.idx = i + 1));
+			d.fields_dict.rows.grid.refresh();
+		};
+
 		async function fill_from_truck() {
 			const name = d.get_value("inward_truck");
 			if (!name) return;
 			const truck = await frappe.db.get_doc("Inward Truck", name);
-			await d.set_values({
-				supplier: truck.supplier,
-				item: truck.item,
-				total_qty: truck.boxes,
-				batch_no: truck.batch_no || d.get_value("batch_no"),
-			});
+			truck_rows = truck.items;
+			rows.splice(
+				0,
+				rows.length,
+				...truck.items.map((i) => ({ truck_item: i.name, item: i.item, batch_no: i.batch_no, qty: i.boxes }))
+			);
+			redraw();
+			await d.set_value("supplier", truck.supplier);
 		}
 
-		async function show_weight() {
-			const item = d.get_value("item");
-			if (!item) return;
-			const hint = await wh.read("allocation_api.suggest_batch_weight", { item, exclude_batch: d.get_value("batch_no") });
-			const text = hint.lastBatchWeightPerBoxKg
-				? __("Last batch {0}: {1} kg", [esc(hint.lastBatch), hint.lastBatchWeightPerBoxKg])
-				: hint.standardWeightPerBoxKg
-					? __("Item standard: {0} kg", [hint.standardWeightPerBoxKg])
-					: "";
-			d.set_df_property("weight_per_box_kg", "description", text);
-		}
-
-		const remaining = () =>
-			(d.get_value("total_qty") || 0) - lines.reduce((sum, row) => sum + (Number(row.qty) || 0), 0);
-
-		async function item_group() {
-			const { message } = await frappe.db.get_value("Item", d.get_value("item"), "item_group");
-			return message.item_group;
-		}
+		const group_of = async (item) => (await frappe.db.get_value("Item", item, "item_group")).message.item_group;
 
 		async function suggest() {
-			const item = d.get_value("item");
-			const qty = d.get_value("total_qty");
-			if (!item || !qty) return frappe.msgprint(__("Enter the item and the boxes received first."));
-			const found = await wh.read("stock_api.suggest_bays", { category: await item_group(), qty });
-			const rows = [...found.main, ...found.buffer];
-			const $box = d.fields_dict.suggestions.$wrapper;
-			if (!rows.length) return $box.html(`<p class="text-muted">${__("No bay has free space for this.")}</p>`);
-			$box.html(
-				`<table class="table table-bordered table-condensed">${rows
-					.map(
-						(s, i) => `<tr><td><b>${esc(s.bay.code)}</b></td><td>${esc(s.bay.type)}</td><td>${esc(s.reason)}</td>
-						<td class="text-right">${esc(s.free)} ${__("free")}</td>
-						<td class="text-right"><button type="button" class="btn btn-xs btn-default" data-i="${i}">${__("Use")}</button></td></tr>`
-					)
-					.join("")}</table>`
-			);
-			$box.find("button").on("click", function () {
-				const s = rows[$(this).data("i")];
-				const left = remaining();
-				if (left <= 0) return frappe.show_alert(__("All boxes are already placed."));
-				lines.push({ bay: s.bay.id, qty: Math.min(left, s.free), idx: lines.length + 1 });
-				d.fields_dict.lines.grid.refresh();
-			});
+			const open = rows.filter((row) => row.item && row.qty && !row.bay);
+			if (!open.length) return frappe.msgprint(__("Every row with boxes already has a bay."));
+			// Free space already promised to earlier rows of this receipt.
+			const used = {};
+			for (const row of rows) if (row.bay) used[row.bay] = (used[row.bay] || 0) + (Number(row.qty) || 0);
+			const unplaced = [];
+			for (const row of open) {
+				const found = await wh.read("stock_api.suggest_bays", { category: await group_of(row.item), qty: row.qty });
+				const fit = [...found.main, ...found.buffer].find((s) => s.free - (used[s.bay.id] || 0) >= row.qty);
+				if (!fit) {
+					unplaced.push(esc(row.item));
+					continue;
+				}
+				row.bay = fit.bay.id;
+				used[fit.bay.id] = (used[fit.bay.id] || 0) + row.qty;
+			}
+			redraw();
+			if (unplaced.length) frappe.msgprint(__("No single bay has room for: {0}. Split it over two rows.", [unplaced.join(", ")]));
+		}
+
+		// Rows of the same item on the truck are one entry, with one bay line each.
+		function entries_of(filled, codes) {
+			const entries = new Map();
+			for (const row of filled) {
+				const on_truck = row.truck_item || truck_rows.find((t) => t.item === row.item)?.name;
+				const key = on_truck || `${row.item}|${row.batch_no || ""}`;
+				const entry = entries.get(key) || {
+					item: row.item,
+					truck_item: on_truck,
+					shortage_qty: 0,
+					damaged_qty: 0,
+					lines: [],
+				};
+				entry.batch_no = entry.batch_no || row.batch_no;
+				entry.weight_per_box_kg = entry.weight_per_box_kg || row.weight_per_box_kg || undefined;
+				entry.shortage_qty += Number(row.shortage_qty) || 0;
+				entry.damaged_qty += Number(row.damaged_qty) || 0;
+				if (row.bay && row.qty) entry.lines.push({ bay: codes[row.bay], qty: row.qty });
+				entries.set(key, entry);
+			}
+			return [...entries.values()];
 		}
 
 		async function submit() {
 			const values = d.get_values();
 			if (!values) return;
-			const rows = lines.filter((row) => row.bay && row.qty);
-			if (!rows.length) return frappe.msgprint(__("Add at least one bay."));
-			const codes = await wh.bay_codes(rows.map((row) => row.bay));
-			const category = await item_group();
+			const filled = rows.filter((row) => row.item);
+			if (filled.some((row) => row.qty && !row.bay)) return frappe.msgprint(__("Choose a bay for every row with boxes."));
+			const placed = filled.filter((row) => row.bay && row.qty);
+			if (!placed.length) return frappe.msgprint(__("Add at least one bay."));
+			const codes = await wh.bay_codes(placed.map((row) => row.bay));
 			const warnings = [];
-			for (const row of rows) {
+			for (const row of placed) {
+				const category = await group_of(row.item);
 				const issues = await wh.read("stock_api.validate_allocation", { bay: codes[row.bay], qty: row.qty, category });
 				warnings.push(...issues.filter((i) => i.level === "warning").map((i) => esc(i.message)));
 			}
@@ -166,10 +174,12 @@ frappe.provide("dms_erp.warehouse");
 				d.disable_primary_action();
 				try {
 					const saved = await wh.write("allocation_api.create_allocation", {
-						...values,
-						suggestions: undefined,
-						suggest: undefined,
-						lines: rows.map((row) => ({ bay: codes[row.bay], qty: row.qty })),
+						inward_truck: values.inward_truck,
+						supplier: values.supplier,
+						supplier_invoice_no: values.supplier_invoice_no,
+						supplier_invoice_date: values.supplier_invoice_date,
+						responsibility: values.responsibility,
+						items: entries_of(filled, codes),
 					});
 					d.hide();
 					frappe.show_alert({

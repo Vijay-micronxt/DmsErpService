@@ -180,6 +180,20 @@ class TestQuotationApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			self._create_quotation(dealer=self.dealer, lines=[{"item": self.priced_item, "qty": 10}], markup_pct=10, channel="Wholesale")
 
+	def test_changing_the_dealer_of_a_draft_keeps_its_lines(self):
+		other = make_dealer("Quotation Other Dealer")
+		billing, _shipping = make_dealer_addresses(other)
+		draft = self._create_quotation(
+			lines=[{"item": self.priced_item, "qty": 10}], markup_pct=0, save_as_draft=True
+		)
+		lines = [{"item": line["itemCode"], "qty": line["qty"]} for line in draft["lines"]]
+
+		moved = quotation_api.update_draft_quotation(draft["id"], lines=lines, markup_pct=0, dealer=other)
+
+		self.assertEqual(moved["dealerId"], other)
+		self.assertEqual([line["itemCode"] for line in moved["lines"]], [line["item"] for line in lines])
+		self.assertEqual(frappe.db.get_value("Quotation", draft["id"], ["party_name", "customer_address"]), (other, billing))
+
 	def test_create_quotation_auto_classifies_bulk_from_the_dealers_type(self):
 		bulk_dealer = make_dealer("Quotation Bulk-Type Dealer")
 		dealer_catalog_api.set_product_visibility(bulk_dealer, self.priced_item, True)

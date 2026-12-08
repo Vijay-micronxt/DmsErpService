@@ -54,7 +54,7 @@ CUSTOM_FIELDS = {
 		},
 	],
 	"Delivery Note": [
-		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges"},
+		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges", "print_hide": 1},
 	],
 	"Payment Terms Template": [
 		{
@@ -78,6 +78,8 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Currency",
 			"label": "Freight",
 			"description": "Before GST. Added to the taxes table as a charge, with GST on it.",
+			# The charge row already prints it, among the taxes.
+			"print_hide": 1,
 			"insert_after": "custom_markup_pct",
 		},
 		{
@@ -100,7 +102,7 @@ CUSTOM_FIELDS = {
 		},
 	],
 	"Sales Order": [
-		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges"},
+		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges", "print_hide": 1},
 		{"fieldname": "custom_delivery_pincode", "fieldtype": "Data", "label": "Delivery Pincode", "insert_after": "custom_freight"},
 		{
 			"fieldname": "dms_fulfillment_section",
@@ -294,7 +296,7 @@ CUSTOM_FIELDS = {
 		},
 	],
 	"Sales Invoice": [
-		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges"},
+		{"fieldname": "custom_freight", "fieldtype": "Currency", "label": "Freight", "description": "Before GST.", "insert_after": "taxes_and_charges", "print_hide": 1},
 		{
 			"fieldname": "custom_order_channel",
 			"fieldtype": "Link",

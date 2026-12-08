@@ -77,10 +77,20 @@ class TestInward(FrappeTestCase):
 		frappe.get_doc({"doctype": "Batch", "batch_id": "INWARD-WEIGHT-BATCH", "item": self.item, "custom_batch_weight_kg": 31.5}).insert(
 			ignore_permissions=True
 		)
-		frappe.db.set_value("Inward Truck", truck["id"], "batch_no", "INWARD-WEIGHT-BATCH")
+		frappe.db.set_value("Inward Truck Item", truck["items"][0]["id"], "batch_no", "INWARD-WEIGHT-BATCH")
 
 		refetched = inward_api.list_trucks(search=truck["lr"])["items"][0]
 		self.assertEqual(refetched["weightPerBoxKg"], 31.5)
+
+	def test_lr_vehicle_and_arrival_can_be_entered_later(self):
+		truck = inward_api.add_truck(supplier=self.supplier, item=self.item, boxes=10)
+		updated = inward_api.update_truck_details(truck["id"], "LR-LATE-1", "KA01AB1234", "2026-09-05 10:00:00")
+		self.assertEqual(updated["lr"], "LR-LATE-1")
+		self.assertEqual(updated["vehicle"], "KA01AB1234")
+		# Left out keeps; blank clears the optional ones, never the LR.
+		self.assertEqual(inward_api.update_truck_details(truck["id"], eta="")["vehicle"], "KA01AB1234")
+		with self.assertRaises(frappe.ValidationError):
+			inward_api.update_truck_details(truck["id"], lr_number=" ")
 
 	def test_advance_truck_follows_flow(self):
 		truck = inward_api.add_truck(supplier=self.supplier, item=self.item, boxes=200)

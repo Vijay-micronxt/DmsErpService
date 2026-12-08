@@ -53,12 +53,11 @@
    "reqd": 1
   },
   {
-   "description": "The load the vehicle can carry, in tonnes (for example 43.5, 40.5 or 31). For reference.",
+   "description": "The load the vehicle can carry, in tonnes (for example 43.5, 40.5 or 31). Leave empty if not known: no overload check is made then.",
    "fieldname": "capacity_tonnes",
    "fieldtype": "Float",
    "in_list_view": 1,
-   "label": "Capacity (Tonnes)",
-   "reqd": 1
+   "label": "Capacity (Tonnes)"
   },
   {
    "fieldname": "column_break_1",
@@ -120,7 +119,7 @@
  "index_web_pages_for_search": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-09-25 00:00:00.000000",
+ "modified": "2026-12-08 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "Transporter Vehicle",

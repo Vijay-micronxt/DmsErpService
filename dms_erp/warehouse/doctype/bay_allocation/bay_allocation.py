@@ -37,8 +37,6 @@ class BayAllocation(Document):
 
 def _placement(doc) -> tuple:
 	return (
-		doc.item,
-		doc.batch_no,
 		flt(doc.total_qty, 6),
-		tuple(sorted((row.bay, flt(row.qty, 6)) for row in doc.lines)),
+		tuple(sorted((row.item, row.batch_no, row.bay, flt(row.qty, 6)) for row in doc.lines)),
 	)

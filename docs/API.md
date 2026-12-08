@@ -2212,19 +2212,20 @@ A live aggregate over native Stock Ledger Entry, grouped by item+bay+batch — n
 
 #### POST `dms_erp.warehouse.allocation_api.create_allocation`
 
-**Create allocation** — Warehouse/Management only. Posts and submits a native Purchase Receipt (one row per bay split) — that's the real stock-effecting event, not a bespoke ledger.
+**Create allocation** — Warehouse/Management only. One slip for one supplier's delivery, any number of items. Posts and submits one native Purchase Receipt (one row per item per bay) — that's the real stock-effecting event, not a bespoke ledger.
 
 **Params**
 
 | Param | Type | Required | Notes |
 |---|---|---|---|
-| `item` | string | required |  |
-| `batch_no` | string | required |  |
-| `total_qty` | number | required |  |
-| `lines` | array | required | [{ bay: bay code, qty }], must sum to total_qty |
+| `items` | array | required for several items | `[{ item, truck_item?, batch_no?, total_qty?, weight_per_box_kg?, shortage_qty?, damaged_qty?, lines: [{ bay: bay code, qty }] }]`. With `inward_truck`, every truck item must be listed; an item may have no `lines` only when it is entered as short or damaged |
+| `item`, `batch_no`, `total_qty`, `lines`, `weight_per_box_kg`, `shortage_qty`, `damaged_qty` | | the one-item form, used when `items` is not sent | `lines` must sum to `total_qty` |
 | `inward_truck` | string | optional |  |
 | `supplier` | string | optional, required if no inward_truck |  |
-| `weight_per_box_kg` | number | optional | this Batch's actual weight (BRD C.1.3/C.6.1) — defaults to the Item's own standard weight when omitted. Only meaningful the first time this `batch_no` is created; a repeat call with an existing batch_no is a no-op on this field. |
+| `responsibility` | string | required for a shortage or damage | `Factory`, `Driver` or `Absorbed`; one claim covers all items |
+| `supplier_invoice_no`, `supplier_invoice_date` | string | optional | kept on the receipt |
+
+`weight_per_box_kg` is the Batch's actual weight (BRD C.1.3/C.6.1); it defaults to the Item's standard weight.
 
 **Response**
 
@@ -2547,22 +2548,28 @@ Gate/LR/ETA tracking — the actual stock effect happens later, at allocation.
 ```
 
 
+#### GET `dms_erp.warehouse.inward_api.get_truck`
+
+**One inward truck** — Param `truck` (required). Same shape as one list row, for the truck's own screen.
+
+
 #### POST `dms_erp.warehouse.inward_api.add_truck`
 
-**Create inward truck** — Warehouse/Purchase/Management. PO link is optional.
+**Create inward truck** — Warehouse/Purchase/Management. One truck holds one supplier's goods: several items and several purchase orders are fine, another supplier needs its own entry. PO link is optional.
 
 **Params**
 
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `supplier` | string | required |  |
-| `item` | string | required |  |
-| `boxes` | int | required |  |
+| `items` | array | required for several items | `[{ item, boxes, batch_no?, purchase_order?, purchase_order_item? }]` |
+| `item`, `boxes`, `batch_no`, `purchase_order`, `purchase_order_item` | | the one-item form, used when `items` is not sent |  |
 | `lr_number` | string | optional, auto-generated if omitted |  |
-| `vehicle_number` | string | optional |  |
+| `vehicle_type`, `vehicle_number` | string | optional |  |
 | `eta` | date | optional |  |
-| `purchase_order, purchase_order_item` | string | optional |  |
 | `po_reference` | string | optional | free-text, when there's no real PO link |
+
+Trucks are returned with `boxes` (total) and `items[]` (`id`, `item`, `boxes`, `batchNumber`, `poId`, `poLineId`, weights). The older top-level `item`, `batchNumber`, `poId`, `poLineId` are filled only when the truck has one item, otherwise `null`. Allocations follow the same rule: `items[]` per item, each bay line in `allocations[]` carries `itemCode` and `batchNumber`. `update_truck_batch(truck, batch_no, row)` needs `row` (the item's `id`) when there is more than one item. `update_truck_details(truck, lr_number?, vehicle_number?, eta?)` enters these after the truck is logged: an argument left out keeps its value, a blank vehicle or ETA clears it, a blank LR is refused.
 
 **Response**
 
@@ -2958,7 +2965,7 @@ BRD C.5 — multi-stop, multi-supplier pickup route planning across the Morbi→
 | `route_plan` | string | required | |
 | `next_status` | string | required | |
 
-**Response**: same shape as one row of `list_route_plans`, plus `overloadWarning` (string, only present when over capacity).
+**Response**: same shape as one row of `list_route_plans`, plus `overloadWarning` (string, only present when over capacity). A Draft plan over capacity carries `overloadWarning` in every response, not only this one.
 
 
 ---
@@ -4008,3 +4015,39 @@ BRD C.3.2's forecasting/stock window — per order and item, stock-in-hand/in-tr
 
 Flags each newly at-risk Sales Order Item (`custom_delivery_risk_flagged_on`, set once, never cleared) and notifies the dealer's salesperson plus Management via the same in-app `Notification Log` every other daily job in this app uses — there's no real outbound WhatsApp/email send anywhere in `dms_erp` (`comms/api.py`'s own docstring), so "dealer notification" here stays a log-only escalation to the person positioned to actually call them, not a second pretend-send path for that same unsolved gap.
 
+## Purchase invoice and receipt forms
+
+`purchase_invoice_api.preview_purchase_invoice(source_doctype?, source?, purchase_invoice?, lines?, expense_account?)` — the invoice as it would be saved (same shape as `get_purchase_invoice`), with ERPNext's taxes and totals. Saves nothing. Give a source for a new invoice or a draft's number. `lines` is `[{rowId, qty, rate}]` using the `rowId`s the preview returned; a line left out is dropped.
+
+`create_purchase_invoice` also takes `lines` (as above) and `posting_date`; `update_draft_purchase_invoice` also takes `posting_date`.
+
+`receipt_api.preview_purchase_receipt(po, lines?)` — supplier details, items with HSN, rate and amount, taxes and totals for `lines` `[{poItem, qty}]` (everything still to come when omitted). Saves nothing and creates no batch.
+
+## Sales invoice and delivery note forms
+
+`sales.order_api.preview_sales_invoice(order, qty_by_item?, payment_terms?)` — the invoice as it would be saved: customer, GSTINs, addresses, place of supply, items with HSN, rate and amount, taxes and totals. Saves nothing.
+
+`sales.order_api.preview_delivery_note(order)` — what Dispatch would post, each line with its bay and batch. `reason` is set when the order cannot be dispatched yet. Saves nothing; the note itself is still posted by `advance_order_stage(order, "Dispatched", …)`.
+
+Both `preview_sales_invoice` and `create_sales_invoice` take `delivery_note` to bill that note: the invoice rows name it, and quantities are capped at what the order line still has unbilled. `qty_by_item` is then keyed by the preview's `line` (the delivery note row). Only a posted note of that one order is accepted.
+
+`create_sales_invoice` also takes `payment_terms`. A line given 0 in `qty_by_item` is left off the invoice; a line not named is billed in full.
+
+### Advance paid on the order
+
+A sales invoice raised from an order (or its delivery note, or several orders together) takes off the payments made against those orders, up to the invoice total, using ERPNext's advance allocation. Other unadjusted money of the dealer is not touched. It is re-worked on submit, so an advance recorded while the invoice is a draft counts. `preview_sales_invoice` and `get_sales_invoice` return `advance`; after submit the invoice's outstanding, and the amount the payment form suggests, are the balance only. Invoices already submitted are not changed.
+
+Purchase invoices do the same with payments made against their purchase order(s) (raised from the order or from its receipt); `preview_purchase_invoice` and `get_purchase_invoice` return `advance`.
+
+## Changing the dealer of a draft quotation
+
+`sales.quotation_api.update_draft_quotation` takes an optional `dealer`. Lines are kept and re-priced for that dealer; addresses, contact, GST details and payment terms are taken from them. Refused when the quotation answers an enquiry, or the new dealer has no billing address. Items outside the new dealer's catalogue are saved on the draft and refused on submit.
+
+`purchase.pickup_planner_api.list_pickups` also takes `supplier`: pickup runs of that supplier, and route plans with a stop there.
+
+## Smaller access and validation rules
+
+- `sales.order_api.update_draft_order` takes an optional `dealer`; refused for a draft that came from an enquiry or quotation.
+- `create_quotation` and `update_draft_quotation` refuse a markup outside 0–100.
+- `delivery_note_api.get_delivery_note` returns `canInvoice` (Sales or Management).
+- `receipt_api` returns `showRates`; without Purchase, Finance or Management it is false and every rate, amount, tax and total is null.

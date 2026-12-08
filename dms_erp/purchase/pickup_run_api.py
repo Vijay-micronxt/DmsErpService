@@ -6,7 +6,7 @@ single supplier, and the truck itself stays a free-text plate number
 vehicle (and its box capacity) is a real linked master.
 
 Dispatching a run doesn't replace Inward Truck's own gate/unloading/put-away
-flow — it creates one Inward Truck per line (via the same `inward_api.add_truck`
+flow — it creates one Inward Truck for the run (via the same `inward_api.add_truck`
 every direct truck booking already goes through), tagged back to the run via
 Inward Truck's new `pickup_run` field. Everything downstream of that point
 (list_materials_ready_for_pickup's netting, the gate queue, put-away) is
@@ -422,20 +422,19 @@ def check_run(doc):
 
 
 def book_trucks(doc):
-	"""Dispatching a run puts one Inward Truck per line in the gate queue."""
+	"""Dispatching a run puts its load in the gate queue as one Inward Truck."""
 	before = doc.get_doc_before_save()
 	if not (before and before.status == "Draft" and doc.status == "Dispatched"):
 		return
-	for row in doc.lines:
-		inward_api.add_truck(
-			supplier=doc.supplier,
-			item=row.item,
-			boxes=row.qty,
-			vehicle_number=doc.vehicle_number,
-			purchase_order=row.purchase_order,
-			purchase_order_item=row.purchase_order_item,
-			pickup_run=doc.name,
-		)
+	inward_api.add_truck(
+		supplier=doc.supplier,
+		vehicle_number=doc.vehicle_number,
+		pickup_run=doc.name,
+		items=[
+			{"item": row.item, "boxes": row.qty, "purchase_order": row.purchase_order, "purchase_order_item": row.purchase_order_item}
+			for row in doc.lines
+		],
+	)
 
 
 DEFAULT_URGENT_TRANSPORT_DAYS = 12

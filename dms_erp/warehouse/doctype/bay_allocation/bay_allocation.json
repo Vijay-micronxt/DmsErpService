@@ -7,12 +7,9 @@
  "engine": "InnoDB",
  "field_order": [
   "inward_truck",
-  "item",
-  "batch_no",
   "column_break_1",
   "total_qty",
   "status",
-  "purchase_order",
   "section_break_1",
   "lines",
   "purchase_receipt",
@@ -31,23 +28,6 @@
    "options": "Inward Truck"
   },
   {
-   "fieldname": "item",
-   "fieldtype": "Link",
-   "in_global_search": 1,
-   "in_list_view": 1,
-   "label": "Item",
-   "options": "Item",
-   "reqd": 1
-  },
-  {
-   "fieldname": "batch_no",
-   "fieldtype": "Link",
-   "in_list_view": 1,
-   "label": "Batch No",
-   "options": "Batch",
-   "reqd": 1
-  },
-  {
    "fieldname": "column_break_1",
    "fieldtype": "Column Break"
   },
@@ -55,7 +35,8 @@
    "fieldname": "total_qty",
    "fieldtype": "Float",
    "label": "Total Qty (Boxes)",
-   "reqd": 1
+   "reqd": 1,
+   "in_list_view": 1
   },
   {
    "default": "Pending",
@@ -68,16 +49,9 @@
    "reqd": 1
   },
   {
-   "fieldname": "purchase_order",
-   "search_index": 1,
-   "fieldtype": "Link",
-   "label": "Purchase Order",
-   "options": "Purchase Order"
-  },
-  {
    "fieldname": "section_break_1",
    "fieldtype": "Section Break",
-   "label": "Bay Split"
+   "label": "Items and Bays"
   },
   {
    "fieldname": "lines",
@@ -127,7 +101,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-03 12:00:00.000000",
+ "modified": "2026-12-08 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Warehouse",
  "name": "Bay Allocation",

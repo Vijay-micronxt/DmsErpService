@@ -21,14 +21,17 @@ def list_pickups(
 	offset: int = 0,
 	from_date: str | None = None,
 	to_date: str | None = None,
+	supplier: str | None = None,
 ):
 	"""One page of Pickup Runs and Route Plans together, newest first. Each item is
 	{"kind": "run", "run": ...} or {"kind": "route", "plan": ...}, shaped as the two modules' own
 	endpoints return them."""
 	limit, offset = clamp(limit, offset)
 	sources = (
-		("run", "Pickup Run", pickup_run_api.run_filters(status=status, search=search, from_date=from_date, to_date=to_date)),
-		("route", "Route Plan", route_plan_api.plan_filters(status=status, search=search, from_date=from_date, to_date=to_date)),
+		("run", "Pickup Run", pickup_run_api.run_filters(supplier=supplier, status=status, search=search, from_date=from_date, to_date=to_date)),
+		("route", "Route Plan", route_plan_api.plan_filters(
+			status=status, search=search, from_date=from_date, to_date=to_date, supplier=supplier
+		)),
 	)
 	total = 0
 	rows = []

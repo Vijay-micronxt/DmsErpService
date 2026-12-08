@@ -298,10 +298,11 @@ GET /api/method/dms_erp.warehouse.inward_api.list_trucks
 **`inward_api.add_truck`** — POST — ✅
 ```json
 POST /api/method/dms_erp.warehouse.inward_api.add_truck
-{ "supplier": "ABC Ceramics", "item": "WT-3030", "boxes": 100, "vehicle_number": "GJ-01-AB-1234", "lr_number": "LR-001" }
+{ "supplier": "ABC Ceramics", "vehicle_number": "GJ-01-AB-1234", "lr_number": "LR-001",
+  "items": [ { "item": "WT-3030", "boxes": 100 }, { "item": "WT-6060", "boxes": 40 } ] }
 ```
 ```json
-{ "message": { "id": "cpji286jts", "lr": "LR-001", "status": "Scheduled", "boxes": 100 } }
+{ "message": { "id": "cpji286jts", "lr": "LR-001", "status": "Scheduled", "boxes": 140 } }
 ```
 
 **`inward_api.advance_truck`** — POST — ✅
@@ -315,13 +316,17 @@ Valid flow: `Scheduled → At Gate → Unloading → Put-away`.
 ```json
 POST /api/method/dms_erp.warehouse.allocation_api.create_allocation
 {
-  "item": "WT-3030", "batch_no": "BATCH-001", "total_qty": 100,
-  "lines": [ { "bay": "A-01", "qty": 100 } ], "inward_truck": "cpji286jts"
+  "inward_truck": "cpji286jts",
+  "items": [
+    { "item": "WT-3030", "batch_no": "BATCH-001", "lines": [ { "bay": "A-01", "qty": 100 } ] },
+    { "item": "WT-6060", "batch_no": "BATCH-002", "lines": [ { "bay": "A-02", "qty": 40 } ] }
+  ]
 }
 ```
 ```json
 { "message": { "id": "BAS-2026-0001", "purchaseReceipt": "MAT-PRE-2026-00001", "status": "Confirmed",
-  "allocations": [ { "bayCode": "A-01", "qty": 100.0, "confirmed": true } ] } }
+  "allocations": [ { "itemCode": "WT-3030", "bayCode": "A-01", "qty": 100.0, "confirmed": true },
+                   { "itemCode": "WT-6060", "bayCode": "A-02", "qty": 40.0, "confirmed": true } ] } }
 ```
 
 **`allocation_api.list_allocations`** — GET — ⬜

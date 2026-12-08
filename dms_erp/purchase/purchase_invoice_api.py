@@ -12,9 +12,18 @@ be changed before saving; nothing is posted to an account nobody saw."""
 
 import frappe
 from frappe import _
-from frappe.utils import flt, getdate
+from frappe.utils import flt, getdate, today
 
-from dms_erp.document_drafts import STATES, assert_not_amendment, assert_roles, from_tally, load_app_draft, save_as_system
+from dms_erp.document_drafts import (
+	STATES,
+	advance_of,
+	apply_order_advances,
+	assert_not_amendment,
+	assert_roles,
+	from_tally,
+	load_app_draft,
+	save_as_system,
+)
 from dms_erp.pagination import clamp, date_range_filter
 
 PURCHASE_INVOICE_READ_ROLES = {"DMS Purchase", "DMS Finance", "DMS Management", "System Manager"}
@@ -151,6 +160,11 @@ def get_purchase_invoice(purchase_invoice: str):
 	return _detail(doc)
 
 
+def _row_key(row) -> str | None:
+	"""A line not yet saved has no name of its own; the receipt or order line it came from does."""
+	return row.name or row.get("pr_detail") or row.get("po_detail")
+
+
 def _detail(doc) -> dict:
 	def tally(field):
 		return doc.get(field) or None
@@ -164,9 +178,20 @@ def _detail(doc) -> dict:
 		"billDate": doc.bill_date,
 		"supplierIsMsme": bool(frappe.db.get_value("Supplier", doc.supplier, "custom_msme")),
 		"dueDate": doc.due_date,
+		"company": doc.company,
+		"supplierGstin": doc.get("supplier_gstin") or None,
+		"companyGstin": doc.get("company_gstin") or None,
+		"placeOfSupply": doc.get("place_of_supply") or None,
+		"paymentTerms": doc.get("payment_terms_template") or None,
+		"creditTo": doc.get("credit_to") or None,
+		"currency": doc.get("currency"),
+		"roundingAdjustment": doc.get("rounding_adjustment") or 0,
+		"roundedTotal": doc.get("rounded_total") or doc.grand_total,
 		"netTotal": doc.net_total,
 		"taxTotal": doc.total_taxes_and_charges,
 		"paid": (doc.grand_total or 0) - (doc.outstanding_amount or 0),
+		# Money already paid on the purchase order and taken off this bill.
+		"advance": advance_of(doc),
 		"purchaseOrders": sorted({r.purchase_order for r in doc.items if r.get("purchase_order")}),
 		"purchaseReceipts": sorted({r.purchase_receipt for r in doc.items if r.get("purchase_receipt")}),
 		"voucherNo": tally("tally_voucher_no"),
@@ -175,11 +200,11 @@ def _detail(doc) -> dict:
 		"lrNo": tally("tally_lr_no"),
 		"ewayBillNo": tally("tally_eway_bill_no"),
 		"taxes": [
-			{"description": t.description or t.account_head, "amount": t.tax_amount} for t in doc.taxes or []
+			{"description": t.description or t.account_head, "rate": t.rate, "amount": t.tax_amount} for t in doc.taxes or []
 		],
 		"items": [
 			{
-				"rowId": r.name,
+				"rowId": _row_key(r),
 				"expenseAccount": r.expense_account,
 				"itemCode": r.item_code,
 				"itemName": r.item_name,
@@ -251,7 +276,7 @@ def _last_account(company: str, item: str | None = None) -> str | None:
 	return rows[0][0] if rows else None
 
 
-def _fill_accounts(doc, chosen: str | None):
+def _fill_accounts(doc, chosen: str | None, required: bool = True):
 	"""An account the user chose goes on every line; otherwise only lines ERPNext left blank are
 	filled, from that item's last purchase, then the company's default, then the last purchase of
 	anything."""
@@ -266,7 +291,7 @@ def _fill_accounts(doc, chosen: str | None):
 				or frappe.get_cached_value("Company", doc.company, "default_expense_account")
 				or _last_account(doc.company)
 			)
-		if not row.expense_account:
+		if required and not row.expense_account:
 			frappe.throw(_("Choose the purchase account to book {0} to.").format(row.item_code), frappe.ValidationError)
 
 
@@ -288,6 +313,79 @@ def get_purchase_invoice_options(source_doctype: str, source: str) -> dict:
 	}
 
 
+def _apply_lines(doc, lines: list[dict] | None):
+	"""`lines` is [{rowId, qty, rate}]; a line left out is removed from the bill. New lines aren't
+	added here, since every line has to come from the order or receipt. None keeps every line."""
+	from dms_erp.document_api import _set_rate
+
+	if lines is None:
+		return
+	existing = {_row_key(row): row for row in doc.items}
+	if not lines:
+		frappe.throw(_("At least one line is required."), frappe.ValidationError)
+	rows = []
+	for line in lines:
+		row = existing.get(line.get("rowId"))
+		if not row:
+			frappe.throw(_("That line isn't on this invoice. Reload and try again."), frappe.ValidationError)
+		qty, rate = flt(line.get("qty")), flt(line.get("rate"))
+		if qty <= 0:
+			frappe.throw(_("Enter a quantity greater than zero for {0}.").format(row.item_code), frappe.ValidationError)
+		if rate < 0:
+			frappe.throw(_("Rate can't be negative."), frappe.ValidationError)
+		row.qty = qty
+		if flt(row.rate) != rate:
+			_set_rate(row, rate)
+		rows.append(row)
+	doc.set("items", rows)
+	for index, row in enumerate(doc.items, start=1):
+		row.idx = index
+
+
+def _apply_posting_date(doc, posting_date):
+	if not posting_date:
+		return
+	if getdate(posting_date) > getdate(today()):
+		frappe.throw(_("The invoice can't be dated in the future."), frappe.ValidationError)
+	doc.set_posting_time = 1
+	doc.posting_date = getdate(posting_date)
+
+
+def _new_from(source_doctype: str, source: str):
+	problem = _source_problem(source_doctype, source)
+	if problem:
+		frappe.throw(problem, frappe.ValidationError)
+	doc = _map_from(source_doctype, source)
+	if not doc.items:
+		frappe.throw(_("Nothing on {0} is left to bill.").format(source), frappe.ValidationError)
+	return doc
+
+
+@frappe.whitelist(methods=["GET", "POST"])
+def preview_purchase_invoice(
+	source_doctype: str | None = None,
+	source: str | None = None,
+	purchase_invoice: str | None = None,
+	lines: list[dict] | None = None,
+	expense_account: str | None = None,
+):
+	"""The invoice as it would be saved, with ERPNext's own taxes and totals, without saving it.
+	The form is filled from this and re-reads it as quantities or rates change, so the screen never
+	works out a tax of its own. Give a source for a new invoice, or a draft's number."""
+	_assert_can_read()
+	if purchase_invoice:
+		doc = frappe.get_doc("Purchase Invoice", purchase_invoice)
+		if doc.docstatus != 0 or not _is_app_draft(doc):
+			frappe.throw(_("{0} is not a draft that can be changed here.").format(purchase_invoice), frappe.ValidationError)
+	else:
+		doc = _new_from(source_doctype, source)
+	_apply_lines(doc, lines)
+	_fill_accounts(doc, expense_account, required=False)
+	doc.run_method("calculate_taxes_and_totals")
+	_apply_advances(doc)
+	return _detail(doc)
+
+
 def _apply_header(doc, bill_no, bill_date, due_date):
 	doc.bill_no = (bill_no or "").strip() or None
 	doc.bill_date = getdate(bill_date) if bill_date else None
@@ -306,19 +404,31 @@ def create_purchase_invoice(
 	bill_date: str | None = None,
 	due_date: str | None = None,
 	expense_account: str | None = None,
+	lines: list[dict] | None = None,
+	posting_date: str | None = None,
 ):
-	"""A draft invoice for everything on the order or receipt that isn't billed yet."""
+	"""A draft invoice for what on the order or receipt isn't billed yet: all of it, or the `lines`
+	given (see _apply_lines; their rowId is the one preview_purchase_invoice returned)."""
 	_assert_can_write()
-	problem = _source_problem(source_doctype, source)
-	if problem:
-		frappe.throw(problem, frappe.ValidationError)
-	doc = _map_from(source_doctype, source)
-	if not doc.items:
-		frappe.throw(_("Nothing on {0} is left to bill.").format(source), frappe.ValidationError)
+	doc = _new_from(source_doctype, source)
+	_apply_lines(doc, lines)
 	_fill_accounts(doc, expense_account)
+	_apply_posting_date(doc, posting_date)
 	_apply_header(doc, bill_no, bill_date, due_date)
+	if lines is not None:
+		if doc.payment_terms_template:
+			doc.set("payment_schedule", [])
+		doc.run_method("calculate_taxes_and_totals")
+	_apply_advances(doc)
 	save_as_system(doc, "insert")
 	return _detail(doc)
+
+
+def _apply_advances(doc):
+	from dms_erp.document_api import _as_system
+
+	with _as_system():
+		apply_order_advances(doc)
 
 
 def _load_draft(purchase_invoice: str):
@@ -334,38 +444,19 @@ def update_draft_purchase_invoice(
 	bill_date: str | None = None,
 	due_date: str | None = None,
 	expense_account: str | None = None,
+	posting_date: str | None = None,
 ):
-	"""`lines` is [{rowId, qty, rate}]; a line left out is removed from the bill. New lines aren't
-	added here, since every line has to come from the order or receipt."""
-	from dms_erp.document_api import _set_rate
-
+	"""`lines` is as in _apply_lines."""
 	doc = _load_draft(purchase_invoice)
 	assert_not_amendment(doc)
-	existing = {row.name: row for row in doc.items}
-	if not lines:
-		frappe.throw(_("At least one line is required."), frappe.ValidationError)
-	rows = []
-	for line in lines:
-		row = existing.get(line.get("rowId"))
-		if not row:
-			frappe.throw(_("That line isn't on {0}. Reload and try again.").format(purchase_invoice), frappe.ValidationError)
-		qty, rate = flt(line.get("qty")), flt(line.get("rate"))
-		if qty <= 0:
-			frappe.throw(_("Enter a quantity greater than zero for {0}.").format(row.item_code), frappe.ValidationError)
-		if rate < 0:
-			frappe.throw(_("Rate can't be negative."), frappe.ValidationError)
-		row.qty = qty
-		if flt(row.rate) != rate:
-			_set_rate(row, rate)
-		rows.append(row)
-	doc.set("items", rows)
-	for index, row in enumerate(doc.items, start=1):
-		row.idx = index
+	_apply_lines(doc, lines or [])
 	_fill_accounts(doc, expense_account)
+	_apply_posting_date(doc, posting_date)
 	_apply_header(doc, bill_no, bill_date, due_date)
 	if doc.payment_terms_template:
 		doc.set("payment_schedule", [])
 	doc.run_method("calculate_taxes_and_totals")
+	_apply_advances(doc)
 	save_as_system(doc)
 	return _detail(doc)
 
@@ -380,6 +471,7 @@ def submit_purchase_invoice(purchase_invoice: str):
 		return submit_amendment("Purchase Invoice", purchase_invoice)
 	if not (doc.bill_no or "").strip():
 		frappe.throw(_("Enter the supplier's invoice number before submitting."), frappe.ValidationError)
+	_apply_advances(doc)
 	save_as_system(doc, "submit")
 	return _detail(doc)
 
