@@ -86,7 +86,7 @@
    "label": "Dues & Payment"
   },
   {
-   "description": "Computed: daily_rate × the number of Present days in the attendance table (add_attendance_day recomputes this).",
+   "description": "Computed: daily_rate × the number of Present shifts in the attendance table (add_attendance_day recomputes this).",
    "fieldname": "amount_due",
    "fieldtype": "Currency",
    "label": "Amount Due",
@@ -141,7 +141,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-03 12:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Finance",
  "name": "Labour Attendance And Payment",

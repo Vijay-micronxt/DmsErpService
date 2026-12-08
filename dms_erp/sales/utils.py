@@ -21,6 +21,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, getdate
 
+from dms_erp.sales import freight
 from dms_erp.warehouse.utils import default_company
 
 DUPLICATE_INQUIRY_WINDOW_DAYS = 7
@@ -285,7 +286,8 @@ def clear_unrequested_default_tax(doc) -> None:
 	expected case (no tax rows appeared, or the caller did want a template)."""
 	if not doc.flags.dont_auto_add_taxes:
 		return
-	if not doc.get("taxes") and not doc.get("taxes_and_charges"):
+	# A freight charge is not a tax the caller turned down; saving puts it back if it was cleared with one.
+	if not freight.tax_rows(doc) and not doc.get("taxes_and_charges"):
 		return
 	doc.set("taxes", [])
 	doc.taxes_and_charges = None

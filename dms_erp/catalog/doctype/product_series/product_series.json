@@ -30,7 +30,7 @@
   "reorder_frequency",
   "section_break_withdrawal",
   "withdrawal_automation_enabled",
-  "withdrawal_no_sale_days_threshold",
+  "withdrawal_min_display_months",
   "withdrawal_min_store_count",
   "withdrawal_min_annual_sales_boxes",
   "section_break_prices",
@@ -175,25 +175,25 @@
   },
   {
    "default": "0",
-   "description": "Tick to let the daily job withdraw this series automatically. It acts only when all three thresholds below are filled in.",
+   "description": "Tick to have the daily job list this series' slow items for withdrawal. Nothing changes until Management confirms an item. All three limits below must be filled in.",
    "fieldname": "withdrawal_automation_enabled",
    "fieldtype": "Check",
    "label": "Enable Withdrawal Automation"
   },
   {
-   "description": "Days since this item's last Delivered sale, at or beyond which it's considered idle (one of three signals — all must breach together).",
-   "fieldname": "withdrawal_no_sale_days_threshold",
+   "description": "How many months a dealer's display must have been up before it counts towards Min Store Count.",
+   "fieldname": "withdrawal_min_display_months",
    "fieldtype": "Int",
-   "label": "No-Sale Days Threshold"
+   "label": "Min Display Months"
   },
   {
-   "description": "Minimum number of dealers currently carrying the item (by Dealer Catalog visibility) below which store presence counts as a withdrawal signal.",
+   "description": "An item is considered for withdrawal only once at least this many dealers have had it on display for Min Display Months.",
    "fieldname": "withdrawal_min_store_count",
    "fieldtype": "Int",
    "label": "Min Store Count"
   },
   {
-   "description": "Minimum trailing-12-month sales (boxes, Delivered orders only) below which annual sales counts as a withdrawal signal.",
+   "description": "An item selling fewer boxes than this in retail invoices over the last 12 months is considered for withdrawal.",
    "fieldname": "withdrawal_min_annual_sales_boxes",
    "fieldtype": "Int",
    "label": "Min Annual Sales (Boxes)"
@@ -213,7 +213,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 12:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Catalog",
  "name": "Product Series",

@@ -203,7 +203,7 @@ GET /api/method/dms_erp.pricing.api.list_price_records
 POST /api/method/dms_erp.pricing.api.approve_price
 { "item": "WT-3030", "final_price": 500, "reason": "Initial pricing approval" }
 ```
-Optional `"price_list"`: `"Standard Dealer"` | `"Dealer"` (default) | `"Master Dealer"` — which list the price is published to.
+Optional `"price_list"`: `"Standard Dealer"` | `"Dealer"` (default) | `"Master Dealer"` | `"MRP"` — which list the price is published to.
 ```json
 { "message": { ... "status": "Approved", "suggestedPrice": 500 ... } }
 ```
@@ -585,6 +585,8 @@ POST update_draft_payment {payment, ...same}   submit_payment {payment}   delete
 ### 2.6b discounts, bulk sheets, pickup suggestions, PO follow-up
 
 - `catalog.series_api.list_series(search?, limit, offset, supplier?, size?, thickness?, finish?, sub_finish?, color?, base_colour?, design?, reorder_frequency?, withdrawal?: "on"|"off")` GET → series with `itemCount`
+- `catalog.withdrawal_api.withdrawal_review()` → `{candidates, removals, canConfirm}` (BRD C.10.5; Sales, Warehouse, Management)
+- `catalog.withdrawal_api.confirm_withdrawal(item, next_status)` — Management only; moves one item one step and returns `{item, status, removals, alternates}`
 - `catalog.series_api.list_series_filter_options()` GET → `{suppliers: [{value, label}], sizes, thicknesses, finishes, subFinishes, colours, baseColours, designs, reorderFrequencies}`
 
 - `sales.discounts.list_discount_presets()` GET → `number[]`

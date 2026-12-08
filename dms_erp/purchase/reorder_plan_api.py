@@ -164,3 +164,38 @@ def close_plan(plan: str):
 	doc.status = "Closed"
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def create_plan_orders(plan: str, expected_ready_date: str):
+	"""Draft purchase orders for the plan's lines that have none, one per default supplier. Drafts,
+	because rates and quantities are still checked before anything is placed. A plan line is only
+	tagged with its order on submit, so existing drafts are read too: pressing twice must not order
+	twice."""
+	_assert_can_manage_reorder_plans()
+	from dms_erp.purchase.po_api import create_purchase_order
+
+	doc = frappe.get_doc("Reorder Plan", plan)
+	if doc.status != "Reviewed":
+		frappe.throw(_("Mark the plan Reviewed before raising its purchase orders."), frappe.ValidationError)
+
+	drafts = frappe.get_all("Purchase Order", filters={"custom_reorder_plan": plan, "docstatus": 0}, pluck="name")
+	drafted = set(frappe.get_all("Purchase Order Item", filters={"parent": ["in", drafts]}, pluck="item_code")) if drafts else set()
+
+	by_supplier: dict[str, list[dict]] = {}
+	no_supplier = []
+	for row in doc.items:
+		if row.purchase_order or row.item in drafted or not (row.adjusted_qty or 0) > 0:
+			continue
+		if not row.default_supplier:
+			no_supplier.append(row.item)
+			continue
+		by_supplier.setdefault(row.default_supplier, []).append({"item": row.item, "qty": row.adjusted_qty})
+
+	orders = [
+		create_purchase_order(
+			supplier=supplier, lines=lines, expected_ready_date=expected_ready_date, reorder_plan=plan, submit=False
+		)["id"]
+		for supplier, lines in by_supplier.items()
+	]
+	return {"orders": orders, "withoutSupplier": no_supplier}

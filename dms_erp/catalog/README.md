@@ -153,3 +153,24 @@ set directly, same as before this existed.
 - Series carry optional colour and design fields; a new item copies whatever it was not given.
 - `dms_erp/bulk_sheet_api.py` fills in Series, item attributes and bays from Excel: blank cells keep
   the value, one bad row applies nothing, items are never created.
+
+## Product withdrawal (BRD C.10.5)
+
+`withdrawal_api.py`. Qualifies: on display for at least N months in at least N stores AND yearly
+retail sales below the series limit. The daily job only notifies; a status moves when Management
+confirms that one item, which then lists the displays to pull back and what to put up instead.
+
+- **Candidates are computed, not stored**, so there is no stale queue and nothing to clean up.
+- **Sales come from submitted invoices**, so migrated Tally history counts. The retail definition is
+  `sample_api.retail_invoice_filter`, shared with Top Dealers.
+- **Still short of the BRD:** the four BRD statuses (Active, PDC, Against Order, Discontinued) are
+  not adopted, so a first-step item is still visible to dealers and still reorderable. Needs
+  Pacific's sign-off, as it changes item data across sales, purchase and the staff app.
+
+## Dealer codes are ERPNext's Customer Items
+
+A dealer's own code for an item lives in `Item Customer Detail` (the Customer Items table on the Item),
+with two custom fields for the sample issued mark and date. All reads and writes go through
+`catalog/dealer_codes.py`. This is what lets ERPNext fill the dealer's code onto their quotation, order and
+invoice lines. The old `Item Dealer Code` doctype is unused; `patches/move_dealer_codes_to_customer_items`
+copied its rows and left them in place.

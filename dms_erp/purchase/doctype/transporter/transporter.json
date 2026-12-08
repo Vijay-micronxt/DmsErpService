@@ -8,6 +8,7 @@
  "field_order": [
   "transporter_name",
   "contact",
+  "supplier",
   "section_break_1",
   "vehicles"
  ],
@@ -27,6 +28,14 @@
    "label": "Contact"
   },
   {
+   "description": "The supplier marked Is Transporter that holds the GST Transporter ID. Copied onto the delivery note and invoice for the e-Way Bill.",
+   "fieldname": "supplier",
+   "fieldtype": "Link",
+   "label": "Supplier (for e-Way Bill)",
+   "link_filters": "[[\"Supplier\",\"is_transporter\",\"=\",1]]",
+   "options": "Supplier"
+  },
+  {
    "fieldname": "section_break_1",
    "fieldtype": "Section Break",
    "label": "Vehicles"
@@ -40,7 +49,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-09-25 00:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "Transporter",

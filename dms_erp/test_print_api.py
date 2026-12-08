@@ -1,3 +1,5 @@
+import base64
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, today
@@ -61,6 +63,18 @@ class TestPrintApi(FrappeTestCase):
 
 		self.assertIn(f"DESK-EDITED {po['id']} / {self.supplier}", html)
 
+	def test_download_pdf_returns_a_pdf_and_only_for_printable_documents(self):
+		po = po_api.create_purchase_order(
+			item=self.item, ordered_qty=30, expected_ready_date=add_days(today(), 10), supplier=self.supplier
+		)
+
+		result = print_api.download_pdf("Purchase Order", po["id"])
+
+		self.assertTrue(result["filename"].endswith(".pdf"))
+		self.assertTrue(base64.b64decode(result["content"]).startswith(b"%PDF"))
+		with self.assertRaises(frappe.PermissionError):
+			print_api.download_pdf("User", "Administrator")
+
 	def test_a_named_desk_print_format_can_be_asked_for(self):
 		po = po_api.create_purchase_order(
 			item=self.item, ordered_qty=30, expected_ready_date=add_days(today(), 10), supplier=self.supplier
@@ -120,7 +134,7 @@ class TestPrintApi(FrappeTestCase):
 		self.assertIn("Price List", html)
 		self.assertIn("Prepared for", html)
 		self.assertIn("Print Test Dealer &amp; Sons", html)
-		# No "MRP" Price List on a fresh site, so no MRP column is invented.
+		# No item on this list has an approved MRP, so no MRP column is shown.
 		self.assertNotIn("MRP / box", html)
 
 	def test_a_draft_delivery_note_or_invoice_is_not_printable(self):

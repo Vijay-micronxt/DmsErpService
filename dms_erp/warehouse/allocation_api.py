@@ -145,7 +145,7 @@ def get_allocation(allocation: str):
 def create_allocation(
 	item: str,
 	total_qty: float,
-	lines: list[dict],
+	lines: list[dict] | str,
 	batch_no: str | None = None,
 	inward_truck: str | None = None,
 	supplier: str | None = None,
@@ -176,6 +176,8 @@ def create_allocation(
 	custom fields (purchase/setup.py). Both optional -- the supplier's invoice doesn't
 	always travel with the truck."""
 	_assert_can_allocate()
+	# ERP Desk's frappe.call sends lists as JSON text; the staff app sends them as a JSON body.
+	lines = frappe.parse_json(lines)
 
 	if (shortage_qty or 0) + (damaged_qty or 0) > 0 and not responsibility:
 		frappe.throw(
@@ -235,6 +237,7 @@ def create_allocation(
 			"lines": [{"bay": l["bay_name"], "qty": l["qty"], "confirmed": 1} for l in resolved_lines],
 		}
 	)
+	alloc.flags.posts_stock = True  # the Purchase Receipt is posted just below
 	alloc.insert(ignore_permissions=True)
 
 	# Prefer the PO line's own negotiated rate (now that Phase 4 has real POs) over
@@ -445,9 +448,8 @@ def render_box_stickers_html(allocation: str, copies_per_box: int = 1) -> str:
 	"""BRD C.6.4's actual sticker layout — print_box_stickers' data (one entry per
 	physical box) rendered as a real printable HTML sheet, sized to a standard 4x2in
 	label via @page CSS. Returned as a plain HTML string in the ordinary JSON envelope
-	(not a Desk Print Format, which this API-only app deliberately avoids — see the
-	"no request from this app should ever redirect into /app" note in hooks.py) so the
-	frontend can open it in a new tab/window and hand off to the browser's own
+	(not a Print Format) so the staff app and ERP Desk can both open the same sheet in a
+	new tab/window and hand off to the browser's own
 	Print / Save-as-PDF, which is also where the BRD's setup-time label size/printer
 	confirmation with Pacific ultimately gets applied."""
 	payload = print_box_stickers(allocation, copies_per_box)
@@ -537,11 +539,6 @@ def confirm_putaway(allocation: str):
 
 	doc = frappe.get_doc("Bay Allocation", allocation)
 	doc.status = "Placed"
-	doc.save(ignore_permissions=True)
-
-	if doc.inward_truck:
-		truck = frappe.get_doc("Inward Truck", doc.inward_truck)
-		truck.status = "Put-away"
-		truck.save(ignore_permissions=True)
+	doc.save(ignore_permissions=True)  # the controller closes out the truck
 
 	return _serialize(doc)

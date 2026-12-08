@@ -334,7 +334,7 @@ def create_purchase_order(
 	supplier: str | None = None,
 	remarks: str | None = None,
 	source_inquiry: str | None = None,
-	lines: list[dict] | None = None,
+	lines: list[dict] | str | None = None,
 	vendor_enquiry: str | None = None,
 	reorder_plan: str | None = None,
 	drop_ship_sales_order: str | None = None,
@@ -361,6 +361,7 @@ def create_purchase_order(
 	different pack breakdown."""
 	_assert_can_manage_purchase()
 
+	lines = frappe.parse_json(lines) if isinstance(lines, str) else lines
 	if not lines:
 		if not item or not ordered_qty or not expected_ready_date:
 			frappe.throw(_("item, ordered_qty and expected_ready_date are required when lines isn't given."), frappe.ValidationError)
@@ -443,12 +444,44 @@ def set_line_ready(po: str, line: str, ready_qty: float):
 			frappe.ValidationError,
 		)
 
-	before = row.custom_ready_qty or 0
 	row.custom_ready_qty = ready_qty
 	doc.save(ignore_permissions=True)
-	if ready_qty > 0 and ready_qty != before:
-		_notify_ready(doc, row, ready_qty)
 	return _serialize_line(row)
+
+
+def before_update_after_submit(doc, method=None):
+	"""Ready quantity and payment status are editable on a submitted order, so ERP Desk can change
+	them without set_line_ready or mark_po_paid: their rules sit on the document."""
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	old_ready = {r.name: r.custom_ready_qty or 0 for r in before.items}
+	for row in doc.items:
+		ready = row.custom_ready_qty or 0
+		if ready != old_ready.get(row.name, 0) and not 0 <= ready <= row.qty:
+			frappe.throw(
+				_("Ready quantity ({0}) cannot be more than the ordered quantity ({1}) for {2}.").format(
+					ready, row.qty, row.item_code
+				),
+				frappe.ValidationError,
+			)
+	if (doc.custom_payment_status or "Unpaid") != (before.custom_payment_status or "Unpaid"):
+		if doc.custom_payment_status == "Paid":
+			doc.custom_paid_on = doc.custom_paid_on or today()
+		else:
+			doc.custom_paid_on = None
+			doc.custom_return_flagged = 0
+
+
+def on_update_after_submit(doc, method=None):
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	old_ready = {r.name: r.custom_ready_qty or 0 for r in before.items}
+	for row in doc.items:
+		ready = row.custom_ready_qty or 0
+		if ready > 0 and ready != old_ready.get(row.name, 0):
+			_notify_ready(doc, row, ready)
 
 
 # Who is told that material is ready: the people who plan the pickup and the people who will receive it.

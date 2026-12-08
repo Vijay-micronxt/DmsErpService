@@ -14,6 +14,7 @@
   "inquiry_drop_reasons",
   "eway_bill_threshold_amount",
   "require_po_attachment",
+  "freight_account",
   "dealer_portal_permissions_section",
   "dealer_accounts_can_see_price",
   "dealer_accounts_can_view_quotations",
@@ -98,6 +99,13 @@
    "description": "When ticked, a dealer converting an enquiry to an order must have attached their PO to that enquiry first (the dealer portal blocks it otherwise). Off by default: nothing changes until a site turns it on. Staff and WhatsApp order paths are not affected."
   },
   {
+   "description": "The income account a freight charge on quotations, orders and invoices is posted to.",
+   "fieldname": "freight_account",
+   "fieldtype": "Link",
+   "label": "Freight Account",
+   "options": "Account"
+  },
+  {
    "fieldname": "dealer_portal_permissions_section",
    "fieldtype": "Section Break",
    "label": "Dealer Portal Permissions",
@@ -171,7 +179,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-05 12:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "DMS Sales Settings",

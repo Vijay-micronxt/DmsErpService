@@ -450,3 +450,29 @@ drop-ship fields, so those lines never reach a Delivery Note, Bin reserved quant
   the discounts asked for; a draft raised above them afterwards is not covered.
 - A typed rate on a saved draft is not kept at submission: the draft is repriced from the dealer's
   price (`_lines_from_items`).
+
+## Freight
+
+Freight is typed before GST in the Freight field of a quotation, sales order, delivery note or sales
+invoice. `freight.py` (a `before_validate` hook, so Desk and the apps behave alike) keeps it as the
+first row of the taxes table, posted to **DMS Sales Settings > Freight Account**, and points the GST
+rows at it so GST is charged on goods plus freight.
+
+- Only the row it marks is changed. A freight charge typed into the taxes table, or imported from
+  Tally, is left as it is.
+- A delivery note or invoice for part of an order takes freight in proportion to the value of its
+  goods; the last part takes the remainder. Staff can change the figure on the draft afterwards.
+- A return starts with no freight.
+- The delivery pincode is kept on the quotation and on the order; it only feeds the Transport Rate
+  suggestion in the apps, which never fills Freight by itself.
+- `quotation_api` and the dealer portal report freight on its own line, so they leave the charge row
+  out of `taxes` and, for the staff app, out of `total`.
+- Quotations saved before this carry freight outside their totals. An order made from one adds the
+  charge and its GST.
+
+## ERP Desk
+
+Sales Order has buttons for the fulfilment steps, advance confirmation, dispatch date and dealer PO
+(`public/js/dms_order_actions.js`), and the list can make one invoice for several orders. Dealer Purchase
+Orders are added, viewed and reviewed from Desk (`public/js/dms_dealer_po.js`); uploads go through
+`customer_po`, so the file is validated and private.

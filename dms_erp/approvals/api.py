@@ -175,6 +175,7 @@ def raise_approval_request(
 			"decision_note": decision_note,
 		}
 	)
+	doc.flags.dms_raised = True
 	doc.insert(ignore_permissions=True)
 	if doc.status == "Pending":
 		_notify_pending(doc)
@@ -269,6 +270,7 @@ def decide_approval(name: str, decision: str, note: str | None = None):
 	doc.decided_by = frappe.session.user
 	doc.decided_at = now_datetime()
 	doc.decision_note = note
+	doc.flags.dms_deciding = True
 	doc.save(ignore_permissions=True)
 	_notify_decision(doc)
 

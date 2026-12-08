@@ -1,157 +1,266 @@
-"""Product withdrawal automation (BRD C.10.5) — the daily scheduled half of the gap
-the backlog tracks in two separate pieces. (a) Whether to remap the live 5-state
-lifecycle (Active/Partially Discontinued/Factory Discontinued/Display Removal
-Pending/Pulled Back — catalog.utils.DISCONTINUATION_STATUSES) to the BRD's own
-4-state model is a data migration that touches the frontend too, and needs
-Pacific's sign-off first — not attempted here. This module is (b): the job that
-actually evaluates withdrawal signals and steps status forward within the existing
-5 states, on the same daily-cron shape as purchase.reorder_api.notify_reorder_review
-and pricing.dealer_classification.recompute_dealer_classifications.
+"""Product withdrawal (BRD C.10.5): which slow items to take out of the range, and what follows.
 
-BRD C.10.5 names display-duration, store-count and annual-sales as the three
-withdrawal signals but leaves the concrete numeric thresholds — and even which
-document each signal reads from — to setup-time configuration. There's no single
-DMS-wide number that fits every series (a slow-moving premium marble range and a
-fast-moving budget range don't share one shelf-life rule), so all three thresholds
-live per Series (see the "Product Withdrawal Automation" section on the Series
-doctype) and a Series only opts in by checking withdrawal_automation_enabled AND
-setting all three thresholds to a positive value — anything else (box unchecked, or
-any threshold left at 0) means this job never touches that series' items.
+The rule is the BRD's: an item qualifies when it has been on display for at least N months in at
+least N stores AND its retail sales over the last year are below the series threshold. It is read
+as "shown widely and long enough, and still not selling". An earlier version moved items shown in
+FEWER than N stores, the reverse of that, and used days since the last sale in place of display
+time.
 
-One of the three signals is still a deliberate proxy:
-- "display duration" reads as days since the item's last Delivered sale — a
-  no-sale-idleness signal, not literally "how long has a specific display sat at a
-  dealer". Now that Sample & Display Management (BRD C.10) exists (see
-  catalog/sample_api.py), a raw display-placement age is available too, but
-  sale-idleness stays the signal here: an item can sit on display indefinitely
-  without that alone meaning it should be withdrawn, whereas genuinely not selling
-  is the actual business trigger the BRD's withdrawal language is getting at.
-"store count" is no longer a proxy: it now counts distinct dealers with an
-Active Display Placement Slip for the item — the real signal BRD C.10.5 names,
-not the Dealer Catalog-assignment stand-in this job used before that module existed.
-"annual sales" is the other real signal: trailing-12-month boxes summed across
-Delivered Sales Order Items.
+The daily job only finds and announces candidates. C.10.5 says the threshold is set at series level
+"while the status change is confirmed at item level", so a status moves only through
+confirm_withdrawal, one item and one step at a time. Candidates are worked out when asked for
+rather than stored, so a list can never go stale: an item that starts selling simply drops out.
 
-Deliberately conservative in one more way: this job only ever steps an item forward
-one stage, Active -> Partially Discontinued -> Factory Discontinued -> Display
-Removal Pending. It never sets Pulled Back — that fully blocks a sale outright, and
-this app leaves that call to a human, not a nightly job.
+All three limits live on the Series (a slow premium range and a fast budget range do not share one
+shelf life). A Series takes part only with withdrawal_automation_enabled ticked AND all three set
+above 0.
+
+Not yet the BRD's own: its lifecycle is Active -> PDC -> Against Order -> Discontinued, while this
+app has five states of its own (catalog.utils.DISCONTINUATION_STATUSES) that sales, purchase,
+dealer visibility and the staff app all match on. Remapping them changes item data and needs
+Pacific's sign-off first. For the same reason a "PDC"-like status here is not hidden from dealers.
 """
 
 import frappe
-from frappe.utils import add_days, getdate, today
+from frappe import _
+from frappe.utils import add_days, add_months, today
 
+from dms_erp.approvals.api import _users_with_any_role
+from dms_erp.catalog.api import _get_alt_item
+from dms_erp.catalog.sample_api import (
+	SAMPLE_DISPLAY_ROLES,
+	_assert_can_manage_display,
+	retail_invoice_filter,
+)
+from dms_erp.catalog.utils import DISCONTINUATION_STATUSES, status_label
+
+CONFIRM_ROLES = {"DMS Management", "System Manager"}
+NOTIFY_DISPLAY_ROLES = SAMPLE_DISPLAY_ROLES - {"System Manager"}
+
+# Never as far as Pulled Back: that blocks a sale outright and is set by hand on the item.
 FORWARD_STEPS = {
 	"Active": "Partially Discontinued",
 	"Partially Discontinued": "Factory Discontinued",
 	"Factory Discontinued": "Display Removal Pending",
 }
+WITHDRAWN_STATUSES = [s for s in DISCONTINUATION_STATUSES if s != "Active"]
+ALTERNATE_LIMIT = 3
 
 
-def _series_with_thresholds() -> dict[str, "frappe._dict"]:
-	"""Only a Series with the automation checkbox on AND all three thresholds set to
-	a positive value opts in — checked in Python rather than as a DB filter, since an
-	unset Int field and an intentionally-blank one aren't reliably distinguishable at
-	the DB level, and a 0/unset threshold must never be read as "always breached"."""
+def _series_with_rules() -> dict:
+	"""Checked in Python rather than as a DB filter: an unset Int and a deliberate blank are not
+	reliably told apart in the database, and a 0 limit must never read as "always met"."""
 	rows = frappe.get_all(
 		"Product Series",
-		fields=[
-			"name",
-			"withdrawal_no_sale_days_threshold",
-			"withdrawal_min_store_count",
-			"withdrawal_min_annual_sales_boxes",
-		],
 		filters={"withdrawal_automation_enabled": 1},
+		fields=["name", "withdrawal_min_display_months", "withdrawal_min_store_count", "withdrawal_min_annual_sales_boxes"],
 	)
 	return {
 		r.name: r
 		for r in rows
-		if (r.withdrawal_no_sale_days_threshold or 0) > 0
+		if (r.withdrawal_min_display_months or 0) > 0
 		and (r.withdrawal_min_store_count or 0) > 0
 		and (r.withdrawal_min_annual_sales_boxes or 0) > 0
 	}
 
 
-def _days_since_last_sale(item_code: str) -> int | None:
-	last_sale = frappe.db.sql(
+def _display_store_counts(items: list[str], months: int) -> dict[str, int]:
+	"""Dealers whose display of each item is still up and was placed at least `months` ago. A
+	Display Placement Slip is a real display, unlike Dealer Catalog assignment, which only means
+	the dealer is allowed to see the item."""
+	rows = frappe.db.sql(
 		"""
-		select max(so.transaction_date)
-		from `tabSales Order Item` soi
-		join `tabSales Order` so on so.name = soi.parent
-		where soi.item_code = %s and so.docstatus = 1 and so.custom_fulfillment_stage = 'Delivered'
+		select item, count(distinct dealer) as stores
+		from `tabDisplay Placement Slip`
+		where status = 'Active' and item in %(items)s and placement_date <= %(placed_by)s
+		group by item
 		""",
-		(item_code,),
-	)[0][0]
-	if not last_sale:
-		return None
-	return (getdate(today()) - getdate(last_sale)).days
+		{"items": tuple(items), "placed_by": add_months(today(), -int(months))},
+		as_dict=True,
+	)
+	return {r.item: r.stores for r in rows}
 
 
-def _store_count(item_code: str) -> int:
-	"""Distinct dealers currently displaying this item -- an Active Display Placement
-	Slip (BRD C.10) is a real, physically-confirmed display, unlike Dealer Catalog
-	assignment (which only means "allowed to see it", not "actually on display")."""
-	return (
-		frappe.db.sql(
-			"select count(distinct dps.dealer) from `tabDisplay Placement Slip` dps"
-			" where dps.item = %s and dps.status = 'Active'",
-			(item_code,),
-		)[0][0]
-		or 0
+def _annual_retail_boxes(items: list[str]) -> dict[str, float]:
+	"""Retail quantity on submitted invoices over the last 12 months, in stock units. Invoices and
+	not Sales Orders, so that the history migrated from Tally counts: reading orders alone made
+	everything sold before this app look like it had never sold."""
+	conditions, params = retail_invoice_filter()
+	conditions += ["si.posting_date >= %(since)s", "sii.item_code in %(items)s"]
+	params.update({"since": add_days(today(), -365), "items": tuple(items)})
+	rows = frappe.db.sql(
+		f"""
+		select sii.item_code as item, sum(sii.stock_qty) as boxes
+		from `tabSales Invoice` si
+		inner join `tabSales Invoice Item` sii on sii.parent = si.name
+		inner join `tabCustomer` c on c.name = si.customer
+		where {" and ".join(conditions)}
+		group by sii.item_code
+		""",
+		params,
+		as_dict=True,
+	)
+	return {r.item: float(r.boxes or 0) for r in rows}
+
+
+def _candidates(item: str | None = None) -> list[dict]:
+	rules = _series_with_rules()
+	if not rules:
+		return []
+	filters = {"custom_series_ref": ["in", list(rules)], "disabled": 0}
+	if item:
+		filters["name"] = item
+	by_series: dict[str, list] = {}
+	for row in frappe.get_all("Item", filters=filters, fields=["name", "item_name", "custom_series_ref", "custom_discontinuation_status"]):
+		# Filtered here, not in the query: an item that never had a status stored is Active.
+		row.status = row.custom_discontinuation_status or "Active"
+		if row.status in FORWARD_STEPS:
+			by_series.setdefault(row.custom_series_ref, []).append(row)
+
+	found = []
+	for series, rows in by_series.items():
+		rule = rules[series]
+		stores = _display_store_counts([r.name for r in rows], rule.withdrawal_min_display_months)
+		shown = [r for r in rows if stores.get(r.name, 0) >= rule.withdrawal_min_store_count]
+		if not shown:
+			continue
+		boxes = _annual_retail_boxes([r.name for r in shown])
+		for r in shown:
+			sold = boxes.get(r.name, 0.0)
+			if sold >= rule.withdrawal_min_annual_sales_boxes:
+				continue
+			next_status = FORWARD_STEPS[r.status]
+			found.append(
+				{
+					"item": r.name,
+					"itemName": r.item_name,
+					"series": series,
+					"status": r.status,
+					"statusLabel": status_label(r.status),
+					"nextStatus": next_status,
+					"nextStatusLabel": status_label(next_status),
+					"displayStores": stores[r.name],
+					"minStoreCount": rule.withdrawal_min_store_count,
+					"minDisplayMonths": rule.withdrawal_min_display_months,
+					"retailSalesBoxes": sold,
+					"salesThresholdBoxes": rule.withdrawal_min_annual_sales_boxes,
+				}
+			)
+	return sorted(found, key=lambda c: (c["series"], c["item"]))
+
+
+def _alternates(item: str) -> list[dict]:
+	"""What to put up instead: the item's mapped alternative first, then Active items of the same
+	size and base colour (of the same series when the item has no base colour recorded)."""
+	source = frappe.db.get_value("Item", item, ["custom_size", "custom_base_colour", "custom_series_ref"], as_dict=True)
+	codes = []
+	mapped = _get_alt_item(item)
+	if mapped and (frappe.db.get_value("Item", mapped, "custom_discontinuation_status") or "Active") == "Active":
+		codes.append(mapped)
+
+	filters = {"name": ["!=", item], "disabled": 0, "custom_discontinuation_status": ["in", ["Active", ""]]}
+	if source.custom_size and source.custom_base_colour:
+		filters.update({"custom_size": source.custom_size, "custom_base_colour": source.custom_base_colour})
+	elif source.custom_series_ref:
+		filters["custom_series_ref"] = source.custom_series_ref
+	else:
+		filters = None
+	if filters:
+		codes += frappe.get_all("Item", filters=filters, pluck="name", order_by="name asc", limit=ALTERNATE_LIMIT)
+
+	codes = list(dict.fromkeys(codes))[:ALTERNATE_LIMIT]
+	return [{"item": code, "itemName": frappe.db.get_value("Item", code, "item_name"), "mapped": code == mapped} for code in codes]
+
+
+def _removals(item: str | None = None) -> list[dict]:
+	"""Displays still up for an item that has left Active, whether the status was confirmed here or
+	set by hand. Pulling one back (sample_api.pullback_display) takes it off this list."""
+	conditions = ["dps.status = 'Active'", "i.custom_discontinuation_status in %(statuses)s"]
+	if item:
+		conditions.append("dps.item = %(item)s")
+	rows = frappe.db.sql(
+		f"""
+		select dps.name as placement, dps.item, i.item_name, i.custom_discontinuation_status as status,
+			dps.dealer, c.customer_name as dealer_name, dps.display_qty, dps.placement_date
+		from `tabDisplay Placement Slip` dps
+		inner join `tabItem` i on i.name = dps.item
+		inner join `tabCustomer` c on c.name = dps.dealer
+		where {" and ".join(conditions)}
+		order by dps.item, c.customer_name
+		""",
+		{"statuses": tuple(WITHDRAWN_STATUSES), "item": item},
+		as_dict=True,
+	)
+	alternates = {code: _alternates(code) for code in {r.item for r in rows}}
+	return [
+		{
+			"placement": r.placement,
+			"item": r.item,
+			"itemName": r.item_name,
+			"status": r.status,
+			"statusLabel": status_label(r.status),
+			"dealer": r.dealer,
+			"dealerName": r.dealer_name,
+			"displayQty": r.display_qty,
+			"placementDate": r.placement_date,
+			"alternates": alternates[r.item],
+		}
+		for r in rows
+	]
+
+
+def _notify(roles: set[str], subject: str):
+	for user in _users_with_any_role(roles):
+		frappe.get_doc({"doctype": "Notification Log", "for_user": user, "type": "Alert", "subject": subject}).insert(
+			ignore_permissions=True
+		)
+
+
+@frappe.whitelist(methods=["GET"])
+def withdrawal_review() -> dict:
+	"""The items waiting for a decision and the displays to take down."""
+	_assert_can_manage_display()
+	return {
+		"candidates": _candidates(),
+		"removals": _removals(),
+		"canConfirm": bool(set(frappe.get_roles(frappe.session.user)) & CONFIRM_ROLES),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def confirm_withdrawal(item: str, next_status: str) -> dict:
+	"""Move one item one step. `next_status` is the step the person saw on screen: if the item has
+	already moved or no longer qualifies, nothing happens, so a second click or a second user
+	cannot push it two steps."""
+	if not set(frappe.get_roles(frappe.session.user)) & CONFIRM_ROLES:
+		frappe.throw(_("Only Management can confirm a product withdrawal."), frappe.PermissionError)
+	candidate = next((c for c in _candidates(item) if c["nextStatus"] == next_status), None)
+	if not candidate:
+		frappe.throw(_("This item is no longer waiting for that change. Refresh the list."), frappe.ValidationError)
+
+	# set_value, not save(): an unrelated gap on the item (a missing HSN code, say) must not
+	# block the decision. The comment keeps the record a save would have kept.
+	frappe.db.set_value("Item", item, "custom_discontinuation_status", next_status)
+	frappe.get_doc("Item", item).add_comment(
+		"Info",
+		_("Withdrawal confirmed: {0} to {1}. On display in {2} store(s), {3} box(es) sold at retail in 12 months.").format(
+			candidate["statusLabel"], candidate["nextStatusLabel"], candidate["displayStores"], candidate["retailSalesBoxes"]
+		),
 	)
 
-
-def _annual_sales_boxes(item_code: str) -> float:
-	since = add_days(today(), -365)
-	total = frappe.db.sql(
-		"""
-		select sum(soi.qty)
-		from `tabSales Order Item` soi
-		join `tabSales Order` so on so.name = soi.parent
-		where soi.item_code = %s and so.docstatus = 1
-		  and so.custom_fulfillment_stage = 'Delivered' and so.transaction_date >= %s
-		""",
-		(item_code, since),
-	)[0][0]
-	return total or 0
+	removals = _removals(item)
+	if removals:
+		_notify(
+			NOTIFY_DISPLAY_ROLES,
+			_("{0} is now {1}: {2} display(s) to pull back").format(item, candidate["nextStatusLabel"], len(removals)),
+		)
+	return {"item": item, "status": next_status, "removals": removals, "alternates": _alternates(item)}
 
 
 def evaluate_product_withdrawals() -> int:
-	"""Daily scheduled job. For every Item on an opted-in Series that's still in a
-	reviewable status (anything before Pulled Back), steps its status forward one
-	stage the moment all three signals breach that Series' thresholds at once — an
-	item still selling briskly, or one with plenty of store presence, or one that
-	simply hasn't been idle long enough, is left alone. Returns the number of items
-	actually moved, so callers/tests don't have to re-query to check whether
-	anything happened."""
-	series_thresholds = _series_with_thresholds()
-	if not series_thresholds:
-		return 0
-
-	items = frappe.get_all(
-		"Item",
-		fields=["name", "custom_discontinuation_status", "custom_series_ref"],
-		filters={
-			"custom_series_ref": ["in", list(series_thresholds)],
-			"custom_discontinuation_status": ["in", list(FORWARD_STEPS)],
-		},
-	)
-
-	moved = 0
-	for item in items:
-		thresholds = series_thresholds[item.custom_series_ref]
-
-		days_idle = _days_since_last_sale(item.name)
-		if days_idle is None or days_idle < thresholds.withdrawal_no_sale_days_threshold:
-			continue
-		if _store_count(item.name) >= thresholds.withdrawal_min_store_count:
-			continue
-		if _annual_sales_boxes(item.name) >= thresholds.withdrawal_min_annual_sales_boxes:
-			continue
-
-		next_status = FORWARD_STEPS.get(item.custom_discontinuation_status or "Active")
-		if not next_status:
-			continue
-		frappe.db.set_value("Item", item.name, "custom_discontinuation_status", next_status)
-		moved += 1
-	return moved
+	"""Daily scheduled job: tell Management how many items are waiting. Changes no status. Returns
+	that number so callers and tests need not work it out again."""
+	waiting = len(_candidates())
+	if waiting:
+		_notify({"DMS Management"}, _("Product withdrawal: {0} item(s) waiting for your confirmation").format(waiting))
+	return waiting

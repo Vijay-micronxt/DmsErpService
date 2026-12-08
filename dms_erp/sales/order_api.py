@@ -134,6 +134,9 @@ def _serialize(doc, context: dict | None = None) -> dict:
 			for row in doc.taxes
 		],
 		"totalTaxesAndCharges": doc.total_taxes_and_charges,
+		# Already one of the tax rows above (sales/freight.py); repeated so the builder can refill it.
+		"freight": flt(doc.get("custom_freight")),
+		"deliveryPincode": doc.get("custom_delivery_pincode"),
 		# A saved-but-unsubmitted order is "Draft" whatever its stage field holds (finalize_new_order).
 		"stage": "Draft" if doc.docstatus == 0 else doc.custom_fulfillment_stage,
 		"amendedFrom": doc.get("amended_from"),
@@ -820,6 +823,8 @@ def _create_order(
 	draft: bool = False,
 	draft_order: str | None = None,
 	payment_terms: str | None = None,
+	freight: float | None = None,
+	delivery_pincode: str | None = None,
 ) -> dict:
 	"""`draft` saves the order without submitting it (create_order's `save_as_draft`). `draft_order`
 	names an existing draft to fill with these lines/header and submit IN PLACE rather than
@@ -899,6 +904,10 @@ def _create_order(
 				"items": items,
 			}
 		)
+	if freight is not None:
+		so.custom_freight = flt(freight)
+	if delivery_pincode is not None:
+		so.custom_delivery_pincode = delivery_pincode.strip()
 	apply_tax_template(so, resolve_tax_template_arg(dealer, taxes_and_charges))
 	apply_terms(so, payment_terms)
 
@@ -929,6 +938,8 @@ def create_order(
 	save_as_draft: bool = False,
 	draft_order: str | None = None,
 	payment_terms: str | None = None,
+	freight: float | None = None,
+	delivery_pincode: str | None = None,
 ):
 	"""`save_as_draft` saves the order without submitting it, same as the Quotation Builder's
 	Save as draft: no approval gates, no price/stock checks, no stock reserved, the Inquiry is not
@@ -966,7 +977,9 @@ def create_order(
 	A line may also carry `uom` (sheet 7.8 -- Box/Pcs/Sqft/Sqm/Kg/Gram; Box when
 	left unset), converted to boxes by normalize_order_line_uoms before anything
 	else -- channel classification, the credit-limit estimate, pricing -- ever
-	sees `qty`, since every one of those is a box-qty rule."""
+	sees `qty`, since every one of those is a box-qty rule.
+
+	`freight` is before GST (sales/freight.py). Left unset, a draft keeps the freight it has."""
 	_assert_can_manage_orders()
 	if not lines:
 		frappe.throw(_("At least one line is required."), frappe.ValidationError)
@@ -993,6 +1006,13 @@ def create_order(
 		current = frappe.db.get_value("Sales Order", draft_order, "payment_terms_template") if draft_order else None
 		assert_may_choose(dealer, payment_terms, current=current)
 		create_kwargs["payment_terms"] = payment_terms
+	if draft_order and freight is None:
+		# So the credit-limit estimate counts the freight the draft already carries.
+		freight = flt(frappe.db.get_value("Sales Order", draft_order, "custom_freight")) or None
+	if freight is not None and (flt(freight) or draft_order):
+		create_kwargs["freight"] = flt(freight)
+	if delivery_pincode is not None and (delivery_pincode or draft_order):
+		create_kwargs["delivery_pincode"] = delivery_pincode
 
 	if sbool(save_as_draft):
 		return _create_order(**create_kwargs, draft=True)
@@ -1028,7 +1048,7 @@ def create_order(
 
 		return gate_credit_limit(
 			dealer=kwargs["dealer"],
-			additional_value=_estimate_order_value(kwargs["dealer"], kwargs["lines"]),
+			additional_value=_estimate_order_value(kwargs["dealer"], kwargs["lines"]) + flt(kwargs.get("freight")),
 			reference_doctype="Sales Order",
 			applier_action="create_order",
 			create_fn=_create_after_discount_gate,
@@ -1098,6 +1118,8 @@ def update_draft_order(
 	taxes_and_charges: str | None = None,
 	channel: str | None = None,
 	payment_terms: str | None = None,
+	freight: float | None = None,
+	delivery_pincode: str | None = None,
 ):
 	"""Saves a draft order in place from the order builder (reopened with ?draft=). Same rules as
 	saving a new draft: no approval gates, no price/stock checks. The dealer and source can't change."""
@@ -1124,6 +1146,8 @@ def update_draft_order(
 		save_as_draft=True,
 		draft_order=order,
 		payment_terms=payment_terms,
+		freight=freight,
+		delivery_pincode=delivery_pincode,
 	)
 
 
@@ -1413,6 +1437,12 @@ def _stamp_transport(target, so) -> None:
 	target.vehicle_no = vehicle
 	target.lr_no = lr_no
 	target.transporter_name = name
+	carrier = so.get("custom_outward_transporter")
+	supplier = frappe.db.get_value("Transporter", carrier, "supplier") if carrier else None
+	if supplier:
+		# The e-Way Bill takes the transporter from the Supplier, not from this app's fleet master.
+		target.transporter = supplier
+		target.gst_transporter_id = frappe.db.get_value("Supplier", supplier, "gst_transporter_id")
 	target.tally_vehicle_no = vehicle
 	target.tally_lr_no = lr_no
 	target.tally_transporter = name
@@ -1731,7 +1761,7 @@ def _draft_invoice_of(order: str) -> str | None:
 
 
 @frappe.whitelist(methods=["POST"])
-def create_consolidated_sales_invoice(orders: list[str]):
+def create_consolidated_sales_invoice(orders: list[str] | str):
 	"""Client request (Oct 2026, Vijay/Karthik over WhatsApp): several Sales Orders billed as
 	one Sales Invoice. Delivery Notes are deliberately left out of scope -- Karthik's own point
 	in that chat was that clubbing those too "will change the current system flow" and isn't
@@ -1757,6 +1787,7 @@ def create_consolidated_sales_invoice(orders: list[str]):
 	after the first one's mapped item rows onto the first order's own mapped invoice -- never
 	manually recomputed, only ERPNext's own calculate_taxes_and_totals (run automatically at
 	insert/submit) ever derives the totals, same as every other document this app creates."""
+	orders = frappe.parse_json(orders) if isinstance(orders, str) else orders
 	_assert_can_manage_orders()
 
 	orders = list(dict.fromkeys(orders or []))

@@ -65,6 +65,7 @@ def _serialize(doc) -> dict:
 		"id": doc.name,
 		"transporterName": doc.transporter_name,
 		"contact": doc.contact,
+		"supplier": doc.supplier,
 		"vehicles": [_serialize_vehicle(row) for row in doc.vehicles],
 	}
 
@@ -133,6 +134,26 @@ def _validate_vehicle(vehicle: dict, exclude_row_name: str | None = None) -> dic
 	}
 
 
+def check_transporter(doc):
+	"""The vehicle checks, for a Transporter saved directly (ERP Desk): a plate number belongs to one
+	vehicle across all fleets, capacity is positive and the driver's mobile is a real number."""
+	if doc.supplier and not frappe.db.get_value("Supplier", doc.supplier, "is_transporter"):
+		frappe.throw(_("Tick Is Transporter on supplier {0} before linking it.").format(doc.supplier), frappe.ValidationError)
+	before = doc.get_doc_before_save()
+	unchanged = {}
+	if before:
+		unchanged = {row.name: (row.vehicle_number, row.driver_mobile, row.capacity_tonnes, row.transit_days) for row in before.vehicles}
+	seen = set()
+	for row in doc.vehicles:
+		# Rows nobody touched are left as they are, so old data can't block an unrelated edit.
+		if unchanged.get(row.name) != (row.vehicle_number, row.driver_mobile, row.capacity_tonnes, row.transit_days):
+			cleaned = _validate_vehicle(row.as_dict(), exclude_row_name=row.name)
+			row.vehicle_number, row.driver_mobile = cleaned["vehicle_number"], cleaned["driver_mobile"]
+		if row.vehicle_number in seen:
+			frappe.throw(_("Vehicle {0} is listed more than once.").format(row.vehicle_number), frappe.ValidationError)
+		seen.add(row.vehicle_number)
+
+
 @frappe.whitelist(methods=["GET"])
 def list_transporters(search: str | None = None, limit: int = 20, offset: int = 0):
 	limit, offset = clamp(limit, offset)
@@ -157,12 +178,27 @@ def list_transporters(search: str | None = None, limit: int = 20, offset: int = 
 
 
 @frappe.whitelist(methods=["GET"])
+def list_transport_suppliers():
+	"""The suppliers a transporter can be linked to, with the ID the e-Way Bill needs."""
+	_assert_can_manage_transporters()
+	rows = frappe.get_all(
+		"Supplier",
+		filters={"is_transporter": 1, "disabled": 0},
+		fields=["name", "supplier_name", "gst_transporter_id"],
+		order_by="supplier_name",
+	)
+	return [{"id": r.name, "name": r.supplier_name, "gstTransporterId": r.gst_transporter_id} for r in rows]
+
+
+@frappe.whitelist(methods=["GET"])
 def get_transporter(transporter: str):
 	return _serialize(frappe.get_doc("Transporter", transporter))
 
 
 @frappe.whitelist(methods=["POST"])
-def create_transporter(transporter_name: str, contact: str | None = None, vehicles: list[dict] | None = None):
+def create_transporter(
+	transporter_name: str, contact: str | None = None, vehicles: list[dict] | None = None, supplier: str | None = None
+):
 	_assert_can_manage_transporters()
 
 	if not transporter_name or not transporter_name.strip():
@@ -183,6 +219,7 @@ def create_transporter(transporter_name: str, contact: str | None = None, vehicl
 			"doctype": "Transporter",
 			"transporter_name": transporter_name.strip(),
 			"contact": contact,
+			"supplier": supplier or None,
 			"vehicles": validated,
 		}
 	)
@@ -191,11 +228,14 @@ def create_transporter(transporter_name: str, contact: str | None = None, vehicl
 
 
 @frappe.whitelist(methods=["POST", "PUT"])
-def update_transporter(transporter: str, contact: str | None = None):
+def update_transporter(transporter: str, contact: str | None = None, supplier: str | None = None):
+	"""`supplier` left out keeps the link as it is; an empty value removes it."""
 	_assert_can_manage_transporters()
 
 	doc = frappe.get_doc("Transporter", transporter)
 	doc.contact = contact
+	if supplier is not None:
+		doc.supplier = supplier or None
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 

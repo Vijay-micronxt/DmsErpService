@@ -134,8 +134,9 @@ def auto_allocate(task: str):
 
 
 @frappe.whitelist(methods=["POST", "PUT"])
-def patch_task(task: str, patch: dict):
+def patch_task(task: str, patch: dict | str):
 	_assert_can_manage_picking()
+	patch = frappe.parse_json(patch)
 
 	field_map = {"picker": "picker", "status": "status", "allocated": "allocated_qty", "batchNumber": "batch_no", "suggestedBayId": "suggested_bay"}
 

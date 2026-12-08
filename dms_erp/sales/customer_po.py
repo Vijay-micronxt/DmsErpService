@@ -37,6 +37,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, now_datetime
 
+from dms_erp.catalog import dealer_codes
+
 DPO = "Dealer Purchase Order"
 MAX_PO_BYTES = 10 * 1024 * 1024
 # A PO stays replaceable until an order has been made from it: that order already carries its own
@@ -493,7 +495,7 @@ def _match_line(line: dict, dealer: str, closest=None) -> dict:
 	if code and frappe.db.exists("Item", code):
 		item, matched_by = code, "item code"
 	elif code:
-		item = frappe.db.get_value("Item Dealer Code", {"dealer": dealer, "customer_item_code": code}, "parent")
+		item = dealer_codes.item_for(dealer, code)
 		matched_by = "your item code" if item else None
 	if not item and closest and (name or code):
 		try:
