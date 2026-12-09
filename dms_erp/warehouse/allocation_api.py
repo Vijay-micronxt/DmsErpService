@@ -305,7 +305,7 @@ def create_allocation(
 			bay = get_bay(line["bay"])
 			# Everything this slip puts in the bay counts against its free space, not each line alone.
 			bay_totals[bay.name] = bay_totals.get(bay.name, 0) + float(line["qty"])
-			errors = [i for i in validate_allocation(bay.custom_bay_code, bay_totals[bay.name], item_group) if i["level"] == "error"]
+			errors = [i for i in validate_allocation(bay.custom_bay_code, bay_totals[bay.name], item_group, entry["item"]) if i["level"] == "error"]
 			if errors:
 				frappe.throw(errors[0]["message"], frappe.ValidationError)
 			entry["placed"].append({"bay": bay.name, "qty": float(line["qty"])})

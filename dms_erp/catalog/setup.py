@@ -133,6 +133,13 @@ CUSTOM_FIELDS = {
 		},
 		{"fieldname": "custom_width_mm", "fieldtype": "Float", "label": "Tile Width (mm)", "insert_after": "custom_height_mm"},
 		{
+			"fieldname": "custom_box_thickness_mm",
+			"fieldtype": "Float",
+			"label": "Box Thickness (mm)",
+			"description": "How thick one packed box is, the way it stands in a bay (1 inch = 25.4). With Tile Width and Tile Height this decides how many boxes of this item a bay holds; left blank, a bay's capacity is worked out for a 1 inch box and shown as approximate.",
+			"insert_after": "custom_width_mm",
+		},
+		{
 			"fieldname": "custom_discontinuation_status",
 			"fieldtype": "Select",
 			"label": "Discontinuation Status",
@@ -140,7 +147,7 @@ CUSTOM_FIELDS = {
 			"default": "Active",
 			"in_list_view": 1,
 			"in_standard_filter": 1,
-			"insert_after": "custom_width_mm",
+			"insert_after": "custom_box_thickness_mm",
 		},
 		{
 			"fieldname": "custom_moq",

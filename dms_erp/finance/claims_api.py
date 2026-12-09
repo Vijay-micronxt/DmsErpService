@@ -361,6 +361,7 @@ def update_claim_status(
 		doc.settled_amount = settled_amount if settled_amount is not None else doc.claim_amount
 		doc.settled_at = today()
 		doc.settlement_journal_entry = accounting.post_claim_settlement(doc.claim_amount, doc.settled_amount, doc.name)
+	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 

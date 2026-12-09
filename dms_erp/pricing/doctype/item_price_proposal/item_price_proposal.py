@@ -1,7 +1,13 @@
 from frappe.model.document import Document
 
+from dms_erp.desk_guard import block_hand_edit
+
 
 class ItemPriceProposal(Document):
+	def validate(self):
+		# Approving also publishes the rate as an Item Price and records who approved it.
+		block_hand_edit(self, "status", ("Approved",), "Use Approve Price.")
+
 	def insurance_amount(self) -> float:
 		"""BRD C.7.1: insurance is a % of the basic (purchase) cost, standardised per series."""
 		return round((self.purchase_cost or 0) * (self.get("insurance_pct") or 0) / 100, 2)

@@ -209,5 +209,6 @@ def record_payment(record: str, amount_paid: float, payment_mode: str, payment_r
 	if doc.status in ("Partially Paid", "Paid"):
 		posted = accounting.post_labour_payment(amount_paid, doc.name)
 		doc.payment_entry = posted or doc.payment_entry
+	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)

@@ -261,7 +261,10 @@ def list_bays(
 	parent_warehouse: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
+	item: str | None = None,
 ):
+	"""`item` makes each bay's capacity and free boxes those for that item's tile width and box
+	thickness, so a screen choosing where to put stock sees real room, not the reference item's."""
 	limit, offset = clamp(limit, offset)
 	filters = _bay_filters(search, bay_type, status, parent_warehouse)
 	total = frappe.db.count("Warehouse", filters=filters)
@@ -269,7 +272,7 @@ def list_bays(
 		"Warehouse", filters=filters, pluck="name", order_by="custom_bay_code asc", limit_start=offset, limit_page_length=limit
 	)
 	return {
-		"items": [serialize_bay(frappe.get_doc("Warehouse", name)) for name in names],
+		"items": [serialize_bay(frappe.get_doc("Warehouse", name), item) for name in names],
 		"total": total,
 		"limit": limit,
 		"offset": offset,

@@ -1,10 +1,12 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from unittest.mock import patch
+
 from dms_erp.warehouse import bay_api
 from dms_erp.warehouse.test_fixtures import bay_size_kwargs, ensure_company, make_bay
 from dms_erp.warehouse.setup import setup_warehouse
-from dms_erp.warehouse.utils import bay_size_label, compute_bay_capacity
+from dms_erp.warehouse.utils import bay_capacity_for_item, bay_size_label, compute_bay_capacity
 
 
 class TestBayApi(FrappeTestCase):
@@ -34,6 +36,42 @@ class TestBayApi(FrappeTestCase):
 		two_inch = compute_bay_capacity(12192, 1828.8, 100, 4, 5, box_thickness_mm=50.8)
 		self.assertEqual((two_inch["lowerStackBoxes"], two_inch["upperStackBoxes"]), (36, 27))
 		self.assertEqual(two_inch["capacityBoxes"], 17 * 63)
+
+	def test_a_bays_capacity_follows_the_item_being_stored(self):
+		# The 40 x 6 ft bay from the worked example, with each item's own tile width and box thickness.
+		bay = frappe._dict(
+			custom_length_mm=12192, custom_width_mm=1828.8, custom_height_mm=2438.4, custom_slot_gap_mm=100, custom_back_margin_boxes=4,
+			custom_front_margin_boxes=5, custom_capacity_boxes=2295,
+		)
+
+		def capacity(tile, thickness):
+			with patch("dms_erp.warehouse.utils.item_packing", return_value={"tileWidthMm": tile, "boxThicknessMm": thickness, "boxHeightMm": 1200, "exact": True}):
+				return bay_capacity_for_item(bay, "X")
+
+		self.assertEqual(capacity(600, 25.4)["capacityBoxes"], 2295)
+		self.assertEqual(capacity(600, 50.8)["capacityBoxes"], 1071)
+		self.assertEqual(capacity(300, 25.4)["capacityBoxes"], 4050)
+		self.assertEqual(capacity(1200, 25.4)["capacityBoxes"], 1215)
+
+	def test_without_an_item_the_stored_capacity_is_used_and_approximate(self):
+		bay = frappe._dict(custom_length_mm=12192, custom_width_mm=1828.8, custom_capacity_boxes=2295)
+		result = bay_capacity_for_item(bay, None)
+		self.assertEqual((result["capacityBoxes"], result["exact"]), (2295, False))
+
+	def test_stacks_follow_the_bay_height_less_clearance_over_the_box_height(self):
+		def at(box_height, bay_height=2438.4):
+			return compute_bay_capacity(12192, 1828.8, 100, 4, 5, bay_height_mm=bay_height, top_clearance_mm=15, box_height_mm=box_height)
+
+		# The worked example: 2,438.4 - 15 = 2,423.4 usable, so two 1,200 mm boxes fit and 17 x 135 = 2,295.
+		self.assertEqual((at(1200)["stacks"], at(1200)["capacityBoxes"]), (2, 2295))
+		# A taller box leaves room for one stack only: the lower one.
+		self.assertEqual((at(1800)["stacks"], at(1800)["boxesPerSlot"]), (1, 72))
+		# A box taller than the bay does not fit at all.
+		self.assertEqual(at(2500)["capacityBoxes"], 0)
+		# A lower bay (7 ft) can't take two 1,200 mm boxes.
+		self.assertEqual(at(1200, bay_height=2133.6)["stacks"], 1)
+		# 300 mm boxes: 8 stacks, each further one the size of the upper stack.
+		self.assertEqual(at(300)["boxesPerSlot"], 72 + 63 * 7)
 
 	def test_compute_bay_capacity_never_goes_negative(self):
 		# Margins bigger than the stack leave no upper stack, not a negative one.

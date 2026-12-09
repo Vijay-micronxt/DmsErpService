@@ -590,7 +590,7 @@ POST update_draft_payment {payment, ...same}   submit_payment {payment}   delete
 ### 2.6b discounts, bulk sheets, pickup suggestions, PO follow-up
 
 - `catalog.series_api.list_series(search?, limit, offset, supplier?, size?, thickness?, finish?, sub_finish?, color?, base_colour?, design?, reorder_frequency?, withdrawal?: "on"|"off")` GET → series with `itemCount`
-- `catalog.withdrawal_api.withdrawal_review()` → `{candidates, removals, canConfirm}` (BRD C.10.5; Sales, Warehouse, Management)
+- `catalog.withdrawal_api.withdrawal_review()` → `{candidates, removals, pulledBack, canConfirm}` (BRD C.10.5; Sales, Warehouse, Management)
 - `catalog.withdrawal_api.confirm_withdrawal(item, next_status)` — Management only; moves one item one step and returns `{item, status, removals, alternates}`
 - `catalog.series_api.list_series_filter_options()` GET → `{suppliers: [{value, label}], sizes, thicknesses, finishes, subFinishes, colours, baseColours, designs, reorderFrequencies}`
 

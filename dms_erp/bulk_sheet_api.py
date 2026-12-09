@@ -79,6 +79,7 @@ ITEM_COLUMNS = [
 	_col("Weight per Box (kg)", "custom_weight_per_box_kg", NUMBER),
 	_col("Height (mm)", "custom_height_mm", NUMBER),
 	_col("Width (mm)", "custom_width_mm", NUMBER),
+	_col("Box Thickness (mm)", "custom_box_thickness_mm", NUMBER),
 	_col("Default Supplier", "custom_default_supplier", help_text="Supplier id exactly as in the ERP.", link="Supplier"),
 ]
 

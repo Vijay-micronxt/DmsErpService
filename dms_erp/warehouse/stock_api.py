@@ -24,10 +24,10 @@ def suggest_batch_combination(item: str, required_qty: float):
 
 
 @frappe.whitelist(methods=["GET"])
-def suggest_bays(category: str, qty: float, kind: str = "normal"):
-	return utils.suggest_bays(category, qty, kind)
+def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | None = None):
+	return utils.suggest_bays(category, qty, kind, item)
 
 
 @frappe.whitelist(methods=["GET"])
-def validate_allocation(bay: str, qty: float, category: str):
-	return utils.validate_allocation(bay, qty, category)
+def validate_allocation(bay: str, qty: float, category: str, item: str | None = None):
+	return utils.validate_allocation(bay, qty, category, item)

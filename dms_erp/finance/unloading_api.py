@@ -142,5 +142,6 @@ def mark_paid(charge: str):
 	doc.paid_by = frappe.session.user
 	doc.paid_at = today()
 	doc.payment_entry = accounting.post_unloading_payment(truck.boxes * doc.rate_per_box, doc.name)
+	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)

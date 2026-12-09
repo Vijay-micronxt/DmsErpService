@@ -403,6 +403,7 @@ def approve_price(item: str, final_price: float, reason: str | None = None, pric
 	is_launch_list = price_list == DEALER_PRICE_LIST
 	if is_launch_list:
 		doc.status = "Approved"
+	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 
 	# Approved price becomes the live rate on that list everywhere Item Price is read.

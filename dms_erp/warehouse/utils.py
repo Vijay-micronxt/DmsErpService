@@ -28,6 +28,8 @@ DEFAULT_TOP_CLEARANCE_MM = 15
 # estimate, and it is why the figure is labelled approximate wherever it is shown.
 REFERENCE_TILE_WIDTH_MM = 600
 REFERENCE_BOX_THICKNESS_MM = 25.4
+# Stacks going up when the item's box height (or the bay's height) isn't known: the agreed two.
+DEFAULT_STACKS = 2
 
 
 def _floor_ratio(numerator: float, denominator: float) -> int:
@@ -45,22 +47,32 @@ def compute_bay_capacity(
 	front_margin_boxes: int,
 	tile_width_mm: float = REFERENCE_TILE_WIDTH_MM,
 	box_thickness_mm: float = REFERENCE_BOX_THICKNESS_MM,
+	bay_height_mm: float | None = None,
+	top_clearance_mm: float = DEFAULT_TOP_CLEARANCE_MM,
+	box_height_mm: float | None = None,
 ) -> dict:
-	"""Slots along the bay length, then two stacks per slot: a lower stack across the bay
-	width and an upper stack on it, 4 boxes in from the back and 5 short of the front.
+	"""Slots along the bay length, then stacks going up in each slot: a lower stack across the bay
+	width, and above it upper stacks 4 boxes in from the back and 5 short of the front.
 
 	A slot is as wide as the tile with `slot_gap_mm` between neighbours only, so n slots
 	need n*tile + (n-1)*gap <= length, i.e. n <= (length + gap) / (tile + gap).
 
-	Bay height is stored and required but does not limit anything yet: how many stacks fit
-	going up needs the item's box height, which the item does not carry. Two stacks is the
-	agreed model, so this always counts two."""
+	How many stacks fit going up is the usable height (bay height less the top clearance) over the
+	box height. A box taller than that leaves no stack at all. With no box height or bay height to
+	go on, it is the agreed two stacks, and the caller treats the result as approximate. Beyond two,
+	every further stack is the same size as the upper one (the step-down that was rejected would
+	shrink them again), so 3 stacks = lower + 2 x upper."""
 	slots = max(0, _floor_ratio(length_mm + slot_gap_mm, tile_width_mm + slot_gap_mm))
 	lower = max(0, _floor_ratio(width_mm, box_thickness_mm))
 	upper = max(0, lower - back_margin_boxes - front_margin_boxes)
-	per_slot = lower + upper
+	if bay_height_mm and box_height_mm:
+		stacks = max(0, _floor_ratio(bay_height_mm - top_clearance_mm, box_height_mm))
+	else:
+		stacks = DEFAULT_STACKS
+	per_slot = lower + upper * (stacks - 1) if stacks else 0
 	return {
 		"slots": slots,
+		"stacks": stacks,
 		"lowerStackBoxes": lower,
 		"upperStackBoxes": upper,
 		"boxesPerSlot": per_slot,
@@ -244,15 +256,65 @@ def bay_used_boxes(bay_name: str) -> float:
 	return float(total or 0)
 
 
-def bay_occupancy(bay) -> dict:
+def item_packing(item_code: str | None) -> dict:
+	"""What an item contributes to a bay's capacity: its tile width (slots along the bay) and the
+	thickness of one packed box (boxes per stack). Either one missing falls back to the reference
+	figure and marks the result approximate, so a half-filled item master never reads as exact."""
+	row = (
+		frappe.db.get_value("Item", item_code, ["custom_width_mm", "custom_box_thickness_mm", "custom_height_mm"], as_dict=True)
+		if item_code
+		else None
+	)
+	width = (row.custom_width_mm or 0) if row else 0
+	thickness = (row.custom_box_thickness_mm or 0) if row else 0
+	# A box stands on its tile's long side, so the tile height is how high one box stands.
+	height = (row.custom_height_mm or 0) if row else 0
+	return {
+		"tileWidthMm": width or REFERENCE_TILE_WIDTH_MM,
+		"boxThicknessMm": thickness or REFERENCE_BOX_THICKNESS_MM,
+		"boxHeightMm": height or None,
+		"exact": bool(width and thickness and height),
+	}
+
+
+def bay_capacity_for_item(bay, item_code: str | None = None) -> dict:
+	"""Capacity of this bay for this item, worked out from the bay's own size and the item's packing.
+	With no item, or a bay made before it had sizes, it is the stored figure and approximate."""
+	length, width = bay.get("custom_length_mm"), bay.get("custom_width_mm")
+	if not item_code or not length or not width:
+		return {"capacityBoxes": bay.custom_capacity_boxes or 0, "boxesPerSlot": None, "slots": None, "stacks": None, "exact": False}
+	packing = item_packing(item_code)
+	slot_gap = bay.get("custom_slot_gap_mm")
+	back = bay.get("custom_back_margin_boxes")
+	front = bay.get("custom_front_margin_boxes")
+	figures = compute_bay_capacity(
+		length,
+		width,
+		DEFAULT_SLOT_GAP_MM if slot_gap is None else slot_gap,
+		DEFAULT_BACK_MARGIN_BOXES if back is None else back,
+		DEFAULT_FRONT_MARGIN_BOXES if front is None else front,
+		packing["tileWidthMm"],
+		packing["boxThicknessMm"],
+		bay.get("custom_height_mm"),
+		DEFAULT_TOP_CLEARANCE_MM if bay.get("custom_top_clearance_mm") is None else bay.get("custom_top_clearance_mm"),
+		packing["boxHeightMm"],
+	)
+	# Without the bay's height there is nothing to count stacks against, however complete the item.
+	return {**figures, "exact": packing["exact"] and bool(bay.get("custom_height_mm"))}
+
+
+def bay_occupancy(bay, item_code: str | None = None) -> dict:
 	used = bay_used_boxes(bay.name)
-	capacity = bay.custom_capacity_boxes or 0
+	capacity = bay_capacity_for_item(bay, item_code)["capacityBoxes"]
 	pct = round((used / capacity) * 100) if capacity else 0
 	return {"current": used, "pct": pct, "free": max(0, capacity - used)}
 
 
-def serialize_bay(bay) -> dict:
-	occ = bay_occupancy(bay)
+def serialize_bay(bay, item_code: str | None = None) -> dict:
+	"""`item_code` makes capacity, occupancy and free boxes the figures for that item; without it
+	they are for the reference item and approximate."""
+	occ = bay_occupancy(bay, item_code)
+	for_item = bay_capacity_for_item(bay, item_code)
 	# parent_warehouse is the company-abbreviation-suffixed doc name (ERPNext's own
 	# Warehouse autoname behavior) — resolve it back to the clean display name.
 	parent_name = frappe.get_cached_value("Warehouse", bay.parent_warehouse, "warehouse_name") if bay.parent_warehouse else None
@@ -269,8 +331,12 @@ def serialize_bay(bay) -> dict:
 		if bay.get("custom_length_mm") and bay.get("custom_width_mm")
 		else None,
 		"units": units_of(bay),
-		# Approximate: worked out for the reference item (see REFERENCE_TILE_WIDTH_MM).
-		"capacityBoxes": bay.custom_capacity_boxes,
+		# For `item_code` when one was given and has its tile width and box thickness; otherwise worked
+		# out for the reference item (see REFERENCE_TILE_WIDTH_MM) and approximate.
+		"capacityBoxes": for_item["capacityBoxes"],
+		"capacityIsApproximate": not for_item["exact"],
+		"boxesPerSlot": for_item["boxesPerSlot"],
+		"stacks": for_item.get("stacks"),
 		# None on a bay created before these fields existed.
 		"lengthMm": bay.get("custom_length_mm"),
 		"widthMm": bay.get("custom_width_mm"),
@@ -580,7 +646,7 @@ def ensure_batch(item_code: str, batch_no: str, weight_per_box_kg: float | None 
 	return batch_no
 
 
-def suggest_bays(category: str, qty: float, kind: str = "normal") -> dict:
+def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | None = None) -> dict:
 	wanted_types = ["damage"] if kind == "damage" else ["insurance_claim"] if kind == "claim" else ["main"]
 
 	def score(bay_row, free):
@@ -605,7 +671,7 @@ def suggest_bays(category: str, qty: float, kind: str = "normal") -> dict:
 		suggestions = []
 		for name in bays:
 			bay = frappe.get_doc("Warehouse", name)
-			row = serialize_bay(bay)
+			row = serialize_bay(bay, item)
 			free = row["freeBoxes"]
 			if free <= 0:
 				continue
@@ -624,9 +690,9 @@ def suggest_bays(category: str, qty: float, kind: str = "normal") -> dict:
 	return {"main": build(wanted_types)[:4], "buffer": build(["buffer"])[:3]}
 
 
-def validate_allocation(bay_code: str, qty: float, category: str) -> list[dict]:
+def validate_allocation(bay_code: str, qty: float, category: str, item: str | None = None) -> list[dict]:
 	bay = get_bay(bay_code)
-	row = serialize_bay(bay)
+	row = serialize_bay(bay, item)
 	issues = []
 
 	if bay.custom_bay_type == "blocked" or bay.custom_bay_status == "blocked":
