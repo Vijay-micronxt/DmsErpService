@@ -334,7 +334,7 @@ def _assert_bays_fit(doc):
 			total = totals.setdefault(bays[row.warehouse], [0, row.item_code])
 			total[0] += flt(row.stock_qty) or flt(row.qty)
 	for code, (qty, item) in totals.items():
-		errors = [i for i in validate_allocation(code, qty, frappe.get_cached_value("Item", item, "item_group")) if i["level"] == "error"]
+		errors = [i for i in validate_allocation(code, qty, frappe.get_cached_value("Item", item, "item_group"), item) if i["level"] == "error"]
 		if errors:
 			frappe.throw(errors[0]["message"], frappe.ValidationError)
 

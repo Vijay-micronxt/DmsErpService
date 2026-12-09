@@ -209,6 +209,45 @@ def _removals(item: str | None = None) -> list[dict]:
 	]
 
 
+PULLED_BACK_LIMIT = 50
+
+
+def _pulled_back() -> list[dict]:
+	"""The other half of _removals: displays already taken down, newest first, so Management can see
+	what was decided for each (resell / write off / clearance) after it drops off the to-do list.
+	The slip has no pullback-date field of its own; `modified` is when it was set to Pulled Back,
+	as nothing edits a slip after that."""
+	rows = frappe.db.sql(
+		"""
+		select dps.name as placement, dps.item, i.item_name, dps.dealer, c.customer_name as dealer_name,
+			dps.display_qty, dps.placement_date, dps.`condition`, dps.pullback_decision, dps.modified
+		from `tabDisplay Placement Slip` dps
+		inner join `tabItem` i on i.name = dps.item
+		inner join `tabCustomer` c on c.name = dps.dealer
+		where dps.status = 'Pulled Back'
+		order by dps.modified desc
+		limit %(limit)s
+		""",
+		{"limit": PULLED_BACK_LIMIT},
+		as_dict=True,
+	)
+	return [
+		{
+			"placement": r.placement,
+			"item": r.item,
+			"itemName": r.item_name,
+			"dealer": r.dealer,
+			"dealerName": r.dealer_name,
+			"displayQty": r.display_qty,
+			"placementDate": r.placement_date,
+			"pulledBackOn": str(r.modified)[:10],
+			"condition": r.condition,
+			"decision": r.pullback_decision,
+		}
+		for r in rows
+	]
+
+
 def _notify(roles: set[str], subject: str):
 	for user in _users_with_any_role(roles):
 		frappe.get_doc({"doctype": "Notification Log", "for_user": user, "type": "Alert", "subject": subject}).insert(
@@ -223,6 +262,7 @@ def withdrawal_review() -> dict:
 	return {
 		"candidates": _candidates(),
 		"removals": _removals(),
+		"pulledBack": _pulled_back(),
 		"canConfirm": bool(set(frappe.get_roles(frappe.session.user)) & CONFIRM_ROLES),
 	}
 

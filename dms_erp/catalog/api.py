@@ -194,6 +194,7 @@ def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 		"weightPerBoxKg": item_doc.custom_weight_per_box_kg,
 		"heightMm": item_doc.get("custom_height_mm"),
 		"widthMm": item_doc.get("custom_width_mm"),
+		"boxThicknessMm": item_doc.get("custom_box_thickness_mm"),
 		# BRD D.2 -- the item's own custom_default_supplier if set, else its Series'
 		# supplier (see catalog.utils.item_default_supplier).
 		"defaultSupplier": item_default_supplier(item_doc.name),
@@ -345,6 +346,7 @@ _BULK_ITEM_FIELDS = (
 	"custom_weight_per_box_kg",
 	"custom_height_mm",
 	"custom_width_mm",
+	"custom_box_thickness_mm",
 	"custom_default_supplier",
 	"custom_moq",
 	"custom_production_moq",
@@ -487,6 +489,7 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"weightPerBoxKg": row.get("custom_weight_per_box_kg"),
 				"heightMm": row.get("custom_height_mm"),
 				"widthMm": row.get("custom_width_mm"),
+				"boxThicknessMm": row.get("custom_box_thickness_mm"),
 				"defaultSupplier": row.get("custom_default_supplier")
 				or (series_supplier.get(row.custom_series_ref) if row.get("custom_series_ref") else None),
 				"leadTimeDays": row.lead_time_days,
@@ -869,6 +872,7 @@ def update_product(item: str, patch: dict):
 		"weightPerBoxKg": "custom_weight_per_box_kg",
 		"heightMm": "custom_height_mm",
 		"widthMm": "custom_width_mm",
+		"boxThicknessMm": "custom_box_thickness_mm",
 		"leadTimeDays": "lead_time_days",
 		"hsnCode": "gst_hsn_code",
 		"images": "custom_images",

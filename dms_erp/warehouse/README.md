@@ -19,6 +19,17 @@ in this module.
   it, so they call the unpaginated `list_all_bays` instead of the whitelisted
   endpoint.
 
+- **Capacity is for the item being stored** (`utils.bay_capacity_for_item`) — the bay's own size gives the
+  length and width; the item gives the tile width (slots along the bay) and `Box Thickness (mm)` (boxes
+  across it). Free room, the bay dropdown, put-away and receipt checks all use it. An item missing either
+  figure falls back to the 600 mm tile / 1 inch box and the bay is flagged `capacityIsApproximate`, so a
+  half-filled item master never reads as exact. The bay's saved `custom_capacity_boxes` stays as that
+  reference figure for screens that have no item in hand. Stacks going up are the bay's height less its
+  top clearance, over the item's box height (its tile height, since a box stands on its long side): 8 ft
+  less 15 mm holds two 1,200 mm boxes, one 1,800 mm box, none if the box is taller than the bay. Past two,
+  each further stack counts as the upper one (an assumption, as the sheet only shows two); without a box
+  height the agreed two are used and the figure is approximate.
+
 - **Bay size units** (`units.py`) — a bay's length, width, height, slot gap and top clearance are
   always *stored* in millimetres: the capacity maths, validation and every bay saved before
   units existed work in mm, and a single stored unit means a bay can never be half in one unit

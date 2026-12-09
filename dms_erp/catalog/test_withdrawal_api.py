@@ -2,7 +2,7 @@ import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_months, today
 
-from dms_erp.catalog import series_api, withdrawal_api
+from dms_erp.catalog import sample_api, series_api, withdrawal_api
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.catalog.test_top_dealers import _invoice
 from dms_erp.warehouse.test_fixtures import ensure_company, make_dealer, make_item
@@ -119,6 +119,19 @@ class TestWithdrawalApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			withdrawal_api.confirm_withdrawal(item, "Partially Discontinued")
 		self.assertEqual(self._status(item), "Partially Discontinued")
+
+	def test_a_pulled_back_display_moves_from_the_to_do_list_to_the_done_list(self):
+		item = self._item("WITHDRAW-DONE-ITEM")
+		withdrawal_api.confirm_withdrawal(item, "Partially Discontinued")
+		slip = withdrawal_api._removals(item)[0]["placement"]
+
+		sample_api.pullback_display(slip, condition="Fair", decision="Resell")
+
+		self.assertNotIn(slip, [r["placement"] for r in withdrawal_api._removals(item)])
+		done = [r for r in withdrawal_api.withdrawal_review()["pulledBack"] if r["placement"] == slip]
+		self.assertEqual(len(done), 1)
+		self.assertEqual(done[0]["decision"], "Resell")
+		self.assertEqual(done[0]["condition"], "Fair")
 
 	def test_only_management_can_confirm(self):
 		item = self._item("WITHDRAW-ROLE-ITEM")

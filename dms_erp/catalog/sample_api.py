@@ -270,6 +270,7 @@ def approve_sample_request(request: str, approve: bool, batch: str | None = None
 	doc.approver = frappe.session.user
 	if batch:
 		doc.batch = batch
+	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 	return _serialize_request(doc)
 
@@ -383,6 +384,7 @@ def issue_sample(request: str, bay: str, batch_no: str | None = None, photo: str
 	qr_code = f"{doc.item}-{frappe.generate_hash(length=6).upper()}"
 	doc.sample_qr_code = qr_code
 	doc.approval_status = "Issued"
+	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 
 	_grant_dealer_item_sample(doc.dealer, doc.item)
@@ -622,6 +624,7 @@ def pullback_display(placement_slip: str, condition: str, decision: str):
 	placement.status = "Pulled Back"
 	placement.condition = condition
 	placement.pullback_decision = decision
+	placement.flags.dms_action = True
 	placement.save(ignore_permissions=True)
 
 	_revoke_dealer_item_sample_if_no_active_placement(placement.dealer, placement.item)

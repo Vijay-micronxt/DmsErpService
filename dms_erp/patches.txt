@@ -14,3 +14,6 @@ dms_erp.patches.index_cancel_check_tables
 dms_erp.patches.move_dealer_codes_to_customer_items
 dms_erp.patches.set_freight_account
 dms_erp.patches.move_inward_items_to_rows
+dms_erp.patches.normalise_pack_to_box
+
+dms_erp.patches.add_box_thickness_field

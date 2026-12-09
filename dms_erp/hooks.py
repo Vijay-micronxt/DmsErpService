@@ -30,6 +30,12 @@ doctype_js = {
 	"Sales Order": ["public/js/dms_drop_ship_order.js", "public/js/dms_order_actions.js"],
 	"Purchase Order": ["public/js/dms_drop_ship_purchase.js", "public/js/dms_purchase_actions.js", "public/js/dms_zero_rate.js"],
 	"Purchase Receipt": "public/js/dms_zero_rate.js",
+	"Item Price Proposal": "public/js/dms_status_actions.js",
+	"Sample Request": "public/js/dms_status_actions.js",
+	"Display Placement Slip": "public/js/dms_status_actions.js",
+	"Unloading Charge": "public/js/dms_status_actions.js",
+	"Insurance Claim": "public/js/dms_status_actions.js",
+	"Labour Attendance And Payment": "public/js/dms_status_actions.js",
 }
 extend_bootinfo = "dms_erp.catalog.box_qty.add_to_bootinfo"
 
