@@ -1,7 +1,7 @@
 """Whitelisted staff-app auth endpoints.
 
-Username+password only in this phase (no OTP — that's reserved for the separate
-dealer-facing app coming later). Passwords are verified through Frappe's own
+Username and password, then an emailed code when ERPNext's two-factor setting asks for one
+(see staff_otp). Passwords are verified through Frappe's own
 frappe.utils.password.check_password, never rolled by hand.
 
 Token model:
@@ -24,7 +24,7 @@ from frappe import _
 from frappe.utils import add_to_date, now_datetime
 from frappe.utils.password import check_password
 
-from dms_erp.auth import jwt_utils
+from dms_erp.auth import jwt_utils, staff_otp
 from dms_erp.auth.utils import build_user_profile, generate_opaque_token, hash_token
 
 # System Manager is included as an admin escape hatch (e.g. MicroNXT support access);
@@ -79,7 +79,24 @@ def login(usr: str, pwd: str, device_id: str, device_name: str | None = None):
 
 	_assert_staff_access(user)
 
+	if staff_otp.is_required(user):
+		return staff_otp.start(user, device_id)
 	return _issue_tokens(user, device_id, device_name)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def verify_login_otp(challenge: str, otp: str, device_id: str, device_name: str | None = None):
+	user = staff_otp.verify(challenge, otp, device_id)
+	# The account may have been switched off while the code was on its way.
+	if not frappe.db.get_value("User", user, "enabled"):
+		frappe.throw(_("This account is disabled"), frappe.AuthenticationError)
+	_assert_staff_access(user)
+	return _issue_tokens(user, device_id, device_name)
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def resend_login_otp(challenge: str, device_id: str):
+	return staff_otp.resend(challenge, device_id)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])

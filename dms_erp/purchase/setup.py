@@ -331,7 +331,19 @@ frappe.ui.form.on('Purchase Order', {
 }
 
 
+DEFAULT_ENQUIRY_THRESHOLD_BOXES = 150
+
+
+def seed_enquiry_threshold():
+	"""A field added to an existing Single starts with no value, which here would read as "no
+	threshold". Written only while it has never been saved, so 0 chosen later stays 0."""
+	key = {"doctype": "DMS Purchase Settings", "field": "supplier_enquiry_threshold_qty"}
+	if not frappe.db.sql("select 1 from tabSingles where doctype=%(doctype)s and field=%(field)s", key):
+		frappe.db.set_single_value(key["doctype"], key["field"], DEFAULT_ENQUIRY_THRESHOLD_BOXES)
+
+
 def setup_purchase():
 	create_custom_fields(CUSTOM_FIELDS, ignore_validate=True)
 	sync_client_scripts(CLIENT_SCRIPTS)
 	seed_brd_fleet()
+	seed_enquiry_threshold()

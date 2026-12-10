@@ -87,12 +87,12 @@ catalog visibility. Implemented.
   catalog automatically. `list_catalog_assignments` returns every existing catalog in one call (a
   dealer missing from it has nothing on); the staff app uses it instead of calling `catalog_for`
   once per dealer.
-- **Switching an item on makes the dealer's code row** (`dealer_codes.ensure_rows`): an
-  `Item Customer Detail` row for that dealer whose code is Pacific's own item code as a stand-in
-  (BRD C.1.5: Pacific does not invent a dealer's code). Screens, the portal and the catalog export
-  treat a code equal to the item's own as "not entered yet" and show nothing until a real dealer
-  code is typed over it. Switching the item off removes only an untouched stand-in
-  (`drop_stand_ins`), never a code someone really entered or a row with a sample out.
+- **Switching an item on generates the dealer's code** (`dealer_codes.ensure_rows`, client
+  requirement): an `Item Customer Detail` row for that dealer with a code made from the first three
+  letters or digits of their name and a per-dealer running number (`7SP-0001`). Issuing a sample
+  does the same. Switching an item off keeps the code, and a code already there is never changed, so
+  a dealer's own code typed over the generated one stays. `patches/generate_dealer_codes` replaced
+  the earlier placeholder (the item's own code) on existing rows.
 
 `stockQty`, `bay` and `lastSoldDays` are stubbed in API responses — they come from
 Phase 3 (Warehouse/Stock) and Phase 5 (Sales) respectively.

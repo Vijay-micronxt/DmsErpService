@@ -3,9 +3,13 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import now_datetime
 
+from dms_erp.purchase.supplier_enquiry import assert_not_repeated
+
 
 class VendorEnquiry(Document):
 	def validate(self):
+		if self.is_new():
+			assert_not_repeated(self)
 		# What record_vendor_response does, so an answer typed on the form counts the same.
 		if self.availability == "Partial" and not self.ready_qty:
 			frappe.throw(_("Partial availability needs a ready quantity greater than 0."), frappe.ValidationError)

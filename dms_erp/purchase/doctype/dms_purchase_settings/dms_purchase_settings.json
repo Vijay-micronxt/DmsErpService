@@ -21,7 +21,10 @@
   "combine_suppliers_within_km",
   "full_load_min_fill_pct",
   "column_break_msme",
-  "msme_reminder_days"
+  "msme_reminder_days",
+  "section_break_supplier_enquiry",
+  "supplier_enquiry_threshold_qty",
+  "send_supplier_enquiry_email"
  ],
  "fields": [
   {
@@ -132,12 +135,31 @@
    "label": "MSME Payment Reminder (Days)",
    "default": "30",
    "description": "An unpaid purchase invoice from an MSME supplier is flagged this many days after the supplier's invoice date."
+  },
+  {
+   "fieldname": "section_break_supplier_enquiry",
+   "fieldtype": "Section Break",
+   "label": "Supplier Enquiry for Out-of-Stock Items"
+  },
+  {
+   "default": "150",
+   "fieldname": "supplier_enquiry_threshold_qty",
+   "fieldtype": "Float",
+   "label": "Order Threshold (Boxes)",
+   "description": "When dealers are waiting for this many boxes or more of an item, no enquiry is sent: order it (the draft purchase order covers it). 0 = always enquire."
+  },
+  {
+   "default": "0",
+   "fieldname": "send_supplier_enquiry_email",
+   "fieldtype": "Check",
+   "label": "Email Supplier Enquiries",
+   "description": "Off: enquiries are only recorded in Vendor Enquiry. On: they are also emailed to the supplier's email address."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-05 19:30:00.000000",
+ "modified": "2026-12-10 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "DMS Purchase Settings",

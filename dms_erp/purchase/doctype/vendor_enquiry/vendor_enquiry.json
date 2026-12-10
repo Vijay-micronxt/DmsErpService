@@ -13,6 +13,7 @@
   "asked_on",
   "status",
   "remarks",
+  "emailed_on",
   "section_break_response",
   "availability",
   "ready_qty",
@@ -76,6 +77,13 @@
    "label": "Remarks (at enquiry)"
   },
   {
+   "fieldname": "emailed_on",
+   "fieldtype": "Datetime",
+   "label": "Emailed to Supplier On",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "section_break_response",
    "fieldtype": "Section Break",
    "label": "Vendor Response"
@@ -137,7 +145,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-03 22:00:00.000000",
+ "modified": "2026-12-10 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Purchase",
  "name": "Vendor Enquiry",
