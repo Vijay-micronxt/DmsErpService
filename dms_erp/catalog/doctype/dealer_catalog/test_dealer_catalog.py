@@ -49,10 +49,43 @@ class TestDealerCatalog(FrappeTestCase):
 		frappe.set_user("Administrator")
 		if frappe.db.exists("Dealer Catalog", self.dealer):
 			frappe.delete_doc("Dealer Catalog", self.dealer, force=True, ignore_permissions=True)
+		for item in (self.item_a, self.item_b):
+			frappe.db.delete("Item Customer Detail", {"parent": item, "customer_name": self.dealer})
 
-	def test_unassigned_dealer_falls_back_to_full_catalog(self):
-		self.assertTrue(api.is_visible(self.dealer, self.item_a))
-		self.assertIn(self.item_a, api.catalog_for(self.dealer))
+	def _codes(self, item):
+		return frappe.get_all(
+			"Item Customer Detail", filters={"parent": item, "customer_name": self.dealer}, fields=["ref_code", "custom_sample_issued"]
+		)
+
+	def test_a_dealer_with_nothing_switched_on_can_order_nothing(self):
+		# Every item starts off for every dealer; Purchase switches them on dealer by dealer.
+		self.assertFalse(api.is_visible(self.dealer, self.item_a))
+		self.assertEqual(api.catalog_for(self.dealer), [])
+
+	def test_switching_an_item_on_makes_the_dealers_code_row(self):
+		api.set_product_visibility(self.dealer, self.item_a, True)
+		# Pacific's own item code stands in until the dealer's real code is typed.
+		self.assertEqual(self._codes(self.item_a), [{"ref_code": self.item_a, "custom_sample_issued": 0}])
+		self.assertEqual(self._codes(self.item_b), [])
+		# Switching it on again does not add a second row.
+		api.set_product_visibility(self.dealer, self.item_a, True)
+		self.assertEqual(len(self._codes(self.item_a)), 1)
+
+	def test_switching_an_item_off_drops_only_the_stand_in_code(self):
+		api.set_product_visibility(self.dealer, self.item_a, True)
+		api.set_product_visibility(self.dealer, self.item_b, True)
+		frappe.db.set_value(
+			"Item Customer Detail", {"parent": self.item_b, "customer_name": self.dealer}, "ref_code", "DEALER-OWN-CODE"
+		)
+		api.set_product_visibility(self.dealer, self.item_a, False)
+		api.set_product_visibility(self.dealer, self.item_b, False)
+		self.assertEqual(self._codes(self.item_a), [])
+		self.assertEqual([c["ref_code"] for c in self._codes(self.item_b)], ["DEALER-OWN-CODE"])
+
+	def test_a_category_switch_makes_a_code_row_for_each_item(self):
+		api.set_category_visibility(self.dealer, "Vitrified", True)
+		self.assertEqual(len(self._codes(self.item_a)), 1)
+		self.assertEqual(self._codes(self.item_b), [])
 
 	def test_browsable_catalog_for_includes_unassigned_items(self):
 		# ISS-2026-00644: browsable_catalog_for ignores assignment entirely -- a
@@ -80,27 +113,20 @@ class TestDealerCatalog(FrappeTestCase):
 		api.set_product_visibility(self.dealer, self.item_a, False)
 		self.assertFalse(api.is_visible(self.dealer, self.item_a))
 
-	def test_hiding_one_item_from_an_unassigned_dealer_keeps_everything_else(self):
-		# The real report: hiding one item from a dealer with no catalog left them an
-		# EMPTY catalog (orderable 4,338 -> 0) instead of "everything but that one".
+	def test_hiding_an_item_from_a_dealer_with_nothing_on_changes_nothing(self):
 		api.set_product_visibility(self.dealer, self.item_a, False)
-
 		self.assertFalse(api.is_visible(self.dealer, self.item_a))
-		self.assertTrue(api.is_visible(self.dealer, self.item_b))
-		catalog = api.catalog_for(self.dealer)
-		self.assertNotIn(self.item_a, catalog)
-		self.assertIn(self.item_b, catalog)
-		self.assertEqual(len(catalog), len(api.browsable_catalog_for(self.dealer)) - 1)
+		self.assertFalse(frappe.db.exists("Dealer Catalog", self.dealer))
 
-	def test_hide_all_category_on_an_unassigned_dealer_keeps_other_categories(self):
+	def test_hide_all_category_on_a_dealer_with_nothing_on_changes_nothing(self):
 		api.set_category_visibility(self.dealer, "Vitrified", False)
-
-		self.assertFalse(api.is_visible(self.dealer, self.item_a))
-		self.assertTrue(api.is_visible(self.dealer, self.item_b))
+		self.assertFalse(frappe.db.exists("Dealer Catalog", self.dealer))
 		self.assertEqual(api.category_coverage(self.dealer, "Vitrified")["visible"], 0)
 
 	def test_visibility_accepts_string_booleans(self):
 		# A form-encoded POST delivers "false" as a truthy string.
+		api.set_product_visibility(self.dealer, self.item_a, "true")
+		api.set_product_visibility(self.dealer, self.item_b, "true")
 		api.set_product_visibility(self.dealer, self.item_a, "false")
 		self.assertFalse(api.is_visible(self.dealer, self.item_a))
 		self.assertTrue(api.is_visible(self.dealer, self.item_b))
@@ -139,6 +165,7 @@ class TestDealerCatalog(FrappeTestCase):
 			frappe.db.set_value("Item", self.item_b, "custom_discontinuation_status", "Active")
 
 	def test_catalog_for_excludes_pulled_back_items_for_unassigned_dealer(self):
+		api.set_product_visibility(self.dealer, self.item_a, True)
 		frappe.db.set_value("Item", self.item_a, "custom_discontinuation_status", "Pulled Back")
 		try:
 			self.assertNotIn(self.item_a, api.catalog_for(self.dealer))

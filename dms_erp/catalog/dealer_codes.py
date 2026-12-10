@@ -7,6 +7,7 @@ rewritten."""
 
 import frappe
 from frappe import _
+from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 from frappe.utils import cint
 
 TABLE = "Item Customer Detail"
@@ -70,3 +71,87 @@ def replace(item_doc, rows: list[dict]):
 				"custom_sample_issued_date": dates.get(dealer),
 			},
 		)
+
+
+LINE_DOCTYPES = ("Inquiry Item", "Quotation Item", "Sales Order Item", "Delivery Note Item", "Sales Invoice Item")
+
+
+def shown() -> bool:
+	"""Whether this client wants dealer item codes on sales documents (DMS Sales Settings, off by default)."""
+	return bool(frappe.utils.cint(frappe.db.get_single_value("DMS Sales Settings", "show_dealer_item_code")))
+
+
+def apply_visibility(show: bool):
+	"""Show or hide the "Customer's Item Code" column on every sales line in ERP Desk."""
+	for doctype in LINE_DOCTYPES:
+		make_property_setter(doctype, "customer_item_code", "hidden", int(not show), "Check", validate_fields_for_doctype=False)
+		make_property_setter(doctype, "customer_item_code", "in_list_view", int(show), "Check", validate_fields_for_doctype=False)
+		frappe.clear_cache(doctype=doctype)
+
+
+def fill_lines(doc, method=None):
+	"""ERPNext keeps the dealer's code in a "Customer's Item Code" field on every sales line but fills
+	it only from its own item form, so a document made from the staff app, the dealer portal or an
+	import carried none. This fills it on every save, which is what lets ERP Desk show it.
+
+	A code equal to the item's own is the stand-in made when a sample is issued before the dealer's code
+	is known (sample_api._grant_dealer_item_sample), not a name the dealer uses, so it is left blank."""
+	if doc.docstatus == 2:
+		return
+	# An Inquiry names its dealer and its line's item differently from ERPNext's own documents.
+	dealer = (
+		doc.get("customer")
+		or (doc.get("party_name") if doc.get("quotation_to") == "Customer" else None)
+		or doc.get("dealer")
+	)
+	items = list({row.get("item_code") or row.get("item") for row in doc.get("items") or []} - {None, ""})
+	if not dealer or not items:
+		return
+	codes = codes_for(dealer, items)
+	for row in doc.get("items"):
+		item = row.get("item_code") or row.get("item")
+		code = codes.get(item)
+		row.customer_item_code = code if code and code != item else None
+
+
+def ensure_rows(dealer: str, items: list[str]):
+	"""A dealer-code row for each item, made the moment the item is enabled for the dealer, so every
+	item a dealer can see has one to type their own code into. Pacific does not make up a dealer's
+	code: the row holds Pacific's own item code until someone enters the dealer's (and screens hide a
+	code equal to the item's own, see the staff app's dealerCodeFor).
+
+	Rows are written directly rather than by saving the Item: an Item save re-runs every validation
+	(HSN, naming) for a change to a child row, and a category switch adds hundreds."""
+	if not items:
+		return
+	have = set(
+		frappe.get_all(TABLE, filters={"parenttype": "Item", "customer_name": dealer, "parent": ["in", items]}, pluck="parent")
+	)
+	for item in items:
+		if item in have:
+			continue
+		count = frappe.db.count(TABLE, {"parent": item, "parenttype": "Item", "parentfield": "customer_items"})
+		frappe.get_doc(
+			{
+				"doctype": TABLE,
+				"parent": item,
+				"parenttype": "Item",
+				"parentfield": "customer_items",
+				"customer_name": dealer,
+				"ref_code": item,
+				"idx": count + 1,
+			}
+		).db_insert()
+		frappe.clear_document_cache("Item", item)
+
+
+def drop_stand_ins(dealer: str, items: list[str]):
+	"""The reverse, when an item is switched off for the dealer: only the stand-in rows go (the code is
+	still Pacific's own and no sample is out). A code the dealer really gave is kept, so switching an
+	item off and on again does not lose it."""
+	for item in items:
+		frappe.db.delete(
+			TABLE,
+			{"parent": item, "parenttype": "Item", "customer_name": dealer, "ref_code": item, "custom_sample_issued": 0},
+		)
+		frappe.clear_document_cache("Item", item)

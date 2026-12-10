@@ -194,9 +194,10 @@ class TestSampleApi(FrappeTestCase):
 		sample_api.pullback_display(slip, condition="Fair", decision="Clearance")
 
 		self.assertFalse(dealer_catalog_api.is_visible(self.dealer, self.item))
+		# The sample flag is cleared, and the stand-in code row made when the item was switched on goes
+		# with the visibility (no real dealer code was ever typed into it).
 		item_doc = frappe.get_doc("Item", self.item)
-		row = next(r for r in item_doc.customer_items if r.customer_name == self.dealer)
-		self.assertFalse(row.custom_sample_issued)
+		self.assertFalse([r for r in item_doc.customer_items if r.customer_name == self.dealer and r.custom_sample_issued])
 
 	def test_pullback_display_keeps_visibility_when_another_placement_is_still_active(self):
 		self._empty_catalog()

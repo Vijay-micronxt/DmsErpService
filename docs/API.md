@@ -685,6 +685,7 @@ its name and parent worth a second call for.
 | `size, finish, color, swatch` | string | optional |  |
 | `status` | string | default "Active" | one of the 5 lifecycle states |
 | `pieces_per_box, sqft_per_box, weight_per_box_kg` | number | default 0 |  |
+| `box_thickness_mm` | number | optional | Thickness of one packed box; bay capacity uses it with the tile size. `update_product` takes it as `boxThicknessMm`. |
 | `lead_time_days` | int | default 0 |  |
 | `alt_item` | string | optional | substitute Item code |
 | `hsn_code` | string | optional | only meaningful when india_compliance is installed |
@@ -1011,7 +1012,7 @@ Assignment (is_visible) and sellability are two separate questions, enforced at 
 ["PVT-6060", "PVT-8080-GL", "WT-3060-MT"]
 ```
 
-> already filters to currently-sellable items (Phase 11), not just assignment — a Pulled Back item never appears here even if it was assigned visible before being pulled back
+> already filters to currently-sellable items (Phase 11), not just assignment — a Pulled Back item never appears here even if it was assigned visible before being pulled back. A dealer with no Dealer Catalog gets `[]`: items start switched off for every dealer.
 
 
 #### POST `dms_erp.catalog.dealer_catalog_api.set_product_visibility`
@@ -1025,6 +1026,8 @@ Assignment (is_visible) and sellability are two separate questions, enforced at 
 | `dealer` | string | required |  |
 | `item` | string | required |  |
 | `visible` | bool | required |  |
+
+Switching an item on also creates that dealer's code row on the Item (Pacific's own code as a stand-in until the dealer's real code is entered); switching off removes only an untouched stand-in.
 
 **Response**
 

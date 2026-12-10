@@ -52,3 +52,25 @@ def reset_schedule(doc):
 	doc.set("payment_schedule", [])
 	if doc.doctype == "Sales Invoice":
 		doc.due_date = None
+
+
+def check_desk_choice(doc, method=None):
+	"""Quotation / Sales Order `validate`: the lower-advance rule for a form saved in ERP Desk.
+
+	The app's own paths call `assert_may_choose` before saving with `ignore_permissions`, and replay
+	approved requests that way too, so only a save made under the user's own permissions is looked at
+	here. A document made from a quotation or an amendment carries that one's terms, which were already
+	allowed -- Sales converting a quotation Management gave special terms must not be stopped."""
+	if doc.flags.ignore_permissions or frappe.flags.in_import or frappe.flags.in_patch:
+		return
+	dealer = doc.get("party_name") if doc.doctype == "Quotation" else doc.get("customer")
+	if not dealer or (doc.doctype == "Quotation" and doc.get("quotation_to") != "Customer"):
+		return
+	before = None if doc.is_new() else doc.get_doc_before_save()
+	current = before.get("payment_terms_template") if before else None
+	if not before:
+		source, name = doc.doctype, doc.get("amended_from")
+		if not name and doc.doctype == "Sales Order":
+			source, name = "Quotation", next((row.prevdoc_docname for row in doc.items if row.get("prevdoc_docname")), None)
+		current = frappe.db.get_value(source, name, "payment_terms_template") if name else None
+	assert_may_choose(dealer, doc.get("payment_terms_template"), current=current)

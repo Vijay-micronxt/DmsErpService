@@ -98,6 +98,8 @@ def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False) -> di
 	# still loads it live, so what a dealer sees when they open an item is never from the cache.
 	product = _serialize_item(frappe.get_doc("Item", item_code) if every_batch else frappe.get_cached_doc("Item", item_code))
 	own_code = next((row["customerItemCode"] for row in product["dealerCodes"] if row["dealer"] == dealer), None)
+	# Pacific's own code in the dealer's row is a stand-in until the dealer's real code is entered.
+	own_code = None if own_code == item_code else own_code
 	del product["dealerCodes"]
 	product.pop("dealerPrice", None)
 	product["price"] = get_price_for_dealer(item_code, dealer)
@@ -173,8 +175,8 @@ def _catalog_where(dealer: str, scope: str | None, exact: dict, search: str | No
 	item, split by `scope` into the dealer's own assignment ("assigned": what they can order) or
 	the rest ("other": enquire only), narrowed by exact attribute filters and by `search`.
 	Same rules as dealer_catalog_api.catalog_for / browsable_catalog_for: a dealer with no Dealer
-	Catalog may order everything sellable; a malformed item (blank code or name) or a Pulled Back
-	one is never listed. `search` is every word matched against the name, code and four colour /
+	Catalog may order nothing, so every item is "other" for them; a malformed item (blank code or
+	name) or a Pulled Back one is never listed. `search` is every word matched against the name, code and four colour /
 	design attributes (all words must match), OR'd with an item that has stock in a batch whose
 	number contains the whole search (ISS-2026-00712)."""
 	from dms_erp.catalog.utils import _NOT_SELLABLE
@@ -186,11 +188,10 @@ def _catalog_where(dealer: str, scope: str | None, exact: dict, search: str | No
 	]
 	params: dict = {"not_sellable": tuple(_NOT_SELLABLE), "dealer": dealer}
 	assigned = "i.name in (select item from `tabDealer Catalog Item` where parent = %(dealer)s)"
-	has_catalog = bool(frappe.db.exists("Dealer Catalog", dealer))
-	if scope == "assigned" and has_catalog:
+	if scope == "assigned":
 		conds.append(assigned)
 	elif scope == "other":
-		conds.append(f"not ({assigned})" if has_catalog else "1 = 0")
+		conds.append(f"not ({assigned})")
 	for column, value in exact.items():
 		if value:
 			conds.append(f"i.{column} = %({column})s")

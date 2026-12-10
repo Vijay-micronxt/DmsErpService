@@ -522,9 +522,9 @@ def list_all_products_bulk(
 
 def _orderable_conditions(dealer: str) -> tuple[list[str], dict]:
 	"""WHERE conditions (on `tabItem` aliased `i`) for "an item this dealer can be quoted or sold":
-	the dealer's own Dealer Catalog if they have one, otherwise everything, minus anything not
-	sellable (Pulled Back) or malformed (blank code or name). Same set as
-	dealer_catalog_api.catalog_for, resolved in SQL."""
+	what has been switched on for the dealer in their Dealer Catalog (nothing, for a dealer with
+	none), minus anything not sellable (Pulled Back) or malformed (blank code or name). Same set
+	as dealer_catalog_api.catalog_for, resolved in SQL."""
 	from dms_erp.auth.api import STAFF_ROLES
 	from dms_erp.catalog.utils import _NOT_SELLABLE
 
@@ -535,10 +535,8 @@ def _orderable_conditions(dealer: str) -> tuple[list[str], dict]:
 		"i.item_name is not null and i.item_name != ''",
 		"ifnull(i.custom_discontinuation_status, 'Active') not in %(not_sellable)s",
 	]
-	params: dict = {"not_sellable": tuple(_NOT_SELLABLE)}
-	if frappe.db.exists("Dealer Catalog", dealer):
-		conds.append("i.name in (select item from `tabDealer Catalog Item` where parent = %(dealer)s)")
-		params["dealer"] = dealer
+	params: dict = {"not_sellable": tuple(_NOT_SELLABLE), "dealer": dealer}
+	conds.append("i.name in (select item from `tabDealer Catalog Item` where parent = %(dealer)s)")
 	return conds, params
 
 
@@ -734,6 +732,7 @@ def create_product(
 	pieces_per_box: float = 0,
 	sqft_per_box: float = 0,
 	weight_per_box_kg: float = 0,
+	box_thickness_mm: float | None = None,
 	height_mm: float = 0,
 	width_mm: float = 0,
 	# BRD D.2 — independent of `supplier` above (which is only who this launch price came
@@ -815,6 +814,7 @@ def create_product(
 			"custom_weight_per_box_kg": weight_per_box_kg,
 			"custom_height_mm": height_mm or None,
 			"custom_width_mm": width_mm or None,
+			"custom_box_thickness_mm": box_thickness_mm or None,
 			# BRD D.2 -- defaults to the launch-pricing supplier when default_supplier isn't
 			# given explicitly, so every item created through this endpoint always gets one;
 			# Purchase can still re-source it later via update_product's "defaultSupplier" patch.
@@ -1353,3 +1353,9 @@ def create_item_group(name: str) -> str:
 	doc = frappe.get_doc({"doctype": "Item Group", "item_group_name": name, "parent_item_group": root, "is_group": 0})
 	doc.insert(ignore_permissions=True)
 	return doc.name
+
+
+@frappe.whitelist()
+def dealer_item_code_shown() -> bool:
+	"""The staff app has no settings screen; it asks this to decide whether to print dealer codes."""
+	return dealer_codes.shown()
