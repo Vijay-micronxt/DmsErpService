@@ -64,23 +64,37 @@ class TestDealerCatalog(FrappeTestCase):
 
 	def test_switching_an_item_on_makes_the_dealers_code_row(self):
 		api.set_product_visibility(self.dealer, self.item_a, True)
-		# Pacific's own item code stands in until the dealer's real code is typed.
-		self.assertEqual(self._codes(self.item_a), [{"ref_code": self.item_a, "custom_sample_issued": 0}])
+		code = self._codes(self.item_a)[0]["ref_code"]
+		self.assertRegex(code, r"^[A-Z0-9]{3}-\d{4}$")
 		self.assertEqual(self._codes(self.item_b), [])
 		# Switching it on again does not add a second row.
 		api.set_product_visibility(self.dealer, self.item_a, True)
 		self.assertEqual(len(self._codes(self.item_a)), 1)
 
-	def test_switching_an_item_off_drops_only_the_stand_in_code(self):
+	def test_switching_an_item_off_and_on_keeps_its_code(self):
 		api.set_product_visibility(self.dealer, self.item_a, True)
 		api.set_product_visibility(self.dealer, self.item_b, True)
 		frappe.db.set_value(
 			"Item Customer Detail", {"parent": self.item_b, "customer_name": self.dealer}, "ref_code", "DEALER-OWN-CODE"
 		)
-		api.set_product_visibility(self.dealer, self.item_a, False)
-		api.set_product_visibility(self.dealer, self.item_b, False)
-		self.assertEqual(self._codes(self.item_a), [])
+		first = self._codes(self.item_a)[0]["ref_code"]
+		for item in (self.item_a, self.item_b):
+			api.set_product_visibility(self.dealer, item, False)
+			api.set_product_visibility(self.dealer, item, True)
+		self.assertEqual([c["ref_code"] for c in self._codes(self.item_a)], [first])
 		self.assertEqual([c["ref_code"] for c in self._codes(self.item_b)], ["DEALER-OWN-CODE"])
+
+	def test_each_item_gets_the_next_number_and_a_placeholder_row_is_filled(self):
+		api.set_product_visibility(self.dealer, self.item_a, True)
+		first = self._codes(self.item_a)[0]["ref_code"]
+		api.set_product_visibility(self.dealer, self.item_b, True)
+		second = self._codes(self.item_b)[0]["ref_code"]
+		self.assertEqual(int(second[-4:]), int(first[-4:]) + 1)
+		frappe.db.set_value(
+			"Item Customer Detail", {"parent": self.item_b, "customer_name": self.dealer}, "ref_code", self.item_b
+		)
+		api.set_product_visibility(self.dealer, self.item_b, True)
+		self.assertEqual(self._codes(self.item_b)[0]["ref_code"], second)
 
 	def test_a_category_switch_makes_a_code_row_for_each_item(self):
 		api.set_category_visibility(self.dealer, "Vitrified", True)

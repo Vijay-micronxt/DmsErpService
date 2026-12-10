@@ -3,9 +3,15 @@
 // and exports stay plain numbers. See dms_erp/catalog/box_qty.py for the rule.
 
 (() => {
-	const QTY_FIELD = /(^|_)(qty|quantity)($|_)|^(reserved_stock|qty_after_transaction)$/;
+	// Quantities whose names do not say "qty": ERPNext's stock fields and our own report columns.
+	const STOCK_NAMES =
+		"available|on_order|avg_sales|missed_demand|pending_inquiries|moq|suggested|company_total_stock|current_stock|" +
+		"boxes|total_boxes|custom_moq|custom_production_moq|opening_stock|safety_stock|warehouse_reorder_level|reorder_level|re_order_level";
+	const QTY_FIELD = new RegExp(`(^|_)(qty|quantity)($|_)|^(reserved_stock|qty_after_transaction|${STOCK_NAMES})$`);
 	// Counted in the item's stock unit whatever unit the row was entered in.
-	const IN_STOCK_UNIT = /^(stock_qty|actual_qty|projected_qty|qty_after_transaction|reserved_stock|bal_qty|in_qty|out_qty|opening_qty)$/;
+	const IN_STOCK_UNIT = new RegExp(
+		`^(stock_qty|actual_qty|projected_qty|qty_after_transaction|reserved_stock|bal_qty|in_qty|out_qty|opening_qty|${STOCK_NAMES})$`
+	);
 	const isBox = (uom) => !uom || /^box(es)?$/i.test(uom);
 
 	// (boxes, loose pieces) as text. Pieces are counted whole first, so 70.999999 is 71 boxes.
@@ -49,12 +55,14 @@
 		const pieces = frappe.boot && frappe.boot.dms_pieces_per_box;
 		if (!pieces || !df || !doc || !QTY_FIELD.test(df.fieldname || "")) return null;
 		if (df.fieldname === "total_qty") return totalText(doc, pieces);
-		const item = doc.item_code || doc.item || (doc.doctype === "Item" ? doc.name : null);
+		const item = doc.item_code || doc.item || (doc.doctype === "Item" ? doc.name : null) || (doc.parenttype === "Item" ? doc.parent : null);
 		const perBox = pieces[item];
 		// A list view hands over "" for a stored zero.
 		const raw = value === "" && doc[df.fieldname] === 0 ? 0 : value;
 		const qty = Number(raw);
-		if (!perBox || raw === null || raw === "" || !Number.isFinite(qty)) return null;
+		if (raw === null || raw === "" || !Number.isFinite(qty)) return null;
+		// No pieces per box to split by (or a total across items): still never ERPNext's six decimals.
+		if (!perBox) return qty.toLocaleString("en-IN", { maximumFractionDigits: 2 });
 		const uom = IN_STOCK_UNIT.test(df.fieldname) ? doc.stock_uom : doc.uom || doc.stock_uom;
 		if (!isBox(uom)) return null;
 		const part = boxAndPieces(qty, perBox);

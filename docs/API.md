@@ -1027,7 +1027,7 @@ Assignment (is_visible) and sellability are two separate questions, enforced at 
 | `item` | string | required |  |
 | `visible` | bool | required |  |
 
-Switching an item on also creates that dealer's code row on the Item (Pacific's own code as a stand-in until the dealer's real code is entered); switching off removes only an untouched stand-in.
+Switching an item on also generates that dealer's code for the item (for example `7SP-0001`); switching it off keeps the code.
 
 **Response**
 
@@ -4054,3 +4054,11 @@ Purchase invoices do the same with payments made against their purchase order(s)
 - `create_quotation` and `update_draft_quotation` refuse a markup outside 0–100.
 - `delivery_note_api.get_delivery_note` returns `canInvoice` (Sales or Management).
 - `receipt_api` returns `showRates`; without Purchase, Finance or Management it is false and every rate, amount, tax and total is null.
+
+## Staff sign-in code
+
+When ERPNext's two-factor rule applies to the user, `dms_erp.auth.api.login` returns
+`{"otpRequired": true, "challenge", "sentTo", "expiresIn"}` instead of tokens.
+
+- `dms_erp.auth.api.verify_login_otp` (POST, guest): `challenge`, `otp`, `device_id`, `device_name?` — returns what `login` returns without two-factor.
+- `dms_erp.auth.api.resend_login_otp` (POST, guest): `challenge`, `device_id` — emails a new code.

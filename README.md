@@ -4,6 +4,14 @@ Custom Frappe app backing Pacific Inc's internal ops system (installed into an
 existing ERPNext site). Serves the `pacific-tileflow` React/TanStack SPA over a
 pure JSON API — no Frappe Desk, no cookies, no redirects.
 
+## Two-factor sign-in for staff
+
+One setting covers Desk and the staff app: System Settings > Enable Two Factor Authentication, and the
+Two Factor Authentication tick on each staff role. Frappe ticks the **All** role when it is switched on;
+untick that to limit it to employees. A working outgoing Email Account is required first, or covered
+users cannot sign in. The staff app always sends the code by email (see `dms_erp/auth/staff_otp.py`).
+Dealer-portal sign-in is separate and unaffected.
+
 ## Status: Phase 0 (staff auth) + Phase 2 (product / pricing / dealer catalog) + Phase 3 (warehouse) + Phase 4 (purchase orders / reorder engine) + Phase 5 (inquiries / quotations / orders / picking) + Phase 6 (damage/insurance claims, unloading payment) + Phase 7 (WhatsApp / comms) + Phase 8 (dashboard / analytics)
 
 All eight phases are now implemented: `auth`, `catalog`, `pricing`,

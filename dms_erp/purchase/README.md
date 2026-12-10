@@ -319,3 +319,10 @@ Generate, Mark Reviewed, Create Purchase Orders (drafts, one per supplier) and C
 
 A Transporter may be linked to a Supplier marked Is Transporter. Dispatch then puts that supplier and its
 GST Transporter ID on the delivery note and invoice, which is what the e-Way Bill reads.
+
+## Supplier enquiry for out-of-stock items
+
+A dealer inquiry with an out-of-stock line raises a Vendor Enquiry to the item's default supplier
+(`supplier_enquiry.py`): at most one per item per 24 hours, and none once the waiting quantity reaches
+DMS Purchase Settings > Order Threshold (150 boxes by default; 0 = no threshold). It is only emailed when "Email Supplier
+Enquiries" is ticked. Draft purchase orders are unaffected. Items with no default supplier are skipped.

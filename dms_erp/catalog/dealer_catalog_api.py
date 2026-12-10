@@ -121,8 +121,8 @@ def _set_product_visibility(dealer: str, item: str, visible: bool) -> dict:
 	catalog.sample_api.issue_sample, whose own DMS Warehouse/Management role check is
 	the actual authorization for that path (see this module's docstring).
 
-	Showing an item also makes the dealer's code row for it; hiding one removes that row
-	if it is still only Pacific's own stand-in (catalog.dealer_codes). Hiding from a dealer
+	Showing an item also generates the dealer's code for it (catalog.dealer_codes); hiding
+	one keeps the code. Hiding from a dealer
 	with no catalog has nothing to do: nothing was on."""
 	if not visible and not frappe.db.exists("Dealer Catalog", dealer):
 		return {"success": True}
@@ -138,8 +138,6 @@ def _set_product_visibility(dealer: str, item: str, visible: bool) -> dict:
 
 	if visible:
 		dealer_codes.ensure_rows(dealer, [item])
-	else:
-		dealer_codes.drop_stand_ins(dealer, [item])
 	return {"success": True}
 
 
@@ -168,8 +166,6 @@ def set_category_visibility(dealer: str, item_group: str, visible: bool):
 	# The dealer-code rows follow, as they do one item at a time (_set_product_visibility).
 	if visible:
 		dealer_codes.ensure_rows(dealer, sorted(category_items))
-	else:
-		dealer_codes.drop_stand_ins(dealer, sorted(category_items))
 	return {"success": True}
 
 

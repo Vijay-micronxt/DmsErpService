@@ -494,10 +494,9 @@ def render_sample_sticker_html(request: str) -> str:
 
 def _grant_dealer_item_sample(dealer: str, item: str):
 	"""Marks the sample issued on this dealer's Customer Items row, creating one if this
-	dealer has never had a row for this item. The code is required on that
-	child doctype, and issuing a sample shouldn't be blocked on the dealer's own code
-	being known yet -- it defaults to the company item code as a placeholder;
-	update_product's dealerCodes patch is where a real one gets set later."""
+	dealer has never had a row for this item. A new row gets a generated dealer code
+	(dealer_codes.new_codes); update_product's dealerCodes patch is where the dealer's
+	own code replaces it."""
 	item_doc = frappe.get_doc("Item", item)
 	row = dealer_codes.row_for(item_doc, dealer)
 	if row:
@@ -506,7 +505,12 @@ def _grant_dealer_item_sample(dealer: str, item: str):
 	else:
 		item_doc.append(
 			"customer_items",
-			{"customer_name": dealer, "ref_code": item, "custom_sample_issued": 1, "custom_sample_issued_date": today()},
+			{
+				"customer_name": dealer,
+				"ref_code": dealer_codes.new_codes(dealer, 1)[0],
+				"custom_sample_issued": 1,
+				"custom_sample_issued_date": today(),
+			},
 		)
 	item_doc.save(ignore_permissions=True)
 

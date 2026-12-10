@@ -177,6 +177,8 @@ for _doctype in ("Quotation", "Sales Order", "Delivery Note", "Sales Invoice"):
 	]
 
 doc_events.setdefault("Inquiry", {})["before_validate"] = "dms_erp.catalog.dealer_codes.fill_lines"
+# An item a dealer wants and we have none of is asked about with its supplier (purchase/supplier_enquiry.py).
+doc_events["Inquiry"]["on_update"] = "dms_erp.purchase.supplier_enquiry.on_inquiry_update"
 
 # BRD C.4.1: nobody is told a draft reorder plan needs review -- a daily digest to
 # the purchase team is the smallest fix that closes that gap (see reorder_api.py).

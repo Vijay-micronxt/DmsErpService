@@ -17,3 +17,4 @@ dms_erp.patches.move_inward_items_to_rows
 dms_erp.patches.normalise_pack_to_box
 
 dms_erp.patches.add_box_thickness_field
+dms_erp.patches.generate_dealer_codes
