@@ -210,19 +210,22 @@ def _link_supplier(doc, gstin: str):
 	doc.supplier = matches[0]
 
 
-def run(dry_run: int = 1) -> dict:
-	if not frappe.db.exists("DocType", "Tally Vehicle"):
-		return {"error": "This site has no Tally Vehicle records."}
-
+def _plan(everything: bool = False):
+	"""What would be added: transporters (key -> vehicle rows), their names and GSTINs, and the counts
+	of vehicles skipped. `everything` ignores what the site already has, for a sheet meant for another
+	site that holds none of it yet."""
 	rows = frappe.get_all("Tally Vehicle", fields=["*"])
 	by_plate = _vehicles_by_plate(rows)
 	group_transporters(rows)
 	names = _transporter_names(rows)
 	gstins = _gstin_of_groups(rows)
 	loads = _heaviest_loads(set(by_plate))
-	existing = {_key(v) for v in frappe.get_all("Transporter Vehicle", pluck="vehicle_number")}
-
-	by_name = {_key(t.transporter_name): t.name for t in frappe.get_all("Transporter", fields=["name", "transporter_name"])}
+	existing = set() if everything else {_key(v) for v in frappe.get_all("Transporter Vehicle", pluck="vehicle_number")}
+	by_name = (
+		{}
+		if everything
+		else {_key(t.transporter_name): t.name for t in frappe.get_all("Transporter", fields=["name", "transporter_name"])}
+	)
 	# A transporter known only from container or bill entries has no lorry to list, but is still one.
 	fleets = defaultdict(list, {key: [] for key, name in names.items() if _key(name) not in by_name})
 	already, no_transporter = 0, 0
@@ -235,7 +238,14 @@ def run(dry_run: int = 1) -> dict:
 			no_transporter += 1
 			continue
 		fleets[latest.transporter_key].append(_vehicle_row(plate, entries, loads.get(plate, 0)))
+	return fleets, names, gstins, by_name, already, no_transporter
 
+
+def run(dry_run: int = 1) -> dict:
+	if not frappe.db.exists("DocType", "Tally Vehicle"):
+		return {"error": "This site has no Tally Vehicle records."}
+
+	fleets, names, gstins, by_name, already, no_transporter = _plan()
 	vehicles = [row for rows in fleets.values() for row in rows]
 	summary = {
 		"transporters": len(fleets),
@@ -261,3 +271,38 @@ def run(dry_run: int = 1) -> dict:
 	frappe.db.commit()
 	summary["linked_to_supplier"] = linked
 	return summary
+
+
+VEHICLE_COLUMNS = ["vehicle_number", "vehicle_type", "mode", "capacity_tonnes", "owner_name", "driver_name", "driver_mobile"]
+
+
+def export_sheet(path: str) -> dict:
+	"""Writes every transporter and vehicle the Tally records give, in the layout ERP Desk's Data Import
+	takes for Transporter (the vehicles are rows under their transporter), so a site that has the same
+	Tally records but not yet the master can be given it by upload instead of by running run().
+
+	Ignores what this site already has: the sheet is for a site that has none of it, and a vehicle
+	already there is refused on upload anyway. Supplier is left blank: linking one also ticks Is
+	Transporter on it, which an upload cannot do (run() does it)."""
+	from frappe.core.doctype.data_import.exporter import Exporter
+	from openpyxl import Workbook
+
+	fleets, names, *_ = _plan(everything=True)
+	header = Exporter(
+		"Transporter",
+		{"Transporter": ["name", "transporter_name", "contact"], "vehicles": VEHICLE_COLUMNS},
+		export_data=False,
+		file_type="Excel",
+	).csv_array[0]
+	book = Workbook()
+	sheet = book.active
+	sheet.title = "Transporter"
+	sheet.append(header)
+	vehicles = 0
+	for key, fleet in sorted(fleets.items(), key=lambda item: names[item[0]].lower()):
+		for n, vehicle in enumerate(fleet or [{}]):
+			parent = ["", names[key], ""] if n == 0 else ["", "", ""]
+			sheet.append(parent + [vehicle.get(column) or "" for column in VEHICLE_COLUMNS])
+			vehicles += 1 if vehicle else 0
+	book.save(path)
+	return {"transporters": len(fleets), "vehicles": vehicles, "columns": header}

@@ -2,9 +2,11 @@
 
 No ERPNext doctype models per-customer item visibility, so Dealer Catalog is a
 genuine custom doctype: one row per dealer (Customer), holding a child table of the
-items they're allowed to see. A dealer with no Dealer Catalog record yet falls back
-to the FULL catalog (unfiltered, matching pacific-tileflow's catalogFor()) so an
-unassigned dealer isn't silently blocked from everything.
+items they're allowed to order. A dealer with no Dealer Catalog record has NO items
+enabled: every item is off until Purchase or Management switches it on for that dealer.
+(It used to fall back to the whole catalog, so a new dealer could order anything; the
+business wants the opposite, items chosen dealer by dealer.) Switching an item on also makes
+that dealer's code row for it (catalog.dealer_codes.ensure_rows).
 
 Per the BRD flow, Purchase (and Management) confirm/maintain catalog assignments;
 Sales only needs read access (the /inquiries item picker filters against it).
@@ -77,18 +79,14 @@ def _get_or_create(dealer: str) -> "frappe.model.document.Document":
 
 @frappe.whitelist(methods=["GET"])
 def is_visible(dealer: str, item: str) -> bool:
-	if not frappe.db.exists("Dealer Catalog", dealer):
-		return True
 	return frappe.db.exists("Dealer Catalog Item", {"parent": dealer, "item": item}) is not None
 
 
 @frappe.whitelist(methods=["GET"])
 def catalog_for(dealer: str):
-	"""Item codes a dealer is allowed to order/quote for — assignment (or the
-	unassigned-dealer fallback to everything) narrowed to currently-sellable items.
-	This is the ORDERABLE set; see browsable_catalog_for for the wider, view-only one."""
-	if not frappe.db.exists("Dealer Catalog", dealer):
-		return _sellable_item_codes(frappe.get_all("Item", pluck="name"))
+	"""Item codes a dealer is allowed to order/quote for — what has been switched on for
+	them, narrowed to currently-sellable items; none for a dealer nothing was switched on
+	for. This is the ORDERABLE set; see browsable_catalog_for for the wider, view-only one."""
 	assigned = frappe.get_all("Dealer Catalog Item", filters={"parent": dealer}, pluck="item")
 	return _sellable_item_codes(assigned)
 
@@ -96,10 +94,8 @@ def catalog_for(dealer: str):
 @frappe.whitelist(methods=["GET"])
 def list_catalog_assignments() -> dict:
 	"""{dealer: [assigned item codes]} for every dealer that HAS a Dealer Catalog --
-	a dealer absent from the map has none and sees the full (sellable) catalog. The
-	staff app used to call catalog_for once per dealer, each returning the whole
-	catalog for unassigned dealers; once the app held all ~4,500 items that was
-	dealers x 4,500 codes over the wire. Raw assignment, not sellable-filtered: the
+	a dealer absent from the map has nothing switched on. One call for every dealer,
+	in place of one catalog_for each. Raw assignment, not sellable-filtered: the
 	frontend already applies isSellable itself everywhere it builds an orderable list."""
 	out = {}
 	for row in frappe.get_all("Dealer Catalog Item", fields=["parent", "item"], order_by="parent asc, idx asc"):
@@ -120,35 +116,17 @@ def browsable_catalog_for(dealer: str):
 	return _sellable_item_codes(frappe.get_all("Item", pluck="name"))
 
 
-def _materialize_full_catalog(dealer: str) -> "frappe.model.document.Document":
-	"""A first Dealer Catalog for a dealer who has none yet, seeded with every item --
-	exactly what they could already see via the no-record fallback -- so an admin's
-	first *hide* narrows that set instead of replacing it. Creating it empty (what
-	_get_or_create does) and then removing one item left the dealer able to order
-	nothing at all: a real report, hiding one item from a dealer with no catalog took
-	their orderable set from 4,338 items to 0. Every Item, not only sellable ones,
-	since is_visible's own fallback is "everything" and catalog_for re-applies the
-	sellable filter on read anyway."""
-	doc = frappe.get_doc(
-		{"doctype": "Dealer Catalog", "dealer": dealer, "items": [{"item": code} for code in frappe.get_all("Item", pluck="name")]}
-	)
-	doc.insert(ignore_permissions=True)
-	return doc
-
-
 def _set_product_visibility(dealer: str, item: str, visible: bool) -> dict:
 	"""Unguarded core of set_product_visibility -- also called directly by
 	catalog.sample_api.issue_sample, whose own DMS Warehouse/Management role check is
 	the actual authorization for that path (see this module's docstring).
 
-	Hiding an item from a dealer with no catalog yet starts from the full set they
-	could already see (_materialize_full_catalog), never an empty one. Showing one
-	still creates a catalog of just that item, as before -- that's BRD C.1.5's
-	sample-driven catalog starting with its first issued sample."""
+	Showing an item also makes the dealer's code row for it; hiding one removes that row
+	if it is still only Pacific's own stand-in (catalog.dealer_codes). Hiding from a dealer
+	with no catalog has nothing to do: nothing was on."""
 	if not visible and not frappe.db.exists("Dealer Catalog", dealer):
-		doc = _materialize_full_catalog(dealer)
-	else:
-		doc = _get_or_create(dealer)
+		return {"success": True}
+	doc = _get_or_create(dealer)
 	already_visible = any(row.item == item for row in doc.items)
 
 	if visible and not already_visible:
@@ -158,6 +136,10 @@ def _set_product_visibility(dealer: str, item: str, visible: bool) -> dict:
 		doc.items = [row for row in doc.items if row.item != item]
 		doc.save(ignore_permissions=True)
 
+	if visible:
+		dealer_codes.ensure_rows(dealer, [item])
+	else:
+		dealer_codes.drop_stand_ins(dealer, [item])
 	return {"success": True}
 
 
@@ -172,12 +154,10 @@ def set_category_visibility(dealer: str, item_group: str, visible: bool):
 	_assert_can_manage_catalog()
 	visible = sbool(visible)
 
-	# Same trap as _set_product_visibility: "Hide all" on a dealer with no catalog yet
-	# must start from the full set they could already see, not an empty one.
+	# Switching a category off for a dealer with no catalog has nothing to undo.
 	if not visible and not frappe.db.exists("Dealer Catalog", dealer):
-		doc = _materialize_full_catalog(dealer)
-	else:
-		doc = _get_or_create(dealer)
+		return {"success": True}
+	doc = _get_or_create(dealer)
 	category_items = set(frappe.get_all("Item", filters={"item_group": item_group}, pluck="name"))
 	current = {row.item for row in doc.items}
 
@@ -185,6 +165,11 @@ def set_category_visibility(dealer: str, item_group: str, visible: bool):
 	doc.set("items", [{"item": item} for item in updated])
 	doc.save(ignore_permissions=True)
 
+	# The dealer-code rows follow, as they do one item at a time (_set_product_visibility).
+	if visible:
+		dealer_codes.ensure_rows(dealer, sorted(category_items))
+	else:
+		dealer_codes.drop_stand_ins(dealer, sorted(category_items))
 	return {"success": True}
 
 
@@ -192,7 +177,7 @@ def set_category_visibility(dealer: str, item_group: str, visible: bool):
 def category_coverage(dealer: str, item_group: str):
 	total = frappe.db.count("Item", {"item_group": item_group})
 	if not frappe.db.exists("Dealer Catalog", dealer):
-		return {"total": total, "visible": total}
+		return {"total": total, "visible": 0}
 
 	visible = frappe.db.count(
 		"Dealer Catalog Item",
@@ -310,7 +295,10 @@ def _dealer_catalog_export_html(dealer: str, include_price: str | int | bool = T
 			rate = get_price_for_dealer(it.name, dealer)
 			price_cell = f"<td class=\"price\">{f'₹{rate:,.2f}' if rate is not None else '—'}</td>"
 		thumb = _images_cell(images_by_item.get(it.name, []))
+		# A code equal to the item's own is only the stand-in made when the item was switched on.
 		dealer_code = item_codes_by_dealer.get(it.name)
+		if dealer_code == it.name:
+			dealer_code = None
 		code_display = f"{_esc(it.name)}<br><span style=\"color:#8a9196\">{_esc(dealer_code)}</span>" if dealer_code else _esc(it.name)
 		rows.append(
 			f"""<tr>

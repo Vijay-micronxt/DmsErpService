@@ -77,18 +77,22 @@ catalog visibility. Implemented.
   an unassigned item; `catalog_for`'s narrower assigned set is still what gates
   actually *ordering* it (`dealer_portal_api.convert_to_order`, comms.flow_api's
   WhatsApp order-placement path, and quotation_api unchanged).
-- **First *hide* on an unassigned dealer starts from everything**
-  (`_materialize_full_catalog`) — a dealer with no Dealer Catalog sees everything, but
-  hiding one item used to create an *empty* catalog and remove the item from it,
-  leaving the dealer able to order nothing (a real report: 4,338 orderable → 0). The
-  first hide (single item or a category's "Hide all") now seeds the new catalog with
-  every Item and removes from that. A first *show* still creates a one-item catalog,
-  as before — that's `sample_api.issue_sample`'s path, where BRD C.1.5 has a dealer's
-  catalog start from their first issued sample. Consequence worth knowing: once a
-  dealer has a catalog, items created later are not added to it automatically.
-  `list_catalog_assignments` returns every existing catalog in one call (a dealer
-  missing from it has none = sees everything); the staff app uses it instead of
-  calling `catalog_for` once per dealer.
+- **Every item starts switched off for every dealer** (client decision, Dec 2026). A dealer with
+  no Dealer Catalog can order nothing; staff switch items on per dealer (or per category) and only
+  those are orderable. This replaces the earlier "no catalog = everything" fallback and its
+  `_materialize_full_catalog` workaround (which existed because hiding one item from a dealer with
+  no catalog used to leave them with zero). Hiding from a dealer with nothing on is now simply a
+  no-op. Browsing is unchanged (ISS-2026-00644): a dealer still *sees* every sellable item, flagged
+  `orderable: false` until it is switched on. Items created later are not added to a dealer's
+  catalog automatically. `list_catalog_assignments` returns every existing catalog in one call (a
+  dealer missing from it has nothing on); the staff app uses it instead of calling `catalog_for`
+  once per dealer.
+- **Switching an item on makes the dealer's code row** (`dealer_codes.ensure_rows`): an
+  `Item Customer Detail` row for that dealer whose code is Pacific's own item code as a stand-in
+  (BRD C.1.5: Pacific does not invent a dealer's code). Screens, the portal and the catalog export
+  treat a code equal to the item's own as "not entered yet" and show nothing until a real dealer
+  code is typed over it. Switching the item off removes only an untouched stand-in
+  (`drop_stand_ins`), never a code someone really entered or a row with a sample out.
 
 `stockQty`, `bay` and `lastSoldDays` are stubbed in API responses — they come from
 Phase 3 (Warehouse/Stock) and Phase 5 (Sales) respectively.
@@ -174,3 +178,9 @@ with two custom fields for the sample issued mark and date. All reads and writes
 `catalog/dealer_codes.py`. This is what lets ERPNext fill the dealer's code onto their quotation, order and
 invoice lines. The old `Item Dealer Code` doctype is unused; `patches/move_dealer_codes_to_customer_items`
 copied its rows and left them in place.
+
+Whether the code is printed on sales documents is a per-client choice: `DMS Sales Settings.show_dealer_item_code`,
+off by default. One switch drives both ERP Desk (property setters on the five line doctypes, applied
+when the settings are saved) and the staff app (`dealer_item_code_shown`). The data is filled either
+way, so ticking it later shows codes on documents already saved with one. The dealer portal is not
+affected: there a dealer only ever sees their own code.

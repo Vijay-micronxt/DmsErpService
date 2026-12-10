@@ -26,7 +26,9 @@
   "dealer_sales_can_view_quotations",
   "dealer_sales_can_view_orders",
   "dealer_sales_can_raise_order",
-  "dealer_sales_can_view_invoices"
+  "dealer_sales_can_view_invoices",
+  "dealer_item_code_section",
+  "show_dealer_item_code"
  ],
  "fields": [
   {
@@ -174,12 +176,24 @@
    "fieldtype": "Check",
    "label": "Dealer Sales: View invoices",
    "default": "0"
+  },
+  {
+   "fieldname": "dealer_item_code_section",
+   "fieldtype": "Section Break",
+   "label": "Dealer Item Code"
+  },
+  {
+   "default": "0",
+   "fieldname": "show_dealer_item_code",
+   "fieldtype": "Check",
+   "label": "Show Dealer Item Code on Sales Documents",
+   "description": "Shows the dealer's own code next to the item, from enquiry to sales invoice, in ERP Desk and the staff app."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-10 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "DMS Sales Settings",

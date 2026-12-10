@@ -248,6 +248,8 @@ pair is checked.
 run by hand (see its docstring), reports first, and can be run again. Vehicle capacity is optional (0 =
 not known) because Tally holds none; every capacity check is skipped for such a vehicle.
 
+`export_sheet(path)` writes the same result as an Excel file in Data Import's layout for Transporter (one row per vehicle under its transporter), for a site that has the Tally records but not the master and should get it by upload. It ignores what the site already has, and leaves Supplier blank because linking one also ticks Is Transporter on it, which an upload cannot do.
+
 ## MSME reminders and pickup suggestions
 
 - `msme.py` flags each unpaid MSME bill once (`custom_msme_reminded_on`), one notification per
@@ -280,6 +282,11 @@ deleted draft would leave an open requirement with nothing behind it.
 
 Needs `bench migrate` for the fields on Material Request and Purchase Order, and a Default
 Warehouse in Stock Settings (or on the item).
+
+The staff app calls the saved list "Material Request" (it is the Material Request list); the
+calculated suggestions are the **Purchase Requirements** report in Desk. The report only reshapes
+`reorder_suggestions` rows -- a second formula would drift from the screen buyers use -- and stores
+nothing, which is why it has no list of its own to find.
 
 ## Purchase receipts and purchase invoices raised here
 

@@ -27,6 +27,8 @@ app_include_js = [
 doctype_list_js = {"Sales Order": "public/js/dms_order_list.js"}
 doctype_js = {
 	"Warehouse": "public/js/dms_warehouse_form.js",
+	"Quotation": "public/js/dms_quotation_actions.js",
+	"Product Series": "public/js/dms_series_prices.js",
 	"Sales Order": ["public/js/dms_drop_ship_order.js", "public/js/dms_order_actions.js"],
 	"Purchase Order": ["public/js/dms_drop_ship_purchase.js", "public/js/dms_purchase_actions.js", "public/js/dms_zero_rate.js"],
 	"Purchase Receipt": "public/js/dms_zero_rate.js",
@@ -117,11 +119,13 @@ doc_events = {
 		"on_cancel": "dms_erp.warehouse.tally_push_docs.on_cancel",
 	},
 	"Quotation": {
+		"validate": "dms_erp.sales.payment_terms.check_desk_choice",
 		"before_submit": "dms_erp.sales.quotation_api.guard_native_submit",
 		# A quotation made from an inquiry that has a Dealer Purchase Order belongs to it.
 		"after_insert": "dms_erp.sales.customer_po.link_po_to_quotation",
 	},
 	"Sales Order": {
+		"validate": "dms_erp.sales.payment_terms.check_desk_choice",
 		"before_submit": "dms_erp.sales.order_api.guard_native_submit",
 		# The Dealer Purchase Order of the inquiry/quotation this order came from records the order and
 		# gets its file linked onto it (see sales.customer_po).
@@ -166,7 +170,13 @@ for _doctype in (
 
 # Freight becomes a charge with GST wherever the document is saved from (sales/freight.py).
 for _doctype in ("Quotation", "Sales Order", "Delivery Note", "Sales Invoice"):
-	doc_events[_doctype]["before_validate"] = "dms_erp.sales.freight.before_validate"
+	doc_events[_doctype]["before_validate"] = [
+		"dms_erp.sales.freight.before_validate",
+		# The dealer's own item code, for ERP Desk (catalog/dealer_codes.py).
+		"dms_erp.catalog.dealer_codes.fill_lines",
+	]
+
+doc_events.setdefault("Inquiry", {})["before_validate"] = "dms_erp.catalog.dealer_codes.fill_lines"
 
 # BRD C.4.1: nobody is told a draft reorder plan needs review -- a daily digest to
 # the purchase team is the smallest fix that closes that gap (see reorder_api.py).
