@@ -28,7 +28,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Trigger",
-   "options": "Channel Override\nCredit Limit Exceeded\nOverdue Outstanding\nPricing Override\nDiscount Over Price List\nAmend Or Cancel Submitted Document\nDuplicate Order",
+   "options": "Channel Override\nCredit Limit Exceeded\nOverdue Outstanding\nPricing Override\nDiscount Over Price List\nAmend Or Cancel Submitted Document\nDuplicate Order\nBay Size Change",
    "reqd": 1,
    "description": "The kind of override that needs approval (for example credit limit exceeded, channel override or duplicate order)."
   },

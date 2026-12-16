@@ -604,7 +604,7 @@ def guard_native_submit(doc, method=None):
 			frappe.throw(_("{0} is {1} and can no longer be quoted.").format(row.item_code, status_label(status)), frappe.ValidationError)
 		if flt(row.discount_percentage) > threshold and not doc.flags.get("dms_discount_approved"):
 			frappe.throw(
-				_("{0}'s discount needs Management approval -- use the Quotation Builder app for an override.").format(row.item_code),
+				_("{0}'s discount needs Management approval -- press Discount > Submit for Approval.").format(row.item_code),
 				frappe.ValidationError,
 			)
 

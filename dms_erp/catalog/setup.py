@@ -133,11 +133,27 @@ CUSTOM_FIELDS = {
 		},
 		{"fieldname": "custom_width_mm", "fieldtype": "Float", "label": "Tile Width (mm)", "insert_after": "custom_height_mm"},
 		{
+			"fieldname": "custom_packing_type",
+			"fieldtype": "Link",
+			"options": "Packing Type",
+			"label": "Packing Type",
+			"description": "Cotton, thermocol and so on. Its allowance is added to the tiles' thickness to give the box thickness. Left blank, the default packing type is used.",
+			"insert_after": "custom_width_mm",
+		},
+		{
+			"fieldname": "custom_box_thickness_adjustment_mm",
+			"fieldtype": "Float",
+			"label": "Box Thickness Adjustment (mm)",
+			"description": "For one item whose carton differs from its packing type. Can be negative, down to -150.",
+			"insert_after": "custom_packing_type",
+		},
+		{
 			"fieldname": "custom_box_thickness_mm",
 			"fieldtype": "Float",
 			"label": "Box Thickness (mm)",
-			"description": "How thick one packed box is, the way it stands in a bay (1 inch = 25.4). With Tile Width and Tile Height this decides how many boxes of this item a bay holds; left blank, a bay's capacity is worked out for a 1 inch box and shown as approximate.",
-			"insert_after": "custom_width_mm",
+			"description": "How thick one packed box is, the way it stands in a bay. Worked out as Tile Thickness x Pieces per Box + Packing Type allowance + Adjustment (catalog/box_thickness.py). Where that cannot be worked out (no readable tile thickness or pieces per box), the figure saved earlier stays; with none, a bay's capacity is worked out for a 1 inch box (25.4) and shown as approximate.",
+			"read_only": 1,
+			"insert_after": "custom_box_thickness_adjustment_mm",
 		},
 		{
 			"fieldname": "custom_discontinuation_status",
@@ -265,7 +281,32 @@ frappe.ui.form.on('Product Series', {
 	# fills a field the Series actually has a value for -- never overwrites an
 	# Item's own value with a blank.
 	"Item": """
+function dms_box_thickness_preview(frm) {
+	var m = /^\\s*(\\d+(?:\\.\\d+)?)\\s*(mm|cm)?\\s*$/i.exec(frm.doc.custom_thickness || '');
+	var pcs = Number(frm.doc.custom_pieces_per_box) || 0;
+	var adj = Number(frm.doc.custom_box_thickness_adjustment_mm) || 0;
+	if (adj < -150) {
+		frappe.show_alert({message: __('Box thickness adjustment cannot be below -150 mm'), indicator: 'red'});
+		return;
+	}
+	if (!m || !pcs) return;
+	var tile = Number(m[1]) * ((m[2] || '').toLowerCase() === 'cm' ? 10 : 1);
+	var show = function(r) {
+		var allowance = r.message && r.message.allowance_mm;
+		if (allowance === null || allowance === undefined) return;
+		frm.set_value('custom_box_thickness_mm', Math.round((tile * pcs + allowance + adj) * 10) / 10);
+	};
+	var filters = frm.doc.custom_packing_type ? frm.doc.custom_packing_type : {is_default: 1};
+	frappe.db.get_value('Packing Type', filters, 'allowance_mm').then(show);
+}
+
 frappe.ui.form.on('Item', {
+	// Box thickness is worked out on the server at save (catalog/box_thickness.py); this shows the same
+	// figure while the form is open. Keep the two in step.
+	custom_thickness: function(frm) { dms_box_thickness_preview(frm); },
+	custom_pieces_per_box: function(frm) { dms_box_thickness_preview(frm); },
+	custom_packing_type: function(frm) { dms_box_thickness_preview(frm); },
+	custom_box_thickness_adjustment_mm: function(frm) { dms_box_thickness_preview(frm); },
 	custom_series_ref: function(frm) {
 		if (!frm.doc.custom_series_ref) return;
 		frappe.call({
@@ -323,7 +364,19 @@ frappe.ui.form.on('Item', {
 def setup_catalog():
 	create_item_groups()
 	create_custom_fields(CUSTOM_FIELDS, ignore_validate=True)
+	create_default_packing_types()
 	sync_client_scripts(CLIENT_SCRIPTS)
+
+
+def create_default_packing_types():
+	"""Starting packing types agreed with the client (cotton 8 mm, thermocol 10 mm). Only when the site has
+	none, so a type staff renamed or removed is not brought back on every migrate."""
+	if frappe.db.count("Packing Type"):
+		return
+	for name, allowance, is_default in (("Cotton", 8, 1), ("Thermocol", 10, 0)):
+		frappe.get_doc(
+			{"doctype": "Packing Type", "packing_type_name": name, "allowance_mm": allowance, "is_default": is_default}
+		).insert(ignore_permissions=True)
 
 
 def create_item_groups():

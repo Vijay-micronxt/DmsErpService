@@ -9,9 +9,15 @@ the warehouse dashboard need the whole result set, so they call list_all_bays
 
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import flt, now_datetime
 
+from dms_erp.approvals.api import (
+	DECIDE_ROLES,
+	gate_authorized_action,
+	raise_approval_request,
+)
 from dms_erp.pagination import clamp
+from dms_erp.warehouse.setup import ALLOWED_PLACEMENTS
 from dms_erp.warehouse.units import clean_units, unit_field_values, units_of
 from dms_erp.warehouse.utils import (
 	DEFAULT_BACK_MARGIN_BOXES,
@@ -22,7 +28,10 @@ from dms_erp.warehouse.utils import (
 	bay_size_label,
 	compute_bay_capacity,
 	default_company,
+	default_parent_warehouse,
 	get_bay,
+	is_buffer_code,
+	normalize_bay_code,
 	serialize_bay,
 )
 
@@ -74,8 +83,6 @@ def _geometry_values(
 		frappe.throw(_("Bay length, width and height must be more than zero."), frappe.ValidationError)
 	if min(slot_gap_mm, top_clearance_mm, back_margin_boxes, front_margin_boxes) < 0:
 		frappe.throw(_("Gap, margins and top clearance cannot be negative."), frappe.ValidationError)
-	if top_clearance_mm >= height_mm:
-		frappe.throw(_("Top clearance must be less than the bay height."), frappe.ValidationError)
 
 	capacity = compute_bay_capacity(length_mm, width_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes)
 	return {
@@ -104,6 +111,22 @@ def _assert_valid_main_bay_link(linked_main_bay: str | None):
 	bay_type = frappe.db.get_value("Warehouse", linked_main_bay, "custom_bay_type")
 	if bay_type != "main":
 		frappe.throw(_("{0} is not a main bay.").format(linked_main_bay), frappe.ValidationError)
+
+
+def _resolve_main_bays(values) -> list[str]:
+	"""Warehouse names for a list of main bays given as names or bay codes, in order, each checked to be a
+	main bay. A buffer bay can serve several (BRD 1.9)."""
+	names = []
+	for value in values or []:
+		name = value if frappe.db.exists("Warehouse", value) else frappe.db.get_value(
+			"Warehouse", {"custom_bay_code": normalize_bay_code(value)}, "name"
+		)
+		if not name:
+			frappe.throw(_("No bay found for {0}.").format(value), frappe.ValidationError)
+		_assert_valid_main_bay_link(name)
+		if name not in names:
+			names.append(name)
+	return names
 
 
 @frappe.whitelist(methods=["GET"])
@@ -179,21 +202,93 @@ def list_warehouse_groups(search: str | None = None):
 	return [{"id": r.name, "name": r.warehouse_name} for r in rows]
 
 
+def _lock_saved_sizes(doc):
+	"""ERP Desk saves a bay directly, so the lock has to stand here too. Management may change a size from
+	the form (it is logged below, as a Management change from the staff app is); anyone else is sent to
+	the request button. `dms_size_change` marks _change_bay_sizes, which writes its own record."""
+	if doc.is_new() or doc.flags.dms_size_change:
+		return
+	before = doc.get_doc_before_save()
+	if not before:
+		return
+	changed = {}
+	for key in LOCKED_SIZES:
+		fieldname = GEOMETRY_FIELDS[key][0]
+		saved = flt(before.get(fieldname))
+		if saved > 0 and abs(flt(doc.get(fieldname)) - saved) > SIZE_TOLERANCE_MM:
+			changed[key] = flt(doc.get(fieldname))
+	if not changed:
+		return
+	if not _is_owner():
+		frappe.throw(
+			_("A bay's length, width and height are locked. Use Request size change on the bay: the owner approves it before it takes effect."),
+			frappe.PermissionError,
+		)
+	doc.flags.dms_size_audit = {"summary": _size_summary(changed, before), "sizes": changed}
+
+
+def on_warehouse_update(doc, method=None):
+	"""Writes the audit entry for a size changed straight from the Desk form by Management."""
+	audit = doc.flags.dms_size_audit
+	if not audit:
+		return
+	raise_approval_request(
+		trigger_type="Bay Size Change",
+		reason=f"Bay {doc.custom_bay_code}: {audit['summary']}. Changed in ERP Desk.",
+		payload={"code": doc.custom_bay_code, "sizes": audit["sizes"]},
+		reference_doctype="Warehouse",
+		reference_name=doc.name,
+		status="Approved",
+		decided_by=frappe.session.user,
+		decided_at=now_datetime(),
+		decision_note="Auto-approved: raised by an already-authorized user.",
+	)
+	doc.flags.dms_size_audit = None
+
+
 def on_warehouse_validate(doc, method=None):
 	"""A bay is a Warehouse record, so ERP Desk saves it without passing through this module. These
 	are the rules create_bay/update_bay apply, repeated at the one point every save goes through --
 	above all, capacity is worked out from the sizes and never typed in."""
 	if doc.is_group or not doc.get("custom_bay_code"):
 		return
+	doc.custom_bay_code = normalize_bay_code(doc.custom_bay_code)
 	if doc.has_value_changed("custom_bay_code") and frappe.db.exists(
 		"Warehouse", {"custom_bay_code": doc.custom_bay_code, "name": ["!=", doc.name or ""]}
 	):
 		frappe.throw(_("Bay {0} already exists.").format(doc.custom_bay_code), frappe.DuplicateEntryError)
-	if doc.has_value_changed("custom_linked_main_bay"):
-		_assert_valid_main_bay_link(doc.get("custom_linked_main_bay"))
+
+	# A door bay, or a code ending in A (B6A), is a buffer bay. Only a bay still typed "main" (or untyped)
+	# is promoted: a damage, insurance, display or blocked bay keeps the type someone chose for it. It is
+	# only a default, applied when the bay is created or its code changes, so a type edited later sticks.
+	if (
+		doc.get("custom_bay_type") in (None, "", "main")
+		and (doc.is_new() or doc.has_value_changed("custom_bay_code") or doc.has_value_changed("custom_is_door_bay"))
+		and (doc.get("custom_is_door_bay") or is_buffer_code(doc.custom_bay_code))
+	):
+		doc.custom_bay_type = "buffer"
+	if doc.get("custom_allowed_placement") and doc.custom_allowed_placement not in ALLOWED_PLACEMENTS:
+		frappe.throw(_("Allowed placement must be one of: {0}.").format(", ".join(ALLOWED_PLACEMENTS)), frappe.ValidationError)
+
+	# The single link of earlier versions moves into the table of main bays this buffer bay serves.
+	if doc.get("custom_linked_main_bay"):
+		if doc.custom_linked_main_bay not in [r.main_bay for r in doc.get("custom_linked_main_bays") or []]:
+			doc.append("custom_linked_main_bays", {"main_bay": doc.custom_linked_main_bay})
+		doc.custom_linked_main_bay = None
+	linked = [row.main_bay for row in doc.get("custom_linked_main_bays") or []]
+	if linked:
+		if doc.get("custom_bay_type") != "buffer":
+			frappe.throw(_("Only a buffer bay can have linked main bays."), frappe.ValidationError)
+		if len(set(linked)) != len(linked):
+			frappe.throw(_("A main bay is listed twice."), frappe.ValidationError)
+		for main in linked:
+			if main == doc.name:
+				frappe.throw(_("A bay cannot be linked to itself."), frappe.ValidationError)
+			_assert_valid_main_bay_link(main)
 	if doc.get("custom_bay_type") == "blocked":
 		doc.custom_bay_status = "blocked"
 
+	_lock_saved_sizes(doc)
 	sizes = [fieldname for fieldname, _label in GEOMETRY_FIELDS.values()]
 	watched = [*sizes, "custom_capacity_boxes", "custom_dimensions"]
 	# A bay made before sizes existed has none, and keeps the capacity it was given.
@@ -302,15 +397,28 @@ def create_bay(
 	status: str = "active",
 	linked_main_bay: str | None = None,
 	units: dict | str | None = None,
+	is_door_bay: int | bool = 0,
+	takes_small_lots: int | bool = 0,
+	allowed_placement: str = "both",
+	linked_main_bays: list[str] | str | None = None,
+	bay_config: str | None = None,
 ):
 	"""`units` is which unit each size was entered in ({"length": "ft", "width": "ft", "height": "ft",
 	"slotGap": "mm", "topClearance": "mm"}, any subset). Display only: the sizes above are always
 	millimetres, and a missing unit takes its default (see warehouse/units.py)."""
 	_assert_can_manage_bays()
 
+	code = normalize_bay_code(code)
 	if frappe.db.exists("Warehouse", {"custom_bay_code": code}):
 		frappe.throw(_("Bay {0} already exists.").format(code), frappe.DuplicateEntryError)
-	_assert_valid_main_bay_link(linked_main_bay)
+	# A blank warehouse means "the one this series belongs in" (A, B in 256/6; C, D in 256/7).
+	parent_warehouse = parent_warehouse or default_parent_warehouse(code)
+	if not parent_warehouse:
+		frappe.throw(_("Choose a warehouse for {0}: its series has no default.").format(code), frappe.ValidationError)
+	if isinstance(linked_main_bays, str):
+		linked_main_bays = frappe.parse_json(linked_main_bays)
+	# `linked_main_bay` is the older single-link argument; both end up in the one list.
+	linked = _resolve_main_bays([*(linked_main_bays or []), *([linked_main_bay] if linked_main_bay else [])])
 	if isinstance(suitable_categories, str):
 		suitable_categories = frappe.parse_json(suitable_categories)
 	geometry = _geometry_values(
@@ -333,7 +441,11 @@ def create_bay(
 			"custom_row": row,
 			"custom_bay_status": "blocked" if bay_type == "blocked" else status,
 			"custom_suitable_categories": ", ".join(suitable_categories or []),
-			"custom_linked_main_bay": linked_main_bay,
+			"custom_is_door_bay": 1 if frappe.parse_json(is_door_bay) else 0,
+			"custom_takes_small_lots": 1 if frappe.parse_json(takes_small_lots) else 0,
+			"custom_allowed_placement": allowed_placement or "both",
+			"custom_bay_config": bay_config or None,
+			"custom_linked_main_bays": [{"main_bay": name} for name in linked],
 		}
 	)
 	bay.insert(ignore_permissions=True)
@@ -387,8 +499,52 @@ def create_bay_grid(
 	return {"created": created}
 
 
+# The pillars are fixed in the ground, so a bay's length, width and height almost never change. Once saved
+# they only change through an approval (see _change_bay_sizes), so a typo or a "let me just try" cannot move
+# the capacity of a whole bay. The gap, margins and clearance are ordinary settings and are not locked.
+LOCKED_SIZES = ("lengthMm", "widthMm", "heightMm")
+SIZE_TOLERANCE_MM = 0.5  # a size re-sent after a feet <-> mm conversion is not a change
+
+
+def _is_owner() -> bool:
+	return bool(set(frappe.get_roles(frappe.session.user)) & DECIDE_ROLES)
+
+
+def _size_summary(changes: dict, bay) -> str:
+	return ", ".join(
+		f"{GEOMETRY_FIELDS[key][1].lower()} {flt(bay.get(GEOMETRY_FIELDS[key][0])):g} to {flt(value):g} mm" for key, value in changes.items()
+	)
+
+
+def _locked_size_changes(bay, patch: dict) -> dict:
+	"""The length/width/height in `patch` that really differ from what the bay has saved. A bay that has no
+	size yet (made before sizes existed) is not changed by being given one, so it is not locked."""
+	changes = {}
+	for key in LOCKED_SIZES:
+		fieldname = GEOMETRY_FIELDS[key][0]
+		saved = flt(bay.get(fieldname))
+		if saved > 0 and patch.get(key) not in (None, "") and abs(flt(patch[key]) - saved) > SIZE_TOLERANCE_MM:
+			changes[key] = flt(patch[key])
+	return changes
+
+
+def _change_bay_sizes(code: str, sizes: dict) -> dict:
+	"""The change itself, with no permission check: what an approved Bay Size Change replays, and what a
+	Management change runs straight away. Capacity is worked out again from the full set of sizes."""
+	bay = get_bay(code)
+	merged = {key: sizes[key] if key in sizes else bay.get(fieldname) for key, (fieldname, _label) in GEOMETRY_FIELDS.items()}
+	for fieldname, value in _geometry_values(*merged.values()).items():
+		bay.set(fieldname, value)
+	bay.flags.dms_size_change = True
+	bay.save(ignore_permissions=True)
+	return serialize_bay(bay)
+
+
 @frappe.whitelist(methods=["POST", "PUT"])
-def update_bay(code: str, patch: dict):
+def update_bay(code: str, patch: dict, reason: str | None = None):
+	"""`reason` is needed when the patch changes a saved length, width or height by someone who is not
+	Management: the change then waits as a Bay Size Change approval and the bay keeps its sizes. The rest of
+	the patch saves at once either way."""
 	_assert_can_manage_bays()
 
 	# `dimensions` and `capacityBoxes` are deliberately not patchable any more: both are
@@ -401,13 +557,29 @@ def update_bay(code: str, patch: dict):
 		"zone": "custom_zone",
 		"row": "custom_row",
 		"warehouse": "parent_warehouse",
-		"linkedMainBay": "custom_linked_main_bay",
+		"isDoorBay": "custom_is_door_bay",
+		"takesSmallLots": "custom_takes_small_lots",
+		"allowedPlacement": "custom_allowed_placement",
+		"bayConfig": "custom_bay_config",
 	}
 
-	if "linkedMainBay" in patch:
-		_assert_valid_main_bay_link(patch["linkedMainBay"])
+	# `linkedMainBay` (one) is the older key; `linkedMainBays` (a list of bay ids or codes) replaces the
+	# whole list. Either way the validate hook re-checks that the bay is a buffer and each link a main.
+	links = None
+	if "linkedMainBays" in patch:
+		links = _resolve_main_bays(frappe.parse_json(patch["linkedMainBays"]) if isinstance(patch["linkedMainBays"], str) else patch["linkedMainBays"])
+	elif "linkedMainBay" in patch:
+		links = _resolve_main_bays([patch["linkedMainBay"]] if patch["linkedMainBay"] else [])
 
 	bay = get_bay(code)
+	locked = _locked_size_changes(bay, patch)
+	if locked and not _is_owner() and not (reason or "").strip():
+		frappe.throw(_("Say why the bay's {0} is changing. The owner approves it before it takes effect.").format(
+			", ".join(GEOMETRY_FIELDS[k][1].lower() for k in locked)), frappe.ValidationError)
+	# What is saved now is the patch without the locked sizes; they follow through the approval.
+	patch = {key: value for key, value in patch.items() if key not in locked}
+	if links is not None:
+		bay.set("custom_linked_main_bays", [{"main_bay": name} for name in links])
 	if "units" in patch:
 		# What each size is shown in; changes nothing about the bay itself. Kept as stored for any unit not named.
 		given = frappe.parse_json(patch["units"]) if isinstance(patch["units"], str) else patch["units"]
@@ -429,7 +601,20 @@ def update_bay(code: str, patch: dict):
 		if fieldname:
 			bay.set(fieldname, value)
 	bay.save(ignore_permissions=True)
-	return serialize_bay(bay)
+	if not locked:
+		return serialize_bay(bay)
+
+	result = gate_authorized_action(
+		trigger_type="Bay Size Change",
+		reference_doctype="Warehouse",
+		reference_name=bay.name,
+		reason=f"Bay {bay.custom_bay_code}: {_size_summary(locked, bay)}. {(reason or '').strip()}".strip(),
+		action_fn=_change_bay_sizes,
+		action_kwargs={"code": bay.custom_bay_code, "sizes": locked},
+	)
+	if result.get("approvalRequired"):
+		return {**result, "bay": serialize_bay(get_bay(code))}
+	return result
 
 
 @frappe.whitelist(methods=["POST", "DELETE"])

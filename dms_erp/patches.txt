@@ -18,3 +18,8 @@ dms_erp.patches.normalise_pack_to_box
 
 dms_erp.patches.add_box_thickness_field
 dms_erp.patches.generate_dealer_codes
+
+dms_erp.patches.add_packing_type_and_box_thickness
+dms_erp.patches.set_up_buffer_bays
+dms_erp.patches.add_bay_configuration
+dms_erp.patches.add_series_warehouses

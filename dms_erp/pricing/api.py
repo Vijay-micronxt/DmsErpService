@@ -116,6 +116,18 @@ def get_price_for_dealer(item: str, dealer: str) -> float | None:
 	return get_dealer_price(item)
 
 
+@frappe.whitelist(methods=["GET"])
+def get_dealer_price_list(dealer: str) -> str:
+	"""The selling Price List a dealer is billed from, by the same rule as get_price_for_dealer: the list
+	tagged on the Customer wins, otherwise their classification tier (Standard Dealer when unset).
+
+	Exists for ERP Desk (public/js/dms_dealer_price_list.js). A Quotation or Sales Order opened in Desk takes
+	ERPNext's own default list for the customer, which knows nothing about the tier, so a Master Dealer
+	would be quoted the Standard rate unless someone remembered to switch the list by hand."""
+	tagged, tier = frappe.db.get_value("Customer", dealer, ["default_price_list", "custom_dealer_classification"]) or (None, None)
+	return tagged or tier or DEALER_CLASSIFICATION_STANDARD
+
+
 def get_prices_for_dealers(pairs) -> dict[tuple[str, str], float | None]:
 	"""get_price_for_dealer for many (item, dealer) pairs at once: {(item, dealer): rate or None}, in three
 	queries however many pairs there are (the single form is three or four queries each, which put an

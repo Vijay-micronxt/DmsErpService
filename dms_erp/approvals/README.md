@@ -113,6 +113,19 @@ No new doctype, no new endpoints -- `list_pending_approvals`/`get_approval`/
 `decide_approval` and the `Approval Request` list view work for every trigger
 type as soon as it's raised.
 
+## Bay Size Change (not a BRD C.11 trigger)
+
+A saved bay's length, width and height change only with two signatures (PRD s.3): the person asking, then the
+owner. `warehouse.bay_api.update_bay` finds the sizes that really differ from what is saved (0.5 mm tolerance, so a
+feet/mm round trip is not a change) and sends them through `gate_authorized_action`: Management's change applies
+at once and is logged as auto-approved, anyone else raises a Pending request with a required reason and the bay
+keeps its sizes. The rest of the patch saves immediately, and the gap, margins and clearance are never locked.
+`_change_bay_sizes` is the unguarded core the applier replays, so capacity is worked out again from the bay's sizes
+as they are at approval. One request can wait per bay. ERP Desk saves go through `on_warehouse_validate`, which
+refuses a size change from anyone but Management (logged from `on_warehouse_update`); the bay sheet refuses it
+for non-Management with a pointer to Bay Master, since a sheet has no reason column. `preview_approval` returns the
+sizes and capacity before and after. A bay that has no size yet (made before sizes existed) can be given them.
+
 ## Who can do what
 
 - Raising a request has no role gate of its own -- each trigger's own call site

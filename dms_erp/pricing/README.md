@@ -73,3 +73,6 @@ Approved when its Dealer price is applied); most migrated items have none, and g
 comment on the Item instead of a proposal with an invented cost. Rates below landing cost are
 pointed out, not blocked. A new item in the series appears in the preview until applied; approving
 its Dealer price still copies the series' Standard and Master rates, as before.
+
+`get_dealer_price_list` gives ERP Desk the list a dealer is billed from (the Customer's tagged list, else their tier). ERPNext's own default list for a customer ignores the tier, so `public/js/dms_dealer_price_list.js` switches a Quotation's or Sales Order's Selling Price List to it when the customer is chosen. Server-created documents are unaffected: they already price through `get_price_for_dealer`.
+

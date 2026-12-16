@@ -27,9 +27,9 @@ app_include_js = [
 doctype_list_js = {"Sales Order": "public/js/dms_order_list.js"}
 doctype_js = {
 	"Warehouse": "public/js/dms_warehouse_form.js",
-	"Quotation": "public/js/dms_quotation_actions.js",
-	"Product Series": "public/js/dms_series_prices.js",
-	"Sales Order": ["public/js/dms_drop_ship_order.js", "public/js/dms_order_actions.js"],
+	"Quotation": ["public/js/dms_quotation_actions.js", "public/js/dms_discounts.js", "public/js/dms_dealer_price_list.js"],
+	"Product Series": ["public/js/dms_series_prices.js", "public/js/dms_series_details.js"],
+	"Sales Order": ["public/js/dms_drop_ship_order.js", "public/js/dms_order_actions.js", "public/js/dms_discounts.js", "public/js/dms_dealer_price_list.js"],
 	"Purchase Order": ["public/js/dms_drop_ship_purchase.js", "public/js/dms_purchase_actions.js", "public/js/dms_zero_rate.js"],
 	"Purchase Receipt": "public/js/dms_zero_rate.js",
 	"Item Price Proposal": "public/js/dms_status_actions.js",
@@ -81,7 +81,12 @@ after_migrate = "dms_erp.setup.install.after_migrate"
 doc_events = {
 	"Supplier": {"validate": "dms_erp.purchase.coordinates.check_supplier"},
 	# A bay edited in ERP Desk gets the same checks and computed capacity as one saved from the staff app.
-	"Warehouse": {"validate": "dms_erp.warehouse.bay_api.on_warehouse_validate"},
+	"Warehouse": {
+		"validate": "dms_erp.warehouse.bay_api.on_warehouse_validate",
+		"on_update": "dms_erp.warehouse.bay_api.on_warehouse_update",
+	},
+	# The box thickness is worked out from the tile thickness, pieces per box and packing type (catalog/box_thickness.py).
+	"Item": {"validate": "dms_erp.catalog.box_thickness.on_item_validate"},
 	"Sales Invoice": {
 		"on_submit": "dms_erp.sales.tally_sync.on_submit",
 		"on_update_after_submit": "dms_erp.sales.tally_sync.on_update_after_submit",

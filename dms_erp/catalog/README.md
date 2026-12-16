@@ -145,6 +145,13 @@ real box qty. `qty` itself is always the box-equivalent; nothing downstream (sto
 invoicing) ever needs to know what unit a line was entered in.
 
 `custom_height_mm`/`custom_width_mm` (Item, Float) capture the physical tile dimensions.
+`custom_box_thickness_mm` is no longer typed: `box_thickness.py` works it out on every Item save as
+tile thickness x pieces per box + the allowance of the item's **Packing Type** + a per-item
+adjustment (negative down to -150 mm, result must stay above 0). Packing Type is a master (cotton 8,
+thermocol 10 as the starting rows, one marked default) instead of a fixed list, because the client's
+cartons change; an item with none takes the default. `custom_thickness` is free text ("9mm"), so it is
+parsed, and where it or pieces per box cannot be read the old figure is left alone rather than guessed.
+Changing a type's allowance refreshes its items in the background.
 `derive_sqft_per_box(height_mm, width_mm, pieces_per_box)` is used once, at `create_product`
 time, to fill in `custom_sqft_per_box` automatically when it's left blank and the three inputs
 are all known -- never overrides an explicitly supplied value, and never retrofits existing
@@ -184,3 +191,8 @@ off by default. One switch drives both ERP Desk (property setters on the five li
 when the settings are saved) and the staff app (`dealer_item_code_shown`). The data is filled either
 way, so ticking it later shows codes on documents already saved with one. The dealer portal is not
 affected: there a dealer only ever sees their own code.
+
+## Series details applied to items
+
+`series_details.py` copies a series' details (supplier, size, thickness, finish, colours, designs, pieces/sqft/weight per box, thresholds, reorder frequency) onto its items, after the fact. Before it, a series only filled an item's blanks when the item was created, so editing a series or linking migrated items to it changed nothing. Same shape as series prices: saving a series changes no item; `preview_series_details` lists each item and field that would change, and `apply_series_details` writes the ticked ones. It fills blanks only unless `overwrite` is set, because migrated items carry hand-entered values (855 differ from their series' finish) that may be right and the series wrong. Overwrites are marked in the preview and each applied item gets a comment recording old and new.
+

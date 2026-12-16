@@ -1,12 +1,16 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from unittest.mock import patch
-
 from dms_erp.warehouse import bay_api
-from dms_erp.warehouse.test_fixtures import bay_size_kwargs, ensure_company, make_bay
 from dms_erp.warehouse.setup import setup_warehouse
-from dms_erp.warehouse.utils import bay_capacity_for_item, bay_size_label, compute_bay_capacity
+from dms_erp.warehouse.test_fixtures import bay_size_kwargs, ensure_company, make_bay
+from dms_erp.warehouse.utils import (
+	bay_capacity_for_item,
+	bay_size_label,
+	compute_bay_capacity,
+)
 
 
 class TestBayApi(FrappeTestCase):
@@ -58,11 +62,11 @@ class TestBayApi(FrappeTestCase):
 		result = bay_capacity_for_item(bay, None)
 		self.assertEqual((result["capacityBoxes"], result["exact"]), (2295, False))
 
-	def test_stacks_follow_the_bay_height_less_clearance_over_the_box_height(self):
+	def test_stacks_follow_the_bay_height_plus_clearance_over_the_box_height(self):
 		def at(box_height, bay_height=2438.4):
 			return compute_bay_capacity(12192, 1828.8, 100, 4, 5, bay_height_mm=bay_height, top_clearance_mm=15, box_height_mm=box_height)
 
-		# The worked example: 2,438.4 - 15 = 2,423.4 usable, so two 1,200 mm boxes fit and 17 x 135 = 2,295.
+		# The worked example: 2,438.4 + 15 = 2,453.4 usable, so two 1,200 mm boxes fit and 17 x 135 = 2,295.
 		self.assertEqual((at(1200)["stacks"], at(1200)["capacityBoxes"]), (2, 2295))
 		# A taller box leaves room for one stack only: the lower one.
 		self.assertEqual((at(1800)["stacks"], at(1800)["boxesPerSlot"]), (1, 72))
@@ -70,6 +74,10 @@ class TestBayApi(FrappeTestCase):
 		self.assertEqual(at(2500)["capacityBoxes"], 0)
 		# A lower bay (7 ft) can't take two 1,200 mm boxes.
 		self.assertEqual(at(1200, bay_height=2133.6)["stacks"], 1)
+		# The clearance is extra room above the bay, so exactly 6 ft with 3 ft boxes still takes two.
+		self.assertEqual(at(914.4, bay_height=1828.8)["stacks"], 2)
+		# A box a little taller than the bay (within the clearance) still counts as one stack.
+		self.assertEqual(at(1830, bay_height=1828.8)["stacks"], 1)
 		# 300 mm boxes: 8 stacks, each further one the size of the upper stack.
 		self.assertEqual(at(300)["boxesPerSlot"], 72 + 63 * 7)
 
@@ -108,7 +116,7 @@ class TestBayApi(FrappeTestCase):
 
 	def test_create_bay_rejects_nonsense_sizes(self):
 		main_warehouse = next(g["id"] for g in bay_api.list_warehouse_groups() if g["name"] == "Pacific Main — Morbi")
-		for bad in ({"length_mm": 0}, {"width_mm": -5}, {"slot_gap_mm": -1}, {"top_clearance_mm": 99999}):
+		for bad in ({"length_mm": 0}, {"width_mm": -5}, {"slot_gap_mm": -1}, {"top_clearance_mm": -1}):
 			with self.subTest(bad=bad), self.assertRaises(frappe.ValidationError):
 				bay_api.create_bay(
 					code="BAD-A-01", bay_type="main", parent_warehouse=main_warehouse, zone="Z", row="R1",

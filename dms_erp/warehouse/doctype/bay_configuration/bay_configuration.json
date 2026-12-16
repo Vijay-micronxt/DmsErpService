@@ -1,0 +1,98 @@
+{
+ "actions": [],
+ "autoname": "field:config_name",
+ "creation": "2026-12-16 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "config_name",
+  "applies_to",
+  "bay_height_mm",
+  "highest_tile_mm",
+  "match_by_height",
+  "extra_support",
+  "sizes",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "config_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Configuration",
+   "reqd": 1,
+   "unique": 1,
+   "description": "For example 7 ft 8 in stand."
+  },
+  {
+   "default": "stand",
+   "fieldname": "applies_to",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Applies To",
+   "options": "stand\nbuffer",
+   "description": "Stand: main bays where boxes stand on their long side, by bay height. Buffer: buffer bays."
+  },
+  {
+   "fieldname": "bay_height_mm",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Bay Height (mm)",
+   "depends_on": "eval:doc.applies_to=='stand'",
+   "description": "A main bay of about this height (within 25 mm) uses this configuration unless a bay is given another one by hand."
+  },
+  {
+   "fieldname": "highest_tile_mm",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "Highest Tile (mm)",
+   "description": "The tallest tile (long side) this kind of bay takes. Empty means no limit."
+  },
+  {
+   "default": "1",
+   "fieldname": "match_by_height",
+   "fieldtype": "Check",
+   "label": "Apply By Bay Height",
+   "depends_on": "eval:doc.applies_to=='stand'",
+   "description": "Untick for a configuration that only applies to the bays it is chosen on by hand (such as the extra-support bays)."
+  },
+  {
+   "default": "0",
+   "fieldname": "extra_support",
+   "fieldtype": "Check",
+   "label": "Extra Support",
+   "description": "These bays have extra support, so they take other sizes than a plain bay of the same height."
+  },
+  {
+   "fieldname": "sizes",
+   "fieldtype": "Table",
+   "label": "Suitable Tile Sizes",
+   "options": "Bay Configuration Size",
+   "description": "Only these tile sizes are offered a bay with this configuration. Left empty, any size is accepted (the highest tile still applies)."
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-16 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Warehouse",
+ "name": "Bay Configuration",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {"role": "System Manager", "read": 1, "create": 1, "write": 1, "delete": 1, "email": 1, "export": 1, "print": 1, "report": 1, "share": 1},
+  {"role": "DMS Management", "read": 1, "create": 1, "write": 1, "delete": 1, "email": 1, "export": 1, "print": 1, "report": 1, "share": 1},
+  {"role": "DMS Warehouse", "read": 1, "create": 1, "write": 1, "email": 1, "print": 1, "report": 1, "share": 1},
+  {"role": "DMS Purchase", "read": 1},
+  {"role": "DMS Sales", "read": 1}
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "config_name"
+}
