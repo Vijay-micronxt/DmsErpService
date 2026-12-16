@@ -23,8 +23,8 @@ are returned in `newItems` / `newBatches` for review. Everything else missing --
 supplier, a godown, an account, or an item or batch on a SALE -- is reported, never invented: one
 voucher is one draft, all or nothing, and a half-made invoice would misstate the books more
 quietly than a missing one. Receipts, payments and contra go through tally_money.py (Payment Entry
-or Journal Entry). Credit and debit notes are Sales / Purchase Invoice returns (_build_return); stock journals are
-counted, not handled yet.
+or Journal Entry). Credit and debit notes are Sales / Purchase Invoice returns (_build_return); Stock Journals are Stock
+Entries (tally_stock_journal).
 """
 
 import datetime
@@ -52,6 +52,7 @@ RECEIPT_TYPES = ("Bank Receipt", "Cash Receipt")
 PAYMENT_TYPES = ("Bank Payment", "Cash Payment", "Payment")
 CONTRA_TYPES = ("Contra",)
 MONEY_TYPES = RECEIPT_TYPES + PAYMENT_TYPES + CONTRA_TYPES
+JOURNAL_TYPES = ("Stock Journal",)
 # Tally's own spellings, including the stray space it carries in "Credit Note ( Purchase)". As the
 # migration did: a credit note, of either kind, is a Sales Invoice return; a debit note, of either
 # kind, a Purchase Invoice return -- whichever side of the business Tally filed it under.
@@ -60,7 +61,7 @@ DEBIT_TYPES = ("Debit Note", "Debit Note (Sales)")
 RETURN_TYPES = CREDIT_TYPES + DEBIT_TYPES
 LEDGER_LINE_ITEM = "TALLY-LEDGER-LINE"
 TAX_ACCOUNT_TYPES = ("Tax", "Round Off")
-HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + PURCHASE_ORDER_TYPES
+HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + JOURNAL_TYPES + PURCHASE_ORDER_TYPES
 # What Tally puts in a tracking-number slot that tracks nothing.
 NO_TRACKING = {"", "not applicable"}
 FALLBACK_ITEM_GROUP = "Tally Imported"
@@ -151,9 +152,11 @@ def known_guids(guids: list[str]) -> set[str]:
 		if not frappe.get_meta(doctype).has_field("tally_guid"):
 			continue
 		for start in range(0, len(guids), 1000):
-			found.update(
-				frappe.get_all(doctype, filters={"tally_guid": ["in", guids[start : start + 1000]]}, pluck="tally_guid", ignore_permissions=True)
-			)
+			chunk = guids[start : start + 1000]
+			# A Stock Journal that only brings stock in is a Material Receipt, tagged "<id>:IN".
+			wanted = chunk + ([g + ":IN" for g in chunk] if doctype == "Stock Entry" else [])
+			held = frappe.get_all(doctype, filters={"tally_guid": ["in", wanted]}, pluck="tally_guid", ignore_permissions=True)
+			found.update(g.removesuffix(":IN") for g in held)
 	return found
 
 
@@ -517,8 +520,9 @@ def _posting_time(vtype: str) -> str:
 	few seconds later each), so what comes in is always on the books before what goes out of it. A
 	draft given the same time as everything else, or "now", could land ahead of the stock it relies on
 	and be refused as negative stock. Credit notes bring stock back, so they sit with the inflows;
-	debit notes take it out, so they go last."""
-	rank = 0 if vtype in PURCHASE_TYPES else 1 if vtype in CREDIT_TYPES else 2 if vtype == "Delivery Note" else 3 if vtype == "Sales" else 4
+	debit notes take it out, so they go last. A Stock Journal goes with the credit notes: it may move what was
+	bought that day into the bay the day's deliveries leave from."""
+	rank = 0 if vtype in PURCHASE_TYPES else 1 if vtype in CREDIT_TYPES + JOURNAL_TYPES else 2 if vtype == "Delivery Note" else 3 if vtype == "Sales" else 4
 	return f"01:00:{rank:02d}"
 
 
@@ -904,37 +908,137 @@ _DOCTYPE_OF = (
 	(RECEIPT_TYPES + PAYMENT_TYPES, "Payment Entry", {}),
 	(CONTRA_TYPES, "Journal Entry", {}),
 	(PURCHASE_ORDER_TYPES, "Purchase Order", {}),
+	(JOURNAL_TYPES, "Stock Entry", {}),
 )
 
 
-def _same_tally_number(vtype: str, number: str):
-	"""(doctype, name, why) of an ERP document that already carries this Tally voucher number, or None.
+def _type_key(vtype) -> str:
+	"""A voucher type for comparing: Tally writes one of them "Credit Note ( Purchase)", with a stray space."""
+	return re.sub(r"\s+", "", _clean(vtype)).lower()
+
+
+def _financial_year(day, company: str):
+	"""The posting-date filter for the financial year `day` falls in, or None when there is no such year (or no date):
+	Tally starts its numbering again each year, so without a year a number identifies nothing."""
+	if not day:
+		return None
+	from erpnext.accounts.utils import FiscalYearError, get_fiscal_year
+
+	try:
+		year = get_fiscal_year(day, company=company, as_dict=True, verbose=0)
+	except FiscalYearError:
+		return None
+	return ["between", [year.year_start_date, year.year_end_date]]
+
+
+def _party_filter(doctype: str, voucher: dict, company: str):
+	"""The filter for "a document of this voucher's own dealer or supplier", or None when the ERP does not know the party."""
+	if doctype in ("Journal Entry", "Stock Entry"):  # our own money or our own stock: there is no party
+		return {}
+	if doctype == "Payment Entry":
+		party_type, party = _money_party(voucher, company)
+		return {"party_type": party_type, "party": party} if party else None
+	party_type = "Supplier" if doctype in ("Purchase Invoice", "Purchase Order") else "Customer"
+	party = _party(party_type, _clean(voucher.get("party")))
+	return {party_type.lower(): party} if party else None
+
+
+def _same_tally_number(voucher: dict, company: str):
+	"""(doctype, name, why) of an ERP document that already is this voucher going by its Tally number, or None.
 
 	A voucher entered into the ERP by hand or through the Data Import tool (from an Excel file of Tally's vouchers)
-	has the Tally voucher type and number on it but not Tally's own voucher id, and the id is what the pull
-	recognises a voucher by. Without this it would make a second copy of every such document the first time it reads
-	the Tally that holds them. A voucher number is unique within its type and financial year (it ends in "26-27"),
-	so the same number on the same kind of document is the same voucher. The id is then remembered on that document
-	(see _stamp), so later runs find it by id."""
+	has the Tally voucher number on it but not Tally's own voucher id, and the id is what the pull recognises a voucher
+	by. Without this it would make a second copy of every such document the first time it reads the Tally that holds them.
+
+	The number alone is nowhere near enough. Each Tally voucher type has its own numbering, restarted every financial
+	year: Pacific's Purchase and Purchase Transit both count 1, 2, 3, and matching on the number skipped a Transit for
+	530 boxes because an unrelated Purchase from another supplier, a year older, was also 243. So it must be the same
+	type (when the document says one), the same party and the same financial year. A document that already carries a
+	Tally id is some other voucher by definition -- this one's id was looked for first and not found. The id is then
+	remembered on the document that matched (see _stamp), so later runs find it by id."""
+	vtype, number = voucher["type"], _clean(voucher.get("number"))
 	if not number:
 		return None
 	for types, doctype, extra in _DOCTYPE_OF:
-		if vtype in types:
-			if not frappe.get_meta(doctype).has_field("tally_voucher_no"):
-				return None
-			name = frappe.db.get_value(doctype, {"tally_voucher_no": number, "docstatus": ["<", 2], **extra}, "name")
-			if name:
-				return doctype, name, f"it already carries Tally {vtype} number {number} (entered without Tally's id, for instance by Excel import)"
+		if vtype not in types:
+			continue
+		meta = frappe.get_meta(doctype)
+		if not meta.has_field("tally_voucher_no"):
 			return None
+		year = _financial_year(_voucher_date(voucher), company)
+		party = _party_filter(doctype, voucher, company)
+		if not year or party is None:
+			return None
+		date_field = "transaction_date" if doctype == "Purchase Order" else "posting_date"
+		fields = ["name"] + [f for f in ("tally_voucher_type", "tally_guid") if meta.has_field(f)]
+		rows = frappe.get_all(
+			doctype,
+			filters={"tally_voucher_no": number, "docstatus": ["<", 2], "company": company, date_field: year, **party, **extra},
+			fields=fields,
+		)
+		for row in rows:
+			if row.get("tally_guid"):
+				continue
+			if row.get("tally_voucher_type") and _type_key(row.tally_voucher_type) != _type_key(vtype):
+				continue
+			return doctype, row.name, f"it already carries Tally {vtype} number {number} (entered without Tally's id, for instance by Excel import)"
+		return None
 	return None
 
 
-def _sent_by_erp(vtype: str, number: str, reference: str, day):
-	"""(doctype, name, why) when this purchase, note, receipt, payment or contra is the voucher the ERP itself sent to
-	Tally (see tally_push_docs): Tally numbered it and the ERP stored that number (tally_synced_voucher_no) for the
-	same month, or its Reference is the name of an ERP document that has a Tally sync state (that is what the ERP puts
-	in Reference). A document cancelled in the ERP since still counts, and says so."""
-	if vtype in PURCHASE_TYPES:
+def _sent_as(doctype: str, name: str) -> str:
+	"""The Tally voucher type the ERP sends this document as."""
+	from dms_erp.warehouse import tally_push, tally_push_docs
+
+	if doctype == "Delivery Note":
+		return tally_push.delivery_voucher_type()
+	if doctype == "Stock Entry":
+		return tally_push_docs.stock_journal_voucher_type()
+	if doctype == "Payment Entry":
+		return tally_push_docs.payment_voucher_type(frappe.get_doc(doctype, name))
+	returned = cint(frappe.db.get_value(doctype, name, "is_return"))
+	if doctype == "Sales Invoice":
+		from dms_erp.sales.tally_sync import _voucher_type_for
+
+		return _voucher_type_for(frappe._dict(is_return=returned))
+	return tally_push_docs.debit_note_voucher_type() if returned else tally_push_docs.purchase_voucher_type()
+
+
+def _sent_by_number(doctype: str, extra: dict, voucher: dict, company: str):
+	"""(name, docstatus) of the ERP document that was sent to Tally and came back numbered as this voucher, or None.
+
+	The same month rather than the same day: an educational Tally moves a voucher to the 1st. The party and the voucher
+	type must agree too, because Tally hands out the same number once per type."""
+	number, day = _clean(voucher.get("number")), _voucher_date(voucher)
+	meta = frappe.get_meta(doctype)
+	if not number or not day or not meta.has_field("tally_synced_voucher_no"):
+		return None
+	party = _party_filter(doctype, voucher, company)
+	if party is None:
+		return None
+	fields = ["name", "docstatus"] + (["tally_guid"] if meta.has_field("tally_guid") else [])
+	rows = frappe.get_all(
+		doctype,
+		filters={"tally_synced_voucher_no": number, "company": company, "posting_date": ["between", [get_first_day(day), get_last_day(day)]], **party, **extra},
+		fields=fields,
+	)
+	for row in rows:
+		if not row.get("tally_guid") and _type_key(_sent_as(doctype, row.name)) == _type_key(voucher["type"]):
+			return row
+	return None
+
+
+def _sent_by_erp(voucher: dict, company: str):
+	"""(doctype, name, why) when this voucher is one the ERP itself sent to Tally (see tally_push and tally_push_docs):
+	Tally numbered it and the ERP stored that number, or its Reference is the name of an ERP document that has a Tally
+	sync state (that is what the ERP puts in Reference). A document cancelled in the ERP since still counts, and says
+	so: it stands in Tally until somebody cancels it there, and pulling it back would quietly undo the cancel."""
+	vtype = voucher["type"]
+	if vtype == "Delivery Note":
+		doctype, extra = "Delivery Note", {}
+	elif vtype == "Sales":
+		doctype, extra = "Sales Invoice", {"is_return": 0}
+	elif vtype in PURCHASE_TYPES:
 		doctype, extra = "Purchase Invoice", {"is_return": 0}
 	elif vtype in CREDIT_TYPES:
 		doctype, extra = "Sales Invoice", {"is_return": 1}
@@ -942,15 +1046,14 @@ def _sent_by_erp(vtype: str, number: str, reference: str, day):
 		doctype, extra = "Purchase Invoice", {"is_return": 1}
 	elif vtype in MONEY_TYPES:
 		doctype, extra = "Payment Entry", {}
+	elif vtype in JOURNAL_TYPES:
+		doctype, extra = "Stock Entry", {}
 	else:
 		return None
-	meta = frappe.get_meta(doctype)
-	found, why = None, ""
-	if meta.has_field("tally_synced_voucher_no") and number:
-		window = ["between", [get_first_day(day), get_last_day(day)]] if day else ["is", "set"]
-		found = frappe.db.get_value(doctype, {"tally_synced_voucher_no": number, "posting_date": window, **extra}, ["name", "docstatus"], as_dict=True)
-		why = f"it is the voucher the ERP sent as Tally {vtype} {number}"
-	if not found and reference and meta.has_field("tally_sync_status"):
+	found = _sent_by_number(doctype, extra, voucher, company)
+	why = f"it is the voucher the ERP sent as Tally {vtype} {_clean(voucher.get('number'))}"
+	reference = _clean(voucher.get("reference"))
+	if not found and reference and frappe.get_meta(doctype).has_field("tally_sync_status"):
 		found = frappe.db.get_value(doctype, {"name": reference, "tally_sync_status": ["in", ["Pending", "Synced", "Failed"]], **extra}, ["name", "docstatus"], as_dict=True)
 		why = "its Reference is an ERP document sent to Tally"
 	if not found:
@@ -965,56 +1068,39 @@ def already_in_erp(voucher: dict, company: str | None = None):
 
 	The first check is Tally's own voucher id (known_guids). This is the second, for the same transaction
 	arriving by another road, so it is never made twice. Only strong matches count: a guess that two
-	same-looking vouchers are one would swallow a real second invoice.
+	same-looking vouchers are one swallows a real invoice and its stock, with nothing to show for it.
 
-	- A Sales voucher or Delivery Note the ERP itself sent: Tally numbered it and the ERP stored that number
-	  (tally_synced_voucher_no), so the same number on the same day is the same voucher; or the voucher's
-	  Reference is the name of an ERP document that has a Tally sync state.
-	- A document already carrying this Tally voucher number but not its id (typed in by hand or imported from Excel):
-	  the same number on the same kind of document is the same voucher (_same_tally_number).
+	- A voucher the ERP itself sent to Tally (_sent_by_erp). A credit or debit note's Reference is only trusted when it
+	  is a return the ERP sent: otherwise it is the invoice the note reverses.
+	- A document already carrying this voucher's Tally number, type, party and financial year but not its id (typed in
+	  by hand or imported from Excel): _same_tally_number.
 	- A receipt or payment typed in both places: same dealer or supplier, same amount, same date, and the
 	  same cheque / transfer number (or the voucher number when it has none).
-	- A purchase: same supplier and the same supplier bill number (what ERPNext itself refuses a second of).
-	A credit or debit note is never matched on its Reference: that is the invoice it reverses."""
+	- A purchase: same supplier and the same supplier bill number in the same financial year. When Tally has no bill
+	  number the voucher number stands in for it, and then only within the same voucher type."""
 	vtype, number = voucher["type"], _clean(voucher.get("number"))
 	day = _voucher_date(voucher)
-	reference = _clean(voucher.get("reference"))
-	party_name = _clean(voucher.get("party"))
 	company = company or frappe.defaults.get_global_default("company")
 
-	if vtype in ("Sales", "Delivery Note"):
-		doctype = "Delivery Note" if vtype == "Delivery Note" else "Sales Invoice"
-		meta = frappe.get_meta(doctype)
-		# Cancelled ERP documents count too: a note cancelled in the ERP after it was sent still stands in Tally until
-		# somebody cancels it there, and pulling it back would quietly undo the cancel.
-		found = None
-		if meta.has_field("tally_synced_voucher_no") and number:
-			# the same number in the same month: an educational Tally moves a voucher to the 1st, so the exact day cannot be required
-			found = frappe.db.get_value(doctype, {"tally_synced_voucher_no": number, "posting_date": ["between", [get_first_day(day), get_last_day(day)]] if day else ["is", "set"]}, ["name", "docstatus"], as_dict=True)
-			why = f"it is the voucher the ERP sent as Tally {vtype} {number}"
-		if not found and reference and meta.has_field("tally_sync_status"):
-			found = frappe.db.get_value(doctype, {"name": reference, "tally_sync_status": ["in", ["Pending", "Synced", "Failed"]]}, ["name", "docstatus"], as_dict=True)
-			why = "its Reference is an ERP document sent to Tally"
-		if found:
-			if found.docstatus == 2:
-				why += "; that ERP document was cancelled, so cancel this voucher in Tally by hand (it is not made again)"
-			return doctype, found.name, why
-		return _same_tally_number(vtype, number)
-
-	sent = _sent_by_erp(vtype, number, reference, day)
-	if sent:
-		return sent
-	same = _same_tally_number(vtype, number)
-	if same:
-		return same
+	found = _sent_by_erp(voucher, company) or _same_tally_number(voucher, company)
+	if found:
+		return found
 
 	if vtype in PURCHASE_TYPES:
-		supplier = _party("Supplier", party_name)
+		supplier = _party("Supplier", _clean(voucher.get("party")))
+		reference = _clean(voucher.get("reference"))
 		bill_no = reference or number
-		if supplier and bill_no:
-			name = frappe.db.get_value("Purchase Invoice", {"supplier": supplier, "bill_no": bill_no, "is_return": 0, "docstatus": ["<", 2]}, "name")
-			if name:
-				return "Purchase Invoice", name, f"same supplier and bill number {bill_no}"
+		year = _financial_year(day, company)
+		if supplier and bill_no and year:
+			rows = frappe.get_all(
+				"Purchase Invoice",
+				filters={"supplier": supplier, "bill_no": bill_no, "is_return": 0, "docstatus": ["<", 2], "company": company, "posting_date": year},
+				fields=["name"] + (["tally_voucher_type"] if frappe.get_meta("Purchase Invoice").has_field("tally_voucher_type") else []),
+			)
+			for row in rows:
+				if not reference and row.get("tally_voucher_type") and _type_key(row.tally_voucher_type) != _type_key(vtype):
+					continue
+				return "Purchase Invoice", row.name, f"same supplier and bill number {bill_no}"
 		return None
 
 	if vtype in MONEY_TYPES and vtype not in CONTRA_TYPES:
@@ -1061,6 +1147,8 @@ def _submit_drafts(entries: list[dict]) -> None:
 	Each submit runs in its own savepoint: a refusal rolls back only that document, which stays the draft it
 	was, with the reason on its entry (and so in the Tally Sync Log). A second pass retries the refused ones once
 	if anything was submitted since, since the refusal may only have been about what was not on the books yet.
+	Documents of one Stock Journal share a savepoint: an issue refused for want of stock must not leave its
+	receipt on the books, which would count the goods twice.
 	The entries are changed in place: `submitted` True/False, and `submitError` when refused."""
 
 	def when(entry):
@@ -1070,30 +1158,38 @@ def _submit_drafts(entries: list[dict]) -> None:
 		row = frappe.db.get_value(entry["doctype"], entry["name"], fields, as_dict=True)
 		return (str(row.get(date_field)), str(row.get("posting_time") or "23:59:59"), entry["name"])
 
-	pending = sorted(entries, key=when)
+	units: dict = {}
+	for entry in entries:
+		units.setdefault(entry.get("journal") or (entry["doctype"], entry["name"]), []).append(entry)
+	pending = sorted(units.values(), key=lambda unit: when(unit[0]))
 	for attempt in (1, 2):
 		refused, progress = [], False
-		for n, entry in enumerate(pending):
+		for n, unit in enumerate(pending):
 			savepoint = f"tvs_{attempt}_{n}"
 			frappe.db.savepoint(savepoint)
+			error = None
 			try:
-				doc = frappe.get_doc(entry["doctype"], entry["name"])
-				doc.flags.ignore_permissions = True
-				doc.submit()
-				entry["submitted"] = True
-				entry.pop("submitError", None)
-				progress = True
+				for entry in unit:
+					doc = frappe.get_doc(entry["doctype"], entry["name"])
+					doc.flags.ignore_permissions = True
+					doc.submit()
 			except (TallyVoucherError, frappe.ValidationError, frappe.MandatoryError) as e:
 				frappe.db.rollback(save_point=savepoint)
-				entry["submitted"] = False
-				entry["submitError"] = _plain(frappe.safe_decode(str(e)))[:300]
-				refused.append(entry)
+				error = _plain(frappe.safe_decode(str(e)))[:300]
 			except Exception:  # noqa: BLE001 -- by design: one document that will not submit must not stop the rest
 				frappe.db.rollback(save_point=savepoint)
-				frappe.log_error(title=f"Tally voucher auto-submit failed ({entry['name']})")
-				entry["submitted"] = False
-				entry["submitError"] = "Unexpected error; see the Error Log."
-				refused.append(entry)
+				frappe.log_error(title=f"Tally voucher auto-submit failed ({unit[0]['name']})")
+				error = "Unexpected error; see the Error Log."
+			for entry in unit:
+				entry["submitted"] = not error
+				if error:
+					entry["submitError"] = error
+				else:
+					entry.pop("submitError", None)
+			if error:
+				refused.append(unit)
+			else:
+				progress = True
 		if not refused or not progress or attempt == 2:
 			return
 		pending = refused
@@ -1135,6 +1231,13 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 		frappe.db.savepoint(savepoint)
 		items_before, batches_before = len(new_items), len(new_batches)
 		try:
+			if vtype in JOURNAL_TYPES:
+				from dms_erp.warehouse.tally_stock_journal import build_stock_journal
+
+				for doc in build_stock_journal(voucher, company, cache, new_batches):
+					# "journal" ties the two halves together: they are submitted together or not at all
+					created.append({**label, "guid": doc.tally_guid, "journal": guid, "doctype": doc.doctype, "name": doc.name, "rows": len(doc.items), "stockUpdate": True})
+				continue
 			doc = _build_one(voucher, company, cache, new_items, new_batches)
 			if doc.doctype in ("Payment Entry", "Journal Entry"):
 				created.append({**label, "doctype": doc.doctype, "name": doc.name, "amount": flt(doc.get("paid_amount") or doc.get("total_debit"))})

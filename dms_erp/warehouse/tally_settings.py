@@ -54,6 +54,7 @@ IMPORT_VOUCHER_TYPES = (
 	"Cash Payment",
 	"Payment",
 	"Contra",
+	"Stock Journal",
 	"Purchase Order ( Reorder Form)",
 	"Purchase Order (Agst Dealer PO)",
 	"Purchase Order (Agst Interstate Dealer PO)",
@@ -189,9 +190,14 @@ def auto_push_applies(label: str, posting_date=None) -> bool:
 
 def enabled_import_types() -> list[str]:
 	rows = frappe.get_all("Tally Sync Import Type", filters={"parent": SETTINGS, "parenttype": SETTINGS}, fields=["voucher_type", "enabled"], order_by="idx")
-	if not rows:  # never saved: the ones that are on by default, as the form would show
-		return list(DEFAULT_IMPORT_TYPES)
-	return [r.voucher_type for r in rows if cint(r.enabled)]
+	return [r.voucher_type for r in rows if cint(r.enabled)] + _unlisted_types(rows)
+
+
+def _unlisted_types(rows) -> list[str]:
+	"""The on-by-default types with no row in the saved settings: all of them on a site that never saved, and a type
+	added since the last save on one that did. The form shows such a type ticked, so it is treated as ticked."""
+	listed = {r.voucher_type for r in rows}
+	return [t for t in DEFAULT_IMPORT_TYPES if t not in listed]
 
 
 def auto_submit_types() -> set[str]:
@@ -206,9 +212,7 @@ def auto_submit_types() -> set[str]:
 		)
 	except Exception:  # noqa: BLE001 -- before `bench migrate` adds the column there is nothing to read: leave them as drafts
 		return set()
-	if not rows:  # never saved: every type that is on by default, as the form would show
-		return set(DEFAULT_IMPORT_TYPES)
-	return {r.voucher_type for r in rows if cint(r.enabled) and cint(r.auto_submit)}
+	return {r.voucher_type for r in rows if cint(r.enabled) and cint(r.auto_submit)} | set(_unlisted_types(rows))
 
 
 def enabled_push_types() -> list[str]:

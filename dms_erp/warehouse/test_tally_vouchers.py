@@ -265,13 +265,13 @@ class TestTallyVouchers(FrappeTestCase):
 			[
 				_voucher("Purchase", [_row()], cancelled=True),
 				_voucher("Journal", [_row()]),
-				_voucher("Stock Journal", [_row()]),
+				_voucher("Receipt Note", [_row()]),
 			]
 		)
 		self.assertEqual(out["created"], [])
 		self.assertEqual(out["ignored"]["Cancelled or optional"], 1)
 		self.assertEqual(out["ignored"]["Journal vouchers are not imported yet."], 1)
-		self.assertEqual(out["ignored"]["Stock Journal vouchers are not imported yet."], 1)
+		self.assertEqual(out["ignored"]["Receipt Note vouchers are not imported yet."], 1)
 
 	def test_the_same_voucher_twice_in_one_request_is_made_once(self):
 		v = _voucher("Delivery Note", [_row()])
