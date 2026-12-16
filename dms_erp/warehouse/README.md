@@ -24,12 +24,54 @@ in this module.
   across it). Free room, the bay dropdown, put-away and receipt checks all use it. An item missing either
   figure falls back to the 600 mm tile / 1 inch box and the bay is flagged `capacityIsApproximate`, so a
   half-filled item master never reads as exact. The bay's saved `custom_capacity_boxes` stays as that
-  reference figure for screens that have no item in hand. Stacks going up are the bay's height less its
-  top clearance, over the item's box height (its tile height, since a box stands on its long side): 8 ft
-  less 15 mm holds two 1,200 mm boxes, one 1,800 mm box, none if the box is taller than the bay. Past two,
+  reference figure for screens that have no item in hand. Stacks going up are the bay's height plus its
+  top clearance (extra height allowed above the bay's support rod, so a box a little taller than the bay still
+  fits), over the item's box height (its tile height, since a box stands on its long side): 8 ft
+  plus 15 mm holds two 1,200 mm boxes, one 1,800 mm box, none if the box is taller than the bay. Past two,
   each further stack counts as the upper one (an assumption, as the sheet only shows two); without a box
   height the agreed two are used and the figure is approximate.
 
+- **Buffer bays** (`bay_api.on_warehouse_validate`, `utils.suggest_bays`) -- a bay is a buffer bay when its
+  code ends in A after its number (B6A, C10A) or it is marked a door bay; this is only the default when the bay is created or its code changes, so the type can be edited afterwards
+  from Desk or the staff app. Only a bay still typed main is promoted (a damage or
+  insurance bay at a door stays what it is), and stray spaces are removed from codes ("B6 A" -> "B6A") so
+  scans and stickers agree. A buffer bay lists the main bays it serves (`Linked Main Bay` child table,
+  replacing the single link; the first is still returned as `linkedMainBay`); a main bay's "nearest buffer"
+  is read back from those lists rather than typed a second time. `suggest_bays` now also returns `split`: a
+  lot at or under the small-lot limit (`DMS Warehouse Settings`, default 50) goes to bays ticked "Takes small
+  lots", then main bays; a bigger lot goes to the best main bay, then other main bays. A buffer bay is used only
+  for a small lot of short tiles (longest side under 4 ft, `buffer_max_tile_mm`) and only if ticked; a big lot or
+  a long tile (or one with no sizes) never goes to a buffer. The door tick is a label and does not change
+  allocation. The small-lot bays are a per-bay tick, not hardcoded to any letter, so the
+  client's sheet decides them. Allowed placement (vertical/horizontal/both) is stored and shown; nothing
+  acts on it until the flat-storage rules.
+
+- **Buildings** (`utils.SERIES_WAREHOUSE`, `setup.PHYSICAL_WAREHOUSES`) -- the client's two buildings are the warehouse
+  groups `Godown No 256/6 Kalkere` (every A and B bay) and `Godown No 256/7 Kalkere` (every C and D bay), the
+  names they came over from Tally with. A bay made without a warehouse (staff app,
+  Desk or the bay sheet's Parent Warehouse column left blank) takes it from the letters its code starts with; E and
+  CP have no building yet and must be given one. The Warehouse Map shows one card per building (bays, empty,
+  % full) and the bays under a heading per building. No existing bay is moved by the migration.
+- **Bay sizes are locked** once saved: length, width and height change only through a Bay Size Change approval
+  (see `approvals/README.md`). Management's own change applies at once and is logged; staff must give a reason and the
+  owner signs before it takes effect. The staff app form asks for the reason when a size is edited, and Desk has a
+  Request size change button on the bay.
+- **Desk screens** -- the staff app's Warehouse Map and Bay Configuration are also in ERP Desk (workspace Bays and
+  Inward): the page `dms-bay-map` (a card per building, the floor plan or the tile list, same ordering rule) and
+  `dms-bay-configs` (the configurations in three sections, by height, extra support and buffer). Both read and write
+  through the same endpoints as the staff app, so the two never disagree. The plain Bay Configuration list is still
+  there for anything the page doesn't show.
+- **Bay Configuration** (`bay_config.py`, `bay_config_api.py`) -- the tile sizes each kind of bay takes and its
+  highest tile, as rows the client edits (Desk: Bay Configuration; staff app: Warehouse > Bay Configuration). Seeded
+  from the client's stand-bay table: 7 ft 8 in (600x1200, 1200x2400, 1200x1200, up to 2,500 mm), 6 ft 4 in (600x600,
+  1200x1800, 300x600, up to 1,900), 10 ft 3 in (six tall sizes, up to 3,300), the 6 ft extra-support bays (398x800,
+  800x800, 800x1600; only the bays it is picked on) and one for buffer bays (300x300, 300x600, 400x400 -- still to be
+  confirmed with the client). A main bay finds its configuration from its own pick, else from its height (within
+  25 mm); a buffer bay from its pick, else the buffer one; a bay with none has no size rule. Allocation reads it
+  everywhere: `suggest_bays` leaves out bays that do not list the item's tile size (either way round) or whose
+  highest tile it exceeds, `validate_allocation` returns an error for such a bay, and a tile up to the highest tile
+  gets at least one stack even if it stands a little over the bay's own height. An item with no tile size cannot be
+  checked, so it is not offered bays that have a size list. Adding a size is a row, not a code change.
 - **Bay size units** (`units.py`) — a bay's length, width, height, slot gap and top clearance are
   always *stored* in millimetres: the capacity maths, validation and every bay saved before
   units existed work in mm, and a single stored unit means a bay can never be half in one unit

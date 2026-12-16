@@ -4,9 +4,17 @@ frontend is a live aggregate over Stock Ledger Entry (grouped by item+warehouse+
 batch), not a doctype of its own.
 """
 
+import re
+
 import frappe
 
 from dms_erp.catalog.utils import SQFT_TO_SQM
+from dms_erp.warehouse.bay_config import (
+	config_allows,
+	config_for_bay,
+	load_configs,
+	tile_dims,
+)
 from dms_erp.warehouse.units import size_label, units_of
 
 DAMAGE_BAY_TYPES = {"damage", "insurance_claim"}
@@ -32,6 +40,68 @@ REFERENCE_BOX_THICKNESS_MM = 25.4
 DEFAULT_STACKS = 2
 
 
+# --- Buffer bays -----------------------------------------------------------------------------------
+# A buffer bay is one whose code ends in A after its number (B6A, C10A) or that sits at a door. The type
+# is derived from that on every save so it cannot be forgotten, and a main bay's "nearest buffer" is
+# worked out from the buffer bays' own lists of the mains they serve, never typed in a second place.
+DEFAULT_BUFFER_MAX_TILE_MM = 1219.2  # 4 ft
+DEFAULT_SMALL_LOT_BOXES = 50
+_BUFFER_CODE = re.compile(r"[A-Z]+\d+A")
+
+
+# Which building a bay is in, from the letters its code starts with. Fixed by the client's layout, so a
+# bay added as C12 lands in 256/7 without anyone choosing it; E and CP have no building yet.
+SERIES_WAREHOUSE = {"A": "Godown No 256/6 Kalkere", "B": "Godown No 256/6 Kalkere", "C": "Godown No 256/7 Kalkere", "D": "Godown No 256/7 Kalkere"}
+
+
+def default_parent_warehouse(code: str | None) -> str | None:
+	"""The docname of the warehouse group a bay with this code belongs in, or None when its series has none."""
+	match = re.match(r"([A-Z]+)\d", normalize_bay_code(code).upper())
+	name = SERIES_WAREHOUSE.get(match.group(1)) if match else None
+	return frappe.db.get_value("Warehouse", {"warehouse_name": name, "is_group": 1}, "name") if name else None
+
+
+def normalize_bay_code(code: str | None) -> str:
+	"""Bay codes are written with stray spaces ("B6 A"); scans and stickers need one spelling."""
+	return re.sub(r"\s+", "", code or "")
+
+
+def is_buffer_code(code: str | None) -> bool:
+	return bool(_BUFFER_CODE.fullmatch(normalize_bay_code(code).upper()))
+
+
+def small_lot_limit() -> int:
+	return int(frappe.db.get_single_value("DMS Warehouse Settings", "small_lot_boxes") or DEFAULT_SMALL_LOT_BOXES)
+
+
+def buffer_max_tile_mm() -> float:
+	return float(frappe.db.get_single_value("DMS Warehouse Settings", "buffer_max_tile_mm") or DEFAULT_BUFFER_MAX_TILE_MM)
+
+
+def item_fits_buffer(item_code: str | None) -> bool:
+	"""A buffer bay is for short tiles only: the item's longest side must be known and under the limit
+	(4 ft by default). A tile with no sizes on its Item is not assumed short, so it stays out of buffers."""
+	if not item_code:
+		return False
+	row = frappe.db.get_value("Item", item_code, ["custom_width_mm", "custom_height_mm"], as_dict=True)
+	longest = max((row.custom_width_mm or 0), (row.custom_height_mm or 0)) if row else 0
+	return 0 < longest < buffer_max_tile_mm()
+
+
+def linked_main_bays(bay) -> list[str]:
+	"""Warehouse names of the main bays this buffer bay serves, in the order they were listed."""
+	return [row.main_bay for row in (bay.get("custom_linked_main_bays") or []) if row.main_bay]
+
+
+def nearest_buffers(bay_name: str) -> list[str]:
+	"""Bay codes of the buffer bays that list this bay as one they serve."""
+	return frappe.db.sql_list(
+		"""select w.custom_bay_code from `tabLinked Main Bay` l join `tabWarehouse` w on w.name = l.parent
+		where l.main_bay = %s and l.parenttype = 'Warehouse' order by w.custom_bay_code""",
+		(bay_name,),
+	)
+
+
 def _floor_ratio(numerator: float, denominator: float) -> int:
 	"""floor(a / b) that survives float noise: 1828.8 / 25.4 must be 72, not 71.99999..."""
 	import math
@@ -50,6 +120,7 @@ def compute_bay_capacity(
 	bay_height_mm: float | None = None,
 	top_clearance_mm: float = DEFAULT_TOP_CLEARANCE_MM,
 	box_height_mm: float | None = None,
+	highest_tile_mm: float | None = None,
 ) -> dict:
 	"""Slots along the bay length, then stacks going up in each slot: a lower stack across the bay
 	width, and above it upper stacks 4 boxes in from the back and 5 short of the front.
@@ -57,7 +128,7 @@ def compute_bay_capacity(
 	A slot is as wide as the tile with `slot_gap_mm` between neighbours only, so n slots
 	need n*tile + (n-1)*gap <= length, i.e. n <= (length + gap) / (tile + gap).
 
-	How many stacks fit going up is the usable height (bay height less the top clearance) over the
+	How many stacks fit going up is the usable height (bay height plus the top clearance) over the
 	box height. A box taller than that leaves no stack at all. With no box height or bay height to
 	go on, it is the agreed two stacks, and the caller treats the result as approximate. Beyond two,
 	every further stack is the same size as the upper one (the step-down that was rejected would
@@ -66,7 +137,11 @@ def compute_bay_capacity(
 	lower = max(0, _floor_ratio(width_mm, box_thickness_mm))
 	upper = max(0, lower - back_margin_boxes - front_margin_boxes)
 	if bay_height_mm and box_height_mm:
-		stacks = max(0, _floor_ratio(bay_height_mm - top_clearance_mm, box_height_mm))
+		stacks = max(0, _floor_ratio(bay_height_mm + top_clearance_mm, box_height_mm))
+		# A bay's configuration says the tallest tile it takes. That tile may stand a little over the bay's
+		# own height (on its support rod), so within that limit there is always at least the one stack.
+		if not stacks and highest_tile_mm and box_height_mm <= highest_tile_mm:
+			stacks = 1
 	else:
 		stacks = DEFAULT_STACKS
 	per_slot = lower + upper * (stacks - 1) if stacks else 0
@@ -94,6 +169,7 @@ def default_company() -> str:
 
 
 def get_bay(bay_code: str) -> "frappe.model.document.Document":
+	bay_code = normalize_bay_code(bay_code)
 	name = frappe.db.get_value("Warehouse", {"custom_bay_code": bay_code}, "name")
 	if not name:
 		frappe.throw(f"No bay found for code {bay_code!r}", frappe.DoesNotExistError)
@@ -277,7 +353,7 @@ def item_packing(item_code: str | None) -> dict:
 	}
 
 
-def bay_capacity_for_item(bay, item_code: str | None = None) -> dict:
+def bay_capacity_for_item(bay, item_code: str | None = None, configs: list[dict] | None = None) -> dict:
 	"""Capacity of this bay for this item, worked out from the bay's own size and the item's packing.
 	With no item, or a bay made before it had sizes, it is the stored figure and approximate."""
 	length, width = bay.get("custom_length_mm"), bay.get("custom_width_mm")
@@ -298,23 +374,26 @@ def bay_capacity_for_item(bay, item_code: str | None = None) -> dict:
 		bay.get("custom_height_mm"),
 		DEFAULT_TOP_CLEARANCE_MM if bay.get("custom_top_clearance_mm") is None else bay.get("custom_top_clearance_mm"),
 		packing["boxHeightMm"],
+		(config_for_bay(bay, configs) or {}).get("highest_tile_mm") or None,
 	)
 	# Without the bay's height there is nothing to count stacks against, however complete the item.
 	return {**figures, "exact": packing["exact"] and bool(bay.get("custom_height_mm"))}
 
 
-def bay_occupancy(bay, item_code: str | None = None) -> dict:
+def bay_occupancy(bay, item_code: str | None = None, configs: list[dict] | None = None) -> dict:
 	used = bay_used_boxes(bay.name)
-	capacity = bay_capacity_for_item(bay, item_code)["capacityBoxes"]
+	capacity = bay_capacity_for_item(bay, item_code, configs)["capacityBoxes"]
 	pct = round((used / capacity) * 100) if capacity else 0
 	return {"current": used, "pct": pct, "free": max(0, capacity - used)}
 
 
-def serialize_bay(bay, item_code: str | None = None) -> dict:
+def serialize_bay(bay, item_code: str | None = None, configs: list[dict] | None = None) -> dict:
 	"""`item_code` makes capacity, occupancy and free boxes the figures for that item; without it
 	they are for the reference item and approximate."""
-	occ = bay_occupancy(bay, item_code)
-	for_item = bay_capacity_for_item(bay, item_code)
+	configs = load_configs() if configs is None else configs
+	occ = bay_occupancy(bay, item_code, configs)
+	for_item = bay_capacity_for_item(bay, item_code, configs)
+	config = config_for_bay(bay, configs)
 	# parent_warehouse is the company-abbreviation-suffixed doc name (ERPNext's own
 	# Warehouse autoname behavior) — resolve it back to the clean display name.
 	parent_name = frappe.get_cached_value("Warehouse", bay.parent_warehouse, "warehouse_name") if bay.parent_warehouse else None
@@ -349,7 +428,16 @@ def serialize_bay(bay, item_code: str | None = None) -> dict:
 		"status": bay.custom_bay_status,
 		"zone": bay.custom_zone,
 		"row": bay.custom_row,
-		"linkedMainBay": bay.custom_linked_main_bay,
+		# The first of linkedMainBays, kept for screens written when a buffer bay had only one.
+		"linkedMainBay": (linked_main_bays(bay) or [bay.custom_linked_main_bay or None])[0],
+		"linkedMainBays": linked_main_bays(bay),
+		"nearestBuffers": nearest_buffers(bay.name) if bay.custom_bay_type == "main" else [],
+		"isDoorBay": bool(bay.get("custom_is_door_bay")),
+		"takesSmallLots": bool(bay.get("custom_takes_small_lots")),
+		"allowedPlacement": bay.get("custom_allowed_placement") or "both",
+		# The configuration in force (chosen by hand, else by height); `bayConfigChosen` says which.
+		"bayConfig": config["name"] if config else None,
+		"bayConfigChosen": bay.get("custom_bay_config") or None,
 		"occupiedBoxes": occ["current"],
 		"occupancyPct": occ["pct"],
 		"freeBoxes": occ["free"],
@@ -647,7 +735,23 @@ def ensure_batch(item_code: str, batch_no: str, weight_per_box_kg: float | None 
 
 
 def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | None = None) -> dict:
+	"""Candidate bays for a lot, plus `split`: the lot divided across them in the order it should be put away.
+
+	`main` and `buffer` are the scored lists older screens read. `split` is what the allocation wizard
+	uses, and follows the buffer rules:
+	  * A bay is offered only if the item's tile size is one its Bay Configuration lists (and not taller than
+	    its highest tile); a bay with no configuration has no size rule.
+	  * A buffer bay takes a lot only when the lot is small (at or under DMS Warehouse Settings' small-lot
+	    limit), the item's tiles are short (under the buffer tile limit, 4 ft) and the bay is ticked "Takes
+	    small lots". A big lot, or a long tile, never goes to a buffer bay.
+	  * A small lot goes to the bays ticked "Takes small lots" first (those that are buffer bays only if the
+	    item is short), then to a main bay if none of them has room.
+	  * A bigger lot goes to the best main bay (one that holds it all, else the roomiest), then other main bays.
+	Damage and insurance-claim lots split across their own bays only."""
 	wanted_types = ["damage"] if kind == "damage" else ["insurance_claim"] if kind == "claim" else ["main"]
+	limit = small_lot_limit()
+	small_lot = kind == "normal" and qty <= limit
+	buffer_ok = small_lot and item_fits_buffer(item)
 
 	def score(bay_row, free):
 		s = 40
@@ -655,23 +759,27 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			s += 45
 		if free >= qty:
 			s += 15
-		existing = [l for l in list_stock_lots(bay=bay_row["id"])]
+		existing = list(list_stock_lots(bay=bay_row["id"]))
 		if existing and all(l["category"] == category for l in existing):
 			s += 10
 		if any(l["category"] != category for l in existing):
 			s -= 20
 		return max(5, min(99, s))
 
-	def build(types):
-		bays = frappe.get_all(
-			"Warehouse",
-			filters={"custom_bay_type": ["in", types], "custom_bay_status": "active", "is_group": 0},
-			pluck="name",
-		)
+	configs = load_configs()
+	dims = tile_dims(item) if item else None
+
+	def build(types=None, extra_filters=None):
+		filters = {"custom_bay_status": "active", "is_group": 0, **(extra_filters or {})}
+		if types:
+			filters["custom_bay_type"] = ["in", types]
 		suggestions = []
-		for name in bays:
+		for name in frappe.get_all("Warehouse", filters=filters, pluck="name"):
 			bay = frappe.get_doc("Warehouse", name)
-			row = serialize_bay(bay, item)
+			# A bay only takes the tile sizes its configuration lists, and nothing above its highest tile.
+			if item and not config_allows(config_for_bay(bay, configs), dims)[0]:
+				continue
+			row = serialize_bay(bay, item, configs)
 			free = row["freeBoxes"]
 			if free <= 0:
 				continue
@@ -687,13 +795,57 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 		suggestions.sort(key=lambda s: (-s["score"], -s["free"]))
 		return suggestions
 
-	return {"main": build(wanted_types)[:4], "buffer": build(["buffer"])[:3]}
+	main = build(wanted_types)
+	buffer = build(["buffer"], {"custom_takes_small_lots": 1}) if buffer_ok else []
+	small = [s for s in build(None, {"custom_takes_small_lots": 1}) if buffer_ok or s["bay"]["type"] != "buffer"] if small_lot else []
+
+	if kind != "normal":
+		order = [(s, s["reason"]) for s in main]
+	elif small_lot:
+		order = [(s, "Small lot — takes small lots") for s in small] + _large_lot_order(main, qty)
+	else:
+		order = _large_lot_order(main, qty)
+
+	remaining, split, seen = qty, [], set()
+	for entry, reason in order:
+		bay_id = entry["bay"]["id"]
+		if remaining <= 0:
+			break
+		if bay_id in seen:
+			continue
+		seen.add(bay_id)
+		take = min(remaining, entry["free"])
+		split.append({"bay": entry["bay"], "qty": take, "reason": reason})
+		remaining -= take
+
+	return {
+		"main": main[:4],
+		"buffer": buffer[:3],
+		"smallLot": small[:4],
+		"split": split,
+		"unplaced": max(0, remaining),
+		"smallLotLimit": limit,
+	}
+
+
+def _large_lot_order(main: list[dict], qty: float) -> list[tuple[dict, str]]:
+	"""Best main bay first (one that holds it all, else the roomiest), then the other main bays. Entries
+	are the scored suggestions built in suggest_bays."""
+	if not main:
+		return []
+	first = next((s for s in main if s["free"] >= qty), max(main, key=lambda s: s["free"]))
+	return [(first, first["reason"])] + [(s, "Other main bay") for s in main if s is not first]
 
 
 def validate_allocation(bay_code: str, qty: float, category: str, item: str | None = None) -> list[dict]:
 	bay = get_bay(bay_code)
 	row = serialize_bay(bay, item)
 	issues = []
+
+	if item:
+		allowed, why = config_allows(config_for_bay(bay), tile_dims(item))
+		if not allowed:
+			issues.append({"level": "error", "message": why})
 
 	if bay.custom_bay_type == "blocked" or bay.custom_bay_status == "blocked":
 		issues.append({"level": "error", "message": f"{row['code']} is blocked — cannot store material."})

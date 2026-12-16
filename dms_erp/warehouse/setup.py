@@ -16,14 +16,18 @@ import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 from dms_erp.catalog.setup import ITEM_GROUPS
+from dms_erp.warehouse.bay_config import create_default_bay_configs
 
 # Matches pacific-tileflow's warehouses[] in bay-master.ts -- the starting set, not
 # a hard limit. A site isn't restricted to these two: bay_api.create_warehouse_group
 # creates further physical warehouses at runtime, the same way create_bay creates a
 # bay under one.
-PHYSICAL_WAREHOUSES = ["Pacific Main — Morbi", "Pacific Buffer — Wankaner"]
+# The first two are the client's real buildings (every A and B bay is in 256/6, every C and D bay in 256/7:
+# see utils.SERIES_WAREHOUSE). The other two are the earlier placeholders, kept so existing sites keep working.
+PHYSICAL_WAREHOUSES = ["Godown No 256/6 Kalkere", "Godown No 256/7 Kalkere", "Pacific Main — Morbi", "Pacific Buffer — Wankaner"]
 
 BAY_TYPES = ["main", "buffer", "damage", "insurance_claim", "display", "blocked"]
+ALLOWED_PLACEMENTS = ["vertical", "horizontal", "both"]
 BAY_DIMENSIONS = ["36x6", "36x8", "32x6", "32x8"]
 BAY_STATUSES = ["active", "blocked", "reserved"]
 
@@ -47,6 +51,7 @@ CUSTOM_FIELDS = {
 		},
 		{"fieldname": "custom_bay_code", "fieldtype": "Data", "label": "Bay Code", "unique": 1, "insert_after": "dms_bay_section"},
 		{"fieldname": "custom_bay_type", "fieldtype": "Select", "label": "Bay Type", "options": "\n".join(BAY_TYPES), "insert_after": "custom_bay_code"},
+		{"fieldname": "custom_bay_config", "fieldtype": "Link", "options": "Bay Configuration", "label": "Bay Configuration", "description": "Which tile sizes this bay takes. Left empty, a main bay uses the configuration for its height and a buffer bay the buffer one.", "insert_after": "custom_bay_type"},
 		{"fieldname": "custom_bay_status", "fieldtype": "Select", "label": "Bay Status", "options": "\n".join(BAY_STATUSES), "default": "active", "insert_after": "custom_bay_type"},
 		{"fieldname": "dms_bay_column_break", "fieldtype": "Column Break", "insert_after": "custom_bay_status"},
 		{
@@ -100,9 +105,44 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_linked_main_bay",
 			"fieldtype": "Link",
 			"options": "Warehouse",
-			"label": "Linked Main Bay",
-			"description": "For a buffer bay: the main bay it usually refills. If empty, a bay is suggested by free space and category.",
+			"label": "Linked Main Bay (old)",
+			"description": "Replaced by the Linked Main Bays table below; any value left here is moved into the table the next time the bay is saved.",
+			"hidden": 1,
 			"insert_after": "custom_suitable_categories",
+		},
+		{
+			"fieldname": "custom_is_door_bay",
+			"fieldtype": "Check",
+			"depends_on": "eval:doc.custom_bay_type=='buffer'",
+			"label": "Door Bay",
+			"description": "A bay at a door. Door bays are buffer bays, as are bays whose code ends in A (B6A, C10A).",
+			"insert_after": "custom_linked_main_bay",
+		},
+		{
+			"fieldname": "custom_takes_small_lots",
+			"fieldtype": "Check",
+			"depends_on": "eval:doc.custom_bay_type=='buffer'",
+			"label": "Takes Small Lots",
+			"description": "Small lots (see DMS Warehouse Settings) are offered to these bays first, then to buffer bays.",
+			"insert_after": "custom_is_door_bay",
+		},
+		{
+			"fieldname": "custom_allowed_placement",
+			"fieldtype": "Select",
+			"label": "Allowed Placement",
+			"options": "\n".join(ALLOWED_PLACEMENTS),
+			"default": "both",
+			"description": "How boxes may be laid in this bay: standing, flat, or either. Recorded now; the flat-storage rules act on it later.",
+			"insert_after": "custom_takes_small_lots",
+		},
+		{
+			"fieldname": "custom_linked_main_bays",
+			"fieldtype": "Table",
+			"options": "Linked Main Bay",
+			"label": "Linked Main Bays",
+			"description": "For a buffer bay: the main bays it serves. A lot too big for one of them overflows here. A main bay's nearest buffer is worked out from these lists.",
+			"depends_on": "eval:doc.custom_bay_type=='buffer'",
+			"insert_after": "custom_allowed_placement",
 		},
 	],
 	"Stock Entry": [
@@ -135,6 +175,7 @@ CUSTOM_FIELDS = {
 def setup_warehouse():
 	create_physical_warehouses()
 	create_custom_fields(CUSTOM_FIELDS, ignore_validate=True)
+	create_default_bay_configs()
 	ensure_items_are_batch_tracked()
 
 

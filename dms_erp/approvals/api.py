@@ -224,6 +224,8 @@ def preview_approval(name: str):
 	has already moved on and a "before" from today would be wrong."""
 	_assert_can_decide()
 	doc = frappe.get_doc("Approval Request", name)
+	if doc.trigger_type == "Bay Size Change" and doc.status == "Pending":
+		return _bay_size_preview(doc)
 	if doc.trigger_type != "Amend Or Cancel Submitted Document" or doc.status != "Pending":
 		return None
 	payload = dict(json.loads(doc.payload or "{}"))
@@ -576,7 +578,36 @@ def _apply_credit_limit_exceeded(doc) -> dict:
 	return {"doctype": "Sales Order", "name": result["id"]}
 
 
+def _apply_bay_size_change(doc) -> dict:
+	"""Saves the new length/width/height now that the owner has signed. The payload is only the bay code and
+	the sizes that were asked for; the other sizes are read from the bay as it is today."""
+	from dms_erp.warehouse.bay_api import _change_bay_sizes
+
+	result = _change_bay_sizes(**json.loads(doc.payload or "{}"))
+	return {"doctype": "Warehouse", "name": result["id"]}
+
+
+def _bay_size_preview(doc) -> dict:
+	"""Before and after of a Pending Bay Size Change: sizes and the capacity they give, worked out without
+	saving anything."""
+	from dms_erp.warehouse.bay_api import GEOMETRY_FIELDS, _geometry_values
+	from dms_erp.warehouse.utils import get_bay
+
+	payload = json.loads(doc.payload or "{}")
+	bay = get_bay(payload["code"])
+	before = {key: bay.get(fieldname) for key, (fieldname, _label) in GEOMETRY_FIELDS.items()}
+	after = {**before, **payload.get("sizes", {})}
+	figures = _geometry_values(*after.values())
+	return {
+		"kind": "bay_size",
+		"bay": bay.custom_bay_code,
+		"before": {**before, "capacityBoxes": bay.custom_capacity_boxes},
+		"after": {**after, "capacityBoxes": figures["custom_capacity_boxes"]},
+	}
+
+
 APPLIERS = {
+	"Bay Size Change": _apply_bay_size_change,
 	"Channel Override": _apply_document_creation,
 	"Discount Over Price List": _apply_document_creation,
 	"Pricing Override": _apply_document_creation,

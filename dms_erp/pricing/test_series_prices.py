@@ -6,7 +6,9 @@ from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing import series_prices
 from dms_erp.pricing.dealer_classification import DEALER_CLASSIFICATION_MASTER as MASTER
-from dms_erp.pricing.dealer_classification import DEALER_CLASSIFICATION_STANDARD as STANDARD
+from dms_erp.pricing.dealer_classification import (
+	DEALER_CLASSIFICATION_STANDARD as STANDARD,
+)
 from dms_erp.pricing.setup import DEALER_PRICE_LIST as DEALER
 from dms_erp.pricing.setup import setup_pricing
 from dms_erp.warehouse.test_fixtures import ensure_company, make_item, make_supplier
@@ -101,3 +103,16 @@ class TestSeriesPrices(FrappeTestCase):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
 			series_prices.preview_series_prices(series)
+
+
+class TestDealerPriceList(FrappeTestCase):
+	def test_tagged_list_wins_then_tier_then_standard(self):
+		from dms_erp.warehouse.test_fixtures import make_dealer
+
+		setup_pricing()
+		dealer = make_dealer("SP Tier Dealer")
+		self.assertEqual(pricing_api.get_dealer_price_list(dealer), STANDARD)
+		frappe.db.set_value("Customer", dealer, "custom_dealer_classification", MASTER)
+		self.assertEqual(pricing_api.get_dealer_price_list(dealer), MASTER)
+		frappe.db.set_value("Customer", dealer, "default_price_list", DEALER)
+		self.assertEqual(pricing_api.get_dealer_price_list(dealer), DEALER)

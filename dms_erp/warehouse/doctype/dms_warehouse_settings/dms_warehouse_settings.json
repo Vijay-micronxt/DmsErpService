@@ -1,0 +1,63 @@
+{
+ "actions": [],
+ "creation": "2026-12-15 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "small_lot_boxes",
+  "buffer_max_tile_mm"
+ ],
+ "fields": [
+  {
+   "default": "50",
+   "fieldname": "small_lot_boxes",
+   "fieldtype": "Int",
+   "label": "Small Lot Limit (boxes)",
+   "description": "A lot of this many boxes or fewer is a small lot: it is offered to the bays marked \"Takes small lots\" first, before any main bay. Left empty or zero, 50 is used."
+  },
+  {
+   "default": "1219",
+   "fieldname": "buffer_max_tile_mm",
+   "fieldtype": "Int",
+   "label": "Buffer Bay Tile Limit (mm)",
+   "description": "A buffer bay only takes tiles whose longest side is under this (1219 mm = 4 ft), and only small lots. Left empty or zero, 1219.2 is used."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-15 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Warehouse",
+ "name": "DMS Warehouse Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1,
+   "share": 1
+  },
+  {
+   "role": "DMS Management",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1,
+   "share": 1
+  },
+  {
+   "role": "DMS Warehouse",
+   "read": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -687,7 +687,7 @@ def guard_native_submit(doc, method=None):
 	for row in doc.items:
 		if flt(row.discount_percentage) > threshold:
 			frappe.throw(
-				_("{0}'s discount needs Management approval -- use the staff app for an override.").format(row.item_code),
+				_("{0}'s discount needs Management approval -- press Discount > Submit for Approval.").format(row.item_code),
 				frappe.ValidationError,
 			)
 

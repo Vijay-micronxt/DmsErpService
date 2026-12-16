@@ -133,6 +133,9 @@ def _apply_to_item(item: str, changes: dict[str, tuple[float | None, float]], re
 			)
 		if DEALER_PRICE_LIST in changes:
 			doc.status = "Approved"
+		# A price approval, so the action desk_guard lets set Approved. Without the flag, applying series
+		# prices to any item that has a proposal failed from the day that guard was added.
+		doc.flags.dms_action = True
 		doc.save(ignore_permissions=True)
 	else:
 		listed = "; ".join(f"{price_list}: {'none' if old is None else flt(old, 2)} to {flt(new, 2)}" for price_list, (old, new) in changes.items())

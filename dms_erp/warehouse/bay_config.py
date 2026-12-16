@@ -1,0 +1,117 @@
+"""Bay Configuration: which tile sizes a kind of bay takes, so allocation is by what the bay can hold.
+
+Why a master and not constants: the client's bays come in a few fixed heights (7 ft 8 in, 6 ft 4 in,
+10 ft 3 in) and each takes its own tile sizes, but new sizes will be added later and a buffer bay has its own
+list. Each is a row the client can change, and everything that decides "does this item go in this bay" reads it
+from here. A bay with no configuration has no size rule, as before (damage, display and so on).
+
+A main bay finds its configuration from the bay's own pick, else from its height (within 25 mm, a bay is
+measured, not exact). A buffer bay takes its own pick, else the first buffer configuration."""
+
+import frappe
+from frappe.utils import flt
+
+HEIGHT_TOLERANCE_MM = 25
+MM_PER_INCH = 25.4
+
+# (name, applies_to, bay height mm, highest tile mm, apply by height, extra support, sizes (width, height) mm).
+# From the client's stand-bay table. Seeded once on a site that has no configuration; after that they are
+# the client's rows to edit. The buffer sizes are the interlocking tiles the client listed for short tiles and
+# are the part still to be confirmed with them.
+DEFAULT_CONFIGS = [
+	("7 ft 8 in stand", "stand", 92 * MM_PER_INCH, 2500, 1, 0, [(600, 1200), (1200, 2400), (1200, 1200)]),
+	("6 ft 4 in stand", "stand", 76 * MM_PER_INCH, 1900, 1, 0, [(600, 600), (1200, 1800), (300, 600)]),
+	(
+		"10 ft 3 in stand",
+		"stand",
+		123 * MM_PER_INCH,
+		3300,
+		1,
+		0,
+		[(1200, 2400), (1000, 3000), (1200, 3000), (1200, 3200), (800, 3200), (800, 3000)],
+	),
+	("6 ft stand, extra support", "stand", 72 * MM_PER_INCH, None, 0, 1, [(398, 800), (800, 800), (800, 1600)]),
+	("Buffer bay", "buffer", None, None, 0, 0, [(300, 300), (300, 600), (400, 400)]),
+]
+
+
+def create_default_bay_configs():
+	if frappe.db.count("Bay Configuration"):
+		return
+	for name, applies_to, height, highest, by_height, extra, sizes in DEFAULT_CONFIGS:
+		frappe.get_doc(
+			{
+				"doctype": "Bay Configuration",
+				"config_name": name,
+				"applies_to": applies_to,
+				"bay_height_mm": height,
+				"highest_tile_mm": highest,
+				"match_by_height": by_height,
+				"extra_support": extra,
+				"sizes": [{"width_mm": w, "height_mm": h} for w, h in sizes],
+			}
+		).insert(ignore_permissions=True)
+
+
+def load_configs() -> list[dict]:
+	"""Every configuration with its sizes, read once per request by the callers that loop over bays."""
+	rows = frappe.get_all(
+		"Bay Configuration",
+		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "notes"],
+		order_by="creation asc",
+	)
+	sizes: dict[str, list] = {}
+	for s in frappe.get_all("Bay Configuration Size", fields=["parent", "width_mm", "height_mm"], order_by="idx asc"):
+		sizes.setdefault(s.parent, []).append((flt(s.width_mm), flt(s.height_mm)))
+	return [{**r, "sizes": sizes.get(r.name, [])} for r in rows]
+
+
+def config_for_bay(bay, configs: list[dict] | None = None) -> dict | None:
+	configs = load_configs() if configs is None else configs
+	picked = bay.get("custom_bay_config")
+	if picked:
+		return next((c for c in configs if c["name"] == picked), None)
+	bay_type = bay.get("custom_bay_type")
+	if bay_type == "buffer":
+		return next((c for c in configs if c["applies_to"] == "buffer"), None)
+	height = bay.get("custom_height_mm")
+	if bay_type != "main" or not height:
+		return None
+	for c in configs:
+		if (
+			c["applies_to"] == "stand"
+			and c["match_by_height"]
+			and c["bay_height_mm"]
+			and abs(flt(c["bay_height_mm"]) - flt(height)) <= HEIGHT_TOLERANCE_MM
+		):
+			return c
+	return None
+
+
+def tile_dims(item_code: str | None) -> tuple[float, float] | None:
+	"""(width, height) of the item's tile in mm, or None when the Item has no sizes."""
+	if not item_code:
+		return None
+	row = frappe.db.get_value("Item", item_code, ["custom_width_mm", "custom_height_mm"], as_dict=True)
+	if not row or not (row.custom_width_mm and row.custom_height_mm):
+		return None
+	return flt(row.custom_width_mm), flt(row.custom_height_mm)
+
+
+def config_allows(config: dict | None, dims: tuple[float, float] | None) -> tuple[bool, str | None]:
+	"""Whether a tile of these sizes may go in a bay with this configuration, and if not, why."""
+	if not config:
+		return True, None
+	if dims is None:
+		if config["sizes"] or config["highest_tile_mm"]:
+			return False, "The item has no tile size, so it cannot be checked against this bay's allowed sizes."
+		return True, None
+	longest = max(dims)
+	highest = flt(config["highest_tile_mm"])
+	if highest and longest > highest:
+		return False, f"A {round(dims[0])} x {round(dims[1])} tile is taller than the highest tile this bay takes ({round(highest)} mm)."
+	if config["sizes"]:
+		mine = tuple(sorted((round(dims[0]), round(dims[1]))))
+		if not any(tuple(sorted((round(w), round(h)))) == mine for w, h in config["sizes"]):
+			return False, f"{round(dims[0])} x {round(dims[1])} is not one of the tile sizes this bay ({config['name']}) takes."
+	return True, None

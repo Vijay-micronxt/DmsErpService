@@ -48,6 +48,7 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from dms_erp.catalog import dealer_codes
+from dms_erp.catalog.box_thickness import apply_box_thickness
 from dms_erp.catalog.utils import (
 	DISCONTINUATION_STATUSES,
 	derive_sqft_per_box,
@@ -66,6 +67,7 @@ from dms_erp.warehouse.utils import (
 )
 
 CATALOG_WRITE_ROLES = {"DMS Purchase", "DMS Management", "System Manager"}
+MAX_BULK_ITEMS = 500
 DEFAULT_STOCK_UOM = "Box"
 
 
@@ -195,6 +197,8 @@ def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 		"heightMm": item_doc.get("custom_height_mm"),
 		"widthMm": item_doc.get("custom_width_mm"),
 		"boxThicknessMm": item_doc.get("custom_box_thickness_mm"),
+		"packingType": item_doc.get("custom_packing_type"),
+		"boxThicknessAdjustmentMm": item_doc.get("custom_box_thickness_adjustment_mm"),
 		# BRD D.2 -- the item's own custom_default_supplier if set, else its Series'
 		# supplier (see catalog.utils.item_default_supplier).
 		"defaultSupplier": item_default_supplier(item_doc.name),
@@ -347,6 +351,8 @@ _BULK_ITEM_FIELDS = (
 	"custom_height_mm",
 	"custom_width_mm",
 	"custom_box_thickness_mm",
+	"custom_packing_type",
+	"custom_box_thickness_adjustment_mm",
 	"custom_default_supplier",
 	"custom_moq",
 	"custom_production_moq",
@@ -490,6 +496,8 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"heightMm": row.get("custom_height_mm"),
 				"widthMm": row.get("custom_width_mm"),
 				"boxThicknessMm": row.get("custom_box_thickness_mm"),
+				"packingType": row.get("custom_packing_type"),
+				"boxThicknessAdjustmentMm": row.get("custom_box_thickness_adjustment_mm"),
 				"defaultSupplier": row.get("custom_default_supplier")
 				or (series_supplier.get(row.custom_series_ref) if row.get("custom_series_ref") else None),
 				"leadTimeDays": row.lead_time_days,
@@ -733,6 +741,8 @@ def create_product(
 	sqft_per_box: float = 0,
 	weight_per_box_kg: float = 0,
 	box_thickness_mm: float | None = None,
+	packing_type: str | None = None,
+	box_thickness_adjustment_mm: float = 0,
 	height_mm: float = 0,
 	width_mm: float = 0,
 	# BRD D.2 — independent of `supplier` above (which is only who this launch price came
@@ -815,6 +825,8 @@ def create_product(
 			"custom_height_mm": height_mm or None,
 			"custom_width_mm": width_mm or None,
 			"custom_box_thickness_mm": box_thickness_mm or None,
+			"custom_packing_type": packing_type or None,
+			"custom_box_thickness_adjustment_mm": box_thickness_adjustment_mm or 0,
 			# BRD D.2 -- defaults to the launch-pricing supplier when default_supplier isn't
 			# given explicitly, so every item created through this endpoint always gets one;
 			# Purchase can still re-source it later via update_product's "defaultSupplier" patch.
@@ -873,6 +885,8 @@ def update_product(item: str, patch: dict):
 		"heightMm": "custom_height_mm",
 		"widthMm": "custom_width_mm",
 		"boxThicknessMm": "custom_box_thickness_mm",
+		"packingType": "custom_packing_type",
+		"boxThicknessAdjustmentMm": "custom_box_thickness_adjustment_mm",
 		"leadTimeDays": "lead_time_days",
 		"hsnCode": "gst_hsn_code",
 		"images": "custom_images",
@@ -920,6 +934,36 @@ def update_product(item: str, patch: dict):
 		_update_dealer_price(doc.name, new_price)
 
 	return _serialize(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_packing_type(items: list[str] | str, packing_type: str | None = None):
+	"""Tag many items with one packing type (blank puts them back on the default) and work their box
+	thickness out again. Written straight to the item rather than through a full save: a save runs every
+	validation on the item, and one old item missing an unrelated field (an HSN code, say) would then
+	block a tagging it has nothing to do with. Returns what changed and which items could not be done."""
+	_assert_can_manage_products()
+	items = frappe.parse_json(items) if isinstance(items, str) else items
+	if len(items) > MAX_BULK_ITEMS:
+		frappe.throw(_("Send at most {0} items at a time.").format(MAX_BULK_ITEMS), frappe.ValidationError)
+	if packing_type and not frappe.db.exists("Packing Type", packing_type):
+		frappe.throw(_("Unknown packing type: {0}").format(packing_type), frappe.ValidationError)
+
+	updated, failed = 0, []
+	for name in items:
+		try:
+			doc = frappe.get_doc("Item", name)
+			doc.custom_packing_type = packing_type or None
+			apply_box_thickness(doc)
+			frappe.db.set_value(
+				"Item",
+				name,
+				{"custom_packing_type": doc.custom_packing_type, "custom_box_thickness_mm": doc.custom_box_thickness_mm},
+			)
+			updated += 1
+		except Exception as e:  # noqa: BLE001 -- one bad item must not stop the rest; it is reported back
+			failed.append({"item": name, "error": str(e)})
+	return {"updated": updated, "failed": failed}
 
 
 def _dealer_price_change(item: str, value) -> float | None:

@@ -26,9 +26,17 @@ from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
 from openpyxl.styles import Alignment, Font, PatternFill
 
 from dms_erp.catalog.api import CATALOG_WRITE_ROLES
+from dms_erp.catalog.box_thickness import apply_box_thickness
 from dms_erp.catalog.series_api import SERIES_WRITE_ROLES
 from dms_erp.pricing.setup import PRICE_LISTS
 from dms_erp.warehouse import bay_api
+from dms_erp.warehouse.utils import (
+	DEFAULT_BACK_MARGIN_BOXES,
+	DEFAULT_FRONT_MARGIN_BOXES,
+	DEFAULT_SLOT_GAP_MM,
+	DEFAULT_TOP_CLEARANCE_MM,
+	default_parent_warehouse,
+)
 
 MAX_SHEET_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 10000
@@ -79,7 +87,9 @@ ITEM_COLUMNS = [
 	_col("Weight per Box (kg)", "custom_weight_per_box_kg", NUMBER),
 	_col("Height (mm)", "custom_height_mm", NUMBER),
 	_col("Width (mm)", "custom_width_mm", NUMBER),
-	_col("Box Thickness (mm)", "custom_box_thickness_mm", NUMBER),
+	_col("Packing Type", "custom_packing_type", help_text="Packing type name exactly as in the ERP (Cotton, Thermocol...). Blank keeps the item's current one.", link="Packing Type"),
+	_col("Box Thickness Adjustment (mm)", "custom_box_thickness_adjustment_mm", NUMBER, "Negative down to -150."),
+	_col("Box Thickness (mm)", "custom_box_thickness_mm", NUMBER, "Worked out from tile thickness x pieces per box + packing type; a figure here is replaced when that can be worked out."),
 	_col("Default Supplier", "custom_default_supplier", help_text="Supplier id exactly as in the ERP.", link="Supplier"),
 ]
 
@@ -88,8 +98,9 @@ ITEM_REQUIRED_FOR_COMPLETE = ["custom_series_ref", "custom_size", "custom_finish
 
 BAY_COLUMNS = [
 	_col("Bay Code", "code", help_text="Required. A code not yet in the ERP creates a new bay."),
+	_col("ERP Bay Name", "erpName", help_text="For a bay that is already in the ERP without a bay code (the bays brought over from Tally): its exact Warehouse name. The code and details are put on that bay, which keeps its stock, instead of creating a new one. Leave blank for a new bay."),
 	_col("Type", "type", help_text="main, buffer, damage, insurance_claim or blocked. Needed for a new bay."),
-	_col("Parent Warehouse", "warehouse", help_text="A warehouse group. Needed for a new bay.", link="Warehouse"),
+	_col("Parent Warehouse", "warehouse", help_text="A warehouse group. Left blank, it is taken from the code: A and B bays are in Godown No 256/6 Kalkere, C and D in Godown No 256/7 Kalkere.", link="Warehouse"),
 	_col("Zone", "zone"),
 	_col("Row", "row"),
 	_col("Length (mm)", "lengthMm", NUMBER),
@@ -100,6 +111,10 @@ BAY_COLUMNS = [
 	_col("Front Margin (boxes)", "frontMarginBoxes", WHOLE),
 	_col("Top Clearance (mm)", "topClearanceMm", NUMBER),
 	_col("Suitable Categories", "suitableCategories", help_text="Item groups, separated by commas."),
+	_col("Door Bay", "isDoorBay", WHOLE, "1 = a bay at a door (a buffer bay), 0 = not."),
+	_col("Takes Small Lots", "takesSmallLots", WHOLE, "1 = small lots are offered to this bay first, 0 = not."),
+	_col("Allowed Placement", "allowedPlacement", help_text="vertical, horizontal or both."),
+	_col("Linked Main Bays", "linkedMainBays", help_text="For a buffer bay: the bay codes of the main bays it serves, separated by commas."),
 	_col("Status", "status", help_text="Bay status. Leave blank for a new bay to start active."),
 	_col("Capacity (boxes)", "capacity", help_text="Worked out from the sizes; changes are ignored.", readonly=True),
 ]
@@ -111,6 +126,9 @@ _BAY_FIELDS = {
 	"row": "custom_row",
 	"status": "custom_bay_status",
 	"suitableCategories": "custom_suitable_categories",
+	"isDoorBay": "custom_is_door_bay",
+	"takesSmallLots": "custom_takes_small_lots",
+	"allowedPlacement": "custom_allowed_placement",
 	"capacity": "custom_capacity_boxes",
 	**{key: fieldname for key, (fieldname, _label) in bay_api.GEOMETRY_FIELDS.items()},
 }
@@ -161,7 +179,16 @@ def _bay_rows(codes: list[str] | None = None) -> dict[str, dict]:
 	filters = {"custom_bay_code": ["in", codes] if codes is not None else ["is", "set"], "is_group": 0}
 	rows = {}
 	for row in frappe.get_all("Warehouse", filters=filters, fields=["name", "custom_bay_code", *_BAY_FIELDS.values()], order_by="custom_bay_code asc", limit_page_length=0):
-		rows[row.custom_bay_code] = {"code": row.custom_bay_code, **{key: row.get(fieldname) for key, fieldname in _BAY_FIELDS.items()}}
+		rows[row.custom_bay_code] = {"code": row.custom_bay_code, "erpName": row.name, **{key: row.get(fieldname) for key, fieldname in _BAY_FIELDS.items()}, "_name": row.name}
+	# The main bays each buffer bay serves, as the bay codes the sheet shows.
+	served = {}
+	for parent, main_code in frappe.db.sql(
+		"""select l.parent, w.custom_bay_code from `tabLinked Main Bay` l join `tabWarehouse` w on w.name = l.main_bay
+		where l.parenttype = 'Warehouse' order by l.idx"""
+	):
+		served.setdefault(parent, []).append(main_code)
+	for row in rows.values():
+		row["linkedMainBays"] = ", ".join(served.get(row.pop("_name"), []))
 	return rows
 
 
@@ -326,17 +353,87 @@ def _apply_item(name: str, old: dict | None, changes: dict):
 		# The label always mirrors the linked series (catalog.api does the same).
 		values["custom_series"] = frappe.db.get_value("Product Series", series, "series_name")
 	frappe.db.set_value("Item", old["name"], values)
+	# This write skips the Item's own validation, so the worked-out box thickness is refreshed here:
+	# a changed packing type, adjustment, pieces per box or tile thickness would otherwise leave it stale.
+	item = frappe.get_doc("Item", old["name"])
+	apply_box_thickness(item)
+	frappe.db.set_value(
+		"Item",
+		old["name"],
+		{"custom_packing_type": item.custom_packing_type, "custom_box_thickness_mm": item.custom_box_thickness_mm},
+	)
+
+
+def _adopt_bay(code: str, name: str, values: dict):
+	"""Turns a Warehouse that came over from Tally into a bay, in place: its stock and ledger entries are
+	against that record, so a new Warehouse with the right code would be an empty duplicate of it.
+
+	Sizes are optional here, unlike for a new bay, because most bays have not been measured yet and still
+	need their codes. Gap, margins and clearance start at the agreed defaults, so filling in only the
+	length, width and height later is enough to get a capacity."""
+	bay_api._assert_can_manage_bays()
+	found = frappe.db.get_value("Warehouse", name, ["name", "is_group", "custom_bay_code"], as_dict=True)
+	if not found:
+		frappe.throw(_("ERP Bay Name: \"{0}\" is not in the ERP.").format(name), frappe.ValidationError)
+	if found.is_group:
+		frappe.throw(_("ERP Bay Name: \"{0}\" is a warehouse group, not a bay.").format(name), frappe.ValidationError)
+	if found.custom_bay_code:
+		frappe.throw(_("ERP Bay Name: \"{0}\" already has the bay code {1}.").format(name, found.custom_bay_code), frappe.ValidationError)
+
+	given = [key for key in bay_api.LOCKED_SIZES if values.get(key)]
+	if given and len(given) != len(bay_api.LOCKED_SIZES):
+		frappe.throw(_("Give the length, width and height together, or leave all three blank."), frappe.ValidationError)
+
+	bay = frappe.get_doc("Warehouse", found.name)
+	defaults = {
+		"slotGapMm": DEFAULT_SLOT_GAP_MM,
+		"backMarginBoxes": DEFAULT_BACK_MARGIN_BOXES,
+		"frontMarginBoxes": DEFAULT_FRONT_MARGIN_BOXES,
+		"topClearanceMm": DEFAULT_TOP_CLEARANCE_MM,
+	}
+	for key, (fieldname, _label) in bay_api.GEOMETRY_FIELDS.items():
+		bay.set(fieldname, values.get(key, defaults.get(key, 0)))
+	for key in ("zone", "row", "warehouse", "isDoorBay", "takesSmallLots", "allowedPlacement"):
+		if key in values:
+			bay.set(_BAY_FIELDS[key], values[key])
+	bay.custom_bay_code = code
+	bay.custom_bay_type = values.get("type") or "main"
+	bay.custom_bay_status = values.get("status") or "active"
+	if "suitableCategories" in values:
+		bay.custom_suitable_categories = ", ".join(values["suitableCategories"])
+	if values.get("linkedMainBays"):
+		bay.set("custom_linked_main_bays", [{"main_bay": main} for main in bay_api._resolve_main_bays(values["linkedMainBays"])])
+	bay.save(ignore_permissions=True)
 
 
 def _apply_bay(code: str, old: dict | None, changes: dict):
 	values = {field: value for field, value in changes.items() if field != "code"}
+	erp_name = values.pop("erpName", None)
+	if old and erp_name and erp_name.lower() != cstr(old.get("erpName")).lower():
+		frappe.throw(_("Bay code {0} is already on \"{1}\". Remove it from that bay first, or use another code.").format(code, old.get("erpName")), frappe.ValidationError)
 	if "suitableCategories" in values:
 		values["suitableCategories"] = _categories(values["suitableCategories"])
+	if "linkedMainBays" in values:
+		values["linkedMainBays"] = _categories(values["linkedMainBays"])
 	if values.get("warehouse") and not frappe.db.get_value("Warehouse", values["warehouse"], "is_group"):
 		frappe.throw(_("Parent Warehouse: \"{0}\" is not a warehouse group.").format(values["warehouse"]), frappe.ValidationError)
 	if old:
-		bay_api.update_bay(code, values)
+		# A size change needs a reason and the owner's approval, and the sheet has no column for either.
+		if not bay_api._is_owner() and bay_api._locked_size_changes(bay_api.get_bay(code), values):
+			frappe.throw(
+				_("Changing a bay's length, width or height needs the owner's approval. Do it in Bay Master with a reason."),
+				frappe.ValidationError,
+			)
+		bay_api.update_bay(code, values, reason=_("Changed from the bay sheet."))
 		return
+	if erp_name:
+		_adopt_bay(code, erp_name, values)
+		return
+	# A blank Parent Warehouse is filled from the code's series (A, B -> 256/6; C, D -> 256/7).
+	if not values.get("warehouse"):
+		derived = default_parent_warehouse(code)
+		if derived:
+			values["warehouse"] = derived
 	missing = [c["header"] for c in BAY_COLUMNS if c["field"] in ("type", "warehouse", *bay_api.GEOMETRY_FIELDS) and c["field"] not in values]
 	if missing:
 		frappe.throw(_("A new bay needs: {0}.").format(", ".join(missing)), frappe.ValidationError)
@@ -355,6 +452,10 @@ def _apply_bay(code: str, old: dict | None, changes: dict):
 		top_clearance_mm=values["topClearanceMm"],
 		suitable_categories=values.get("suitableCategories"),
 		status=values.get("status") or "active",
+		is_door_bay=values.get("isDoorBay") or 0,
+		takes_small_lots=values.get("takesSmallLots") or 0,
+		allowed_placement=values.get("allowedPlacement") or "both",
+		linked_main_bays=values.get("linkedMainBays"),
 	)
 
 
@@ -382,7 +483,7 @@ def import_rows(kind: str, content: bytes, check_only: bool) -> dict:
 				if field == key:
 					continue
 				before = old.get(field)
-				if field == "suitableCategories":
+				if field in ("suitableCategories", "linkedMainBays"):
 					if _categories(before) != _categories(value):
 						changes[field] = value
 				elif not _same(before, value):
@@ -402,7 +503,8 @@ def import_rows(kind: str, content: bytes, check_only: bool) -> dict:
 			problems.append({"row": number, "message": frappe.utils.strip_html(cstr(error)) or error.__class__.__name__})
 			continue
 		touched.append(old[key] if old else identity)
-		if old:
+		# A Tally bay given its code (erpName) already existed, so it is an update to whoever reads the result.
+		if old or changes.get("erpName"):
 			updated += 1
 		else:
 			created += 1

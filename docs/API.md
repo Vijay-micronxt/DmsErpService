@@ -686,6 +686,14 @@ its name and parent worth a second call for.
 | `status` | string | default "Active" | one of the 5 lifecycle states |
 | `pieces_per_box, sqft_per_box, weight_per_box_kg` | number | default 0 |  |
 | `box_thickness_mm` | number | optional | Thickness of one packed box; bay capacity uses it with the tile size. `update_product` takes it as `boxThicknessMm`. |
+| `packing_type` | string | optional | Packing Type name (Cotton, Thermocol, ...). Blank takes the default type. `update_product` takes it as `packingType`. |
+| `box_thickness_adjustment_mm` | number | optional | Per-item correction to the box thickness, negative down to -150. `update_product` takes it as `boxThicknessAdjustmentMm`. |
+
+Box thickness is worked out on every Item save as tile thickness x pieces per box + packing allowance + adjustment, so a `box_thickness_mm` sent with these three readable is replaced by the worked-out figure. It is only kept when the tile thickness (text such as `9mm`) or pieces per box cannot be read. Items return `packingType` and `boxThicknessAdjustmentMm` beside `boxThicknessMm`.
+
+**Packing types** (`dms_erp.catalog.packing_type_api`): `list_packing_types` (GET) returns `[{id, name, allowanceMm, isDefault, notes}]`; `create_packing_type(name, allowance_mm, is_default=0, notes)` and `update_packing_type(packing_type, patch)` (`allowanceMm`, `isDefault`, `notes`) need Purchase, Management or System Manager. Changing an allowance refreshes every item that uses it in the background.
+
+`dms_erp.catalog.api.set_packing_type(items, packing_type)` (POST, Purchase/Management/System Manager) tags up to 500 items with one packing type (blank = back to the default) and works their box thickness out again: `{updated, failed: [{item, error}]}`. The staff app calls it in chunks of 200 from Products > "Set packing type", which applies to the items matching the current filters. The bulk Excel sheet's item sheet also has Packing Type and Box Thickness Adjustment (mm) columns.
 | `lead_time_days` | int | default 0 |  |
 | `alt_item` | string | optional | substitute Item code |
 | `hsn_code` | string | optional | only meaningful when india_compliance is installed |
@@ -1989,15 +1997,23 @@ Bays are native ERPNext Warehouse records, nested under a physical warehouse (a 
 | `row` | string | required |  |
 | `length_mm` | number | required | bay length along the row |
 | `width_mm` | number | required | depth from the outer edge to the wall |
-| `height_mm` | number | required | must be more than `top_clearance_mm` |
+| `height_mm` | number | required | the bay's own height |
 | `slot_gap_mm` | number | required | between slots only; 0 allowed |
 | `back_margin_boxes` | int | required | upper stack's free boxes at the back; 0 allowed |
 | `front_margin_boxes` | int | required | upper stack's free boxes at the front; 0 allowed |
-| `top_clearance_mm` | number | required | 0 allowed |
+| `top_clearance_mm` | number | required | extra height allowed above `height_mm` when counting levels (the bay's height + this, over the tile height); 0 allowed |
 | `suitable_categories` | string[] | optional |  |
 | `status` | string | default "active" | active | blocked | reserved |
 
 All seven size fields are required; a missing or non-positive one is rejected with a validation error naming it. `dimensions` (the "40x6" ft label) and `capacityBoxes` are no longer accepted — both are derived from the sizes: slots along the length × (lower stack + upper stack), worked out for a 600 mm tile in a 1 inch box until the item carries a box thickness, so `capacityBoxes` is approximate (BRD C.6.3). Old `dimensions`/`capacity_boxes` arguments are ignored.
+
+Buffer bays: `list_bays`/`get_bay_detail` return `isDoorBay`, `takesSmallLots`, `allowedPlacement` (`vertical`/`horizontal`/`both`), `linkedMainBays` (ids; `linkedMainBay` is the first), and on a main bay `nearestBuffers` (codes). `create_bay` takes `is_door_bay`, `takes_small_lots`, `allowed_placement`, `linked_main_bays` (ids or codes); `update_bay` takes `isDoorBay`, `takesSmallLots`, `allowedPlacement`, `linkedMainBays` (replaces the list) and still `linkedMainBay`. A bay whose code ends in A, or a door bay, is saved as a buffer bay if it was typed main. A buffer bay is offered a lot only when it is ticked Takes small lots, the lot is small, and the item's longest tile side is known and under 4 ft (DMS Warehouse Settings `buffer_max_tile_mm`, 1219.2 mm by default); `suggest_bays` takes the item for this. `stock_api.suggest_bays` also returns `smallLot`, `smallLotLimit`, `unplaced` and `split` (`[{bay, qty, reason}]`, the lot divided in put-away order). The bay bulk sheet has Door Bay, Takes Small Lots, Allowed Placement and Linked Main Bays columns.
+
+`create_bay` with a blank `parent_warehouse` puts the bay in the building for its code's series (A, B: `Godown No 256/6 Kalkere`; C, D: `Godown No 256/7 Kalkere`) and refuses a series with none. The bay sheet's Parent Warehouse column works the same way.
+
+`update_bay(code, patch, reason?)`: a `lengthMm`/`widthMm`/`heightMm` that differs from the saved one is not saved by a non-Management user. It raises a Pending `Bay Size Change` Approval Request (`reason` required) and returns `{approvalRequired: true, approval, bay}` where `bay` has the other changes of the patch already saved. For Management the size applies at once and an auto-approved request is logged. Approving the request saves the size and recomputes capacity. `preview_approval` for a Pending Bay Size Change returns `{kind: "bay_size", bay, before, after}` with the sizes and `capacityBoxes`.
+
+Bay configuration: `GET dms_erp.warehouse.bay_config_api.list_bay_configs` returns `[{id, name, appliesTo (stand|buffer), bayHeightMm, highestTileMm, matchByHeight, extraSupport, sizes: [{widthMm, heightMm}], notes, baysChosen}]`. `create_bay_config` (POST: `name`, `applies_to`, `bay_height_mm`, `highest_tile_mm`, `match_by_height`, `extra_support`, `sizes`, `notes`), `update_bay_config` (POST: `config`, `patch` with the camelCase keys; `sizes` replaces the list) and `delete_bay_config` (POST/DELETE: `config`; refused while a bay has it chosen) need Warehouse or Management. A bay carries `bayConfig` (the one in force) and `bayConfigChosen` (picked by hand, or null); `create_bay` takes `bay_config`, `update_bay` takes `bayConfig` (empty to go back to automatic). `suggest_bays` and `validate_allocation` apply it: a bay is not offered, and allocating to it is an error, when the item's tile size is not on its list or is taller than its highest tile.
 
 **Response**
 

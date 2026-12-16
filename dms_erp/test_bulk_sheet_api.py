@@ -92,6 +92,37 @@ class TestBulkSheets(FrappeTestCase):
 		self.assertFalse(result["applied"])
 		self.assertIn("A new bay needs", result["problems"][0]["message"])
 
+	def _tally_bay(self, name):
+		"""A bay as the Tally migration left it: a Warehouse with a name and nothing else."""
+		group = frappe.db.get_value("Warehouse", frappe.db.get_value("Warehouse", {"custom_bay_code": BAY}, "name"), "parent_warehouse")
+		company = frappe.db.get_value("Warehouse", group, "company")
+		return frappe.get_doc({"doctype": "Warehouse", "warehouse_name": name, "parent_warehouse": group, "company": company}).insert(ignore_permissions=True).name
+
+	def test_a_tally_bay_gets_its_code_and_sizes_without_a_duplicate(self):
+		name = self._tally_bay("Bulk Tally Bay ZZ91")
+		count = frappe.db.count("Warehouse")
+		sheet = _xlsx(["Bay Code", "ERP Bay Name", "Length (mm)", "Width (mm)", "Height (mm)"], ["ZZ91", name, 12192, 1828.8, 2336.8])
+		result = bulk_sheet_api.import_rows("bays", sheet, False)
+		self.assertTrue(result["applied"], result["problems"])
+		self.assertEqual(frappe.db.count("Warehouse"), count)
+		bay = frappe.get_doc("Warehouse", name)
+		self.assertEqual((bay.custom_bay_code, bay.custom_bay_type, bay.custom_length_mm), ("ZZ91", "main", 12192))
+		self.assertGreater(bay.custom_capacity_boxes, 0)
+		again = bulk_sheet_api.import_rows("bays", sheet, False)
+		self.assertEqual((again["unchanged"], again["problemCount"]), (1, 0))
+
+	def test_a_tally_bay_can_get_its_code_before_it_is_measured(self):
+		name = self._tally_bay("Bulk Tally Bay ZZ92")
+		result = bulk_sheet_api.import_rows("bays", _xlsx(["Bay Code", "ERP Bay Name"], ["ZZ92", name]), False)
+		self.assertTrue(result["applied"], result["problems"])
+		self.assertEqual(frappe.db.get_value("Warehouse", name, "custom_bay_code"), "ZZ92")
+
+	def test_a_code_already_on_another_bay_is_refused(self):
+		name = self._tally_bay("Bulk Tally Bay ZZ93")
+		result = bulk_sheet_api.import_rows("bays", _xlsx(["Bay Code", "ERP Bay Name"], [BAY, name]), False)
+		self.assertFalse(result["applied"])
+		self.assertIn("is already on", result["problems"][0]["message"])
+
 	def test_a_downloaded_sheet_uploads_back_as_unchanged(self):
 		for kind in ("series", "items", "bays"):
 			with self.subTest(kind=kind):
