@@ -227,6 +227,7 @@ VOUCHER_TYPES = (
 	"Purchase",
 	"Purchase (New)",
 	"Purchase Transit",
+	"Stock Journal",
 	"Bank Receipt",
 	"Cash Receipt",
 	"Bank Payment",
@@ -517,6 +518,8 @@ def _voucher_from_block(block):
 					"rate": _exact(line_top, "RATE"),
 					"discount": _exact(line_top, "DISCOUNT"),
 					"item": item,
+					# Which way the line moves stock. Only a Stock Journal needs it: it has both.
+					"inward": _exact(line_top, "ISDEEMEDPOSITIVE") == "Yes",
 					"godown": _exact(alloc, "GODOWNNAME"),
 					"batch": _exact(alloc, "BATCHNAME"),
 					"quantity": _exact(alloc, "ACTUALQTY", "BILLEDQTY"),

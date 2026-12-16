@@ -62,6 +62,7 @@ key `dms_erp_tally_vouchers_enabled` is set. A voucher type ticked "Submit autom
 | Bank Payment / Cash Payment / Payment to a supplier or transporter | Payment Entry (Pay) | none |
 | Credit Note / Credit Note (Purchase) | Sales Invoice **return**; with stock lines update stock **on** (stock comes back in), **off** when the lines carry a delivery note's tracking number or it is ledger-only | back into the godown, where Tally moves it |
 | Debit Note / Debit Note (Sales) | Purchase Invoice **return**; with stock lines update stock **on** (stock goes out), ledger-only: off | out of the godown on the line |
+| Stock Journal | Stock Entry: a Material Transfer when the same items and batches go out and come in, otherwise a Material Issue (out) and a Material Receipt (in), submitted together or not at all | moves between godowns, or out and in. Needs an `agent.py` new enough to say which lines come in |
 | Any of those against another ledger (expense, advance, several parties, reverse direction) and every Contra | Journal Entry (Bank / Cash / Contra Entry) | none |
 
 The e-invoice and transport details come across too, into the same Tally fields the migration filled: IRN and its acknowledgement, e-way bill number, vehicle number, transporter, LR number and date, who entered the voucher, and on a purchase the driver, vehicle owner, permit and transporter GSTIN/PAN. Pacific keeps these in custom fields of its Tally (`UDF:_UDF_<number>`); the numbers are in `TRANSPORT_UDFS` in `agent.py` and belong to this company, so another Tally company needs its own. A field the document type lacks, or that Tally left blank, is simply not set.
@@ -72,7 +73,7 @@ reply shows both. A **purchase** may bring an item or batch the ERP lacks: the i
 Tally stock group as Item Group; made purchase-only until it has a 6- or 8-digit HSN, listed as
 `needsHsn`) and so is the batch, both returned for review. Everything else unknown -- customer,
 supplier, godown, account, or an item/batch on a **sale** -- is reported and the whole voucher is
-not made. A cancelled voucher is left alone; stock journals are not imported yet.
+not made. A cancelled voucher is left alone.
 
 **Same as the migration, field by field.** An end-to-end test deleted 58 migrated documents of every type
 this imports from a local copy, pulled them again from Tally through this agent, submitted them and compared
@@ -153,12 +154,17 @@ road it takes:
 - *ERP to Tally:* before creating a voucher the agent looks in Tally for one with the ERP document's name as its
   Reference, and reports the existing one instead of making a second.
 - *Tally to ERP:* a voucher is skipped when the ERP already has it: first by Tally's voucher id; then, for the same
-  transaction arriving another way, by a strong match only -- a Sales voucher or Delivery Note **the ERP itself sent**
-  (Tally's number for it is stored on the ERP document, same day; or the voucher's Reference is an ERP document with a Tally
-  sync state); a **purchase** with the same supplier and supplier bill number; a **receipt or payment typed in both
-  places** (same dealer or supplier, amount, date and cheque / transfer number, or the voucher number when it has none).
-  A credit or debit note is never matched on its Reference (that is the invoice it reverses), and a contra is never
-  matched. A voucher that came from Tally keeps its own id, so two real receipts with the same details are not confused.
+  transaction arriving another way, by a strong match only:
+  - a voucher **the ERP itself sent** (Tally's number for it is stored on the ERP document: same voucher type, party and
+    month; or the voucher's Reference is an ERP document with a Tally sync state);
+  - a document **typed in or imported from Excel with the Tally number**: same number, voucher type, party and financial
+    year, and no Tally id of its own. Never the number alone: each voucher type has its own numbering, restarted every
+    year, so Purchase 243 and Purchase Transit 243 are different vouchers;
+  - a **purchase** with the same supplier and supplier bill number in the same financial year;
+  - a **receipt or payment typed in both places** (same dealer or supplier, amount, date and cheque / transfer number, or
+    the voucher number when it has none).
+
+  A voucher that came from Tally keeps its own id, so two real receipts with the same details are not confused.
 - A match is logged as Skipped ("Already in the ERP as Payment Entry ACC-PAY-...; not made again") and the Tally voucher
   id is remembered on that document, so the next run finds it by id.
 - Not matched on purpose: invoices typed separately in both places with nothing in common but the amount. A guess would
