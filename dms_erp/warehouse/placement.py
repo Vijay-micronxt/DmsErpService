@@ -126,14 +126,15 @@ def plan(dims: tuple[float, float] | None, qty: float, config: dict | None = Non
 	return {"method": method, "stacks": stacks, "text": text}
 
 
-def keeps_flat(dims: tuple[float, float] | None, settings: dict | None = None) -> bool:
-	"""The narrow tiles the client keeps flat with their own limit (PRD 10.3). A stand bay's list is of the
-	sizes it holds standing, and these never stand, so the list is no reason to refuse them: 200x1200 would
-	otherwise be placed only in a bay with no configuration at all."""
+def lies_down(dims: tuple[float, float] | None, settings: dict | None = None) -> bool:
+	"""A tile kept lying down (flat or interlocked, PRD 10.1, 10.3 and 10.4) rather than standing. A stand
+	bay's list is of the sizes it holds standing, so it is no reason to refuse these: with every bay set up
+	as a stand bay, a tile such as 200x1200 or 800x1000 would otherwise have no bay at all. A size the bay
+	does list still stands there (plan). Heights between 4 ft and 6 ft have no rule, so they keep the list."""
 	if not dims:
 		return False
 	settings = settings or placement_settings()
-	return _size_key(*dims) in settings["flat_exceptions"]
+	return _size_key(*dims) in settings["flat_exceptions"] or max(dims) <= FOUR_FT_MM
 
 
 def needs_stand(dims: tuple[float, float] | None, config: dict | None, settings: dict | None = None) -> bool:

@@ -785,10 +785,10 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	settings = placement.placement_settings()
 	# Only where the site has stand bays at all; one that has set none up has no stand rule to apply.
 	has_stands = any(c["applies_to"] == "stand" for c in configs)
-	flat_size = placement.keeps_flat(dims, settings)
+	lies_down = placement.lies_down(dims, settings)
 
 	# Damaged and claim stock goes to its own bays whatever its size or quantity.
-	only_series, small_tile = series_required(configs, dims, qty) if kind == "normal" else (set(), False)
+	only_series = series_required(configs, dims, qty)[0] if kind == "normal" else set()
 
 	def build(types=None, extra_filters=None):
 		filters = {"custom_bay_status": "active", "is_group": 0, **(extra_filters or {})}
@@ -801,9 +801,8 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			config = config_for_bay(bay, configs)
 			if only_series and bay_series(bay.custom_bay_code) not in only_series:
 				continue
-			# A small tile, and one of the narrow flat tiles, is kept flat, so a stand bay's list of standing
-			# sizes does not keep it out.
-			flat_here = (small_tile or flat_size) and config and config["applies_to"] == "stand"
+			# A tile kept lying down is not on a stand bay's list of standing sizes, and needn't be.
+			flat_here = lies_down and config and config["applies_to"] == "stand"
 			if item and not flat_here and not config_allows(config, dims)[0]:
 				continue
 			# Damaged and claim stock goes to its own bays whatever its size.
@@ -879,10 +878,8 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 
 		configs = load_configs()
 		config, dims = config_for_bay(bay, configs), tile_dims(item)
-		only_series, small_tile = series_required(configs, dims, qty)
-		flat_here = config and config["applies_to"] == "stand" and (
-			(small_tile and bay_series(bay.custom_bay_code) in only_series) or placement.keeps_flat(dims)
-		)
+		only_series = series_required(configs, dims, qty)[0]
+		flat_here = config and config["applies_to"] == "stand" and placement.lies_down(dims)
 		allowed, why = (True, None) if flat_here else config_allows(config, dims)
 		if only_series and bay.custom_bay_type in ("main", "buffer") and bay_series(bay.custom_bay_code) not in only_series:
 			# A warning, not an error: an error would stop a receipt while the allowed series has no room.

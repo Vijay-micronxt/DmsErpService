@@ -94,6 +94,18 @@ class TestPlacementSuggestions(FrappeTestCase):
 		codes = self._split_codes(self._item("PL-SMALL", 300, 300), 400)
 		self.assertTrue(codes and all(c.startswith(("C", "D")) for c in codes), codes)
 
+	def test_a_flat_tile_not_on_any_stand_list_still_gets_a_bay(self):
+		# 800x1000 is flat by height (PRD 10.1) and on no list; with every bay a stand bay it was unplaced.
+		make_bay("A96", parent_warehouse=None)
+		frappe.db.set_value("Warehouse", {"custom_bay_code": "A96"}, "custom_height_mm", 2336.8)
+		item = self._item("PL-FLAT1000", 800, 1000)
+		found = suggest_bays("Vitrified", 120, item=item)
+		self.assertEqual(found["unplaced"], 0)
+		self.assertTrue(all(p["placement"]["method"] == "flat" for p in found["split"]))
+		self.assertFalse([i for i in validate_allocation("A96", 120, "Vitrified", item) if i["level"] == "error"])
+		# Between 4 ft and 6 ft nothing says how to keep it, so the stand list still applies.
+		self.assertNotIn("A96", self._split_codes(self._item("PL-GAP", 800, 1600), 120))
+
 	def test_a_narrow_flat_tile_is_not_refused_by_a_stand_bays_list(self):
 		# 200x1200 is on no stand list because it never stands. A lot of 50 or fewer must go to C or D, so
 		# it was left unplaced there while 51 boxes were placed elsewhere.
