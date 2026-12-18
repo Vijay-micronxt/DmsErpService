@@ -73,7 +73,8 @@ class TallyVoucherError(frappe.ValidationError):
 
 def parse_tally_qty(text, item_code: str, stock_uom: str) -> float:
 	"""Tally's quantity text ("3 Box 1 peices", " 12 Slabs") as stock-UOM units: the reverse of
-	sales.tally_sync.tally_qty. A unit that isn't the item's stock unit or its piece unit is refused --
+	sales.tally_sync.tally_qty. Besides the stock and piece units, a unit listed on the Item itself counts,
+	by the Item's own conversion (Tally's "Pack" of spacers is this ERP's Box). Any other unit is refused --
 	guessing would put a wrong figure on an invoice."""
 	text = (text or "").strip()
 	numbers = re.findall(r"-?\d[\d,]*\.?\d*|-?\.\d+", text)
@@ -94,6 +95,10 @@ def parse_tally_qty(text, item_code: str, stock_uom: str) -> float:
 		return values[0]
 	if pieces and units[0].lower() == pieces[0].lower():
 		return values[0] / pieces[1]
+	# Read by a person's entry, never inferred: how many stock units one of this unit is, on this item.
+	factor = flt(frappe.db.get_value("UOM Conversion Detail", {"parenttype": "Item", "parent": item_code, "uom": units[0]}, "conversion_factor"))
+	if factor > 0:
+		return values[0] * factor
 	raise TallyVoucherError(_("{0!r} isn't in {1}'s stock unit ({2}).").format(text, item_code, stock_uom))
 
 
@@ -243,6 +248,69 @@ def _ensure_hsn(code: str):
 	return code
 
 
+def items_by_guid(guids) -> dict[str, str]:
+	"""{Tally stock item id: ERP Item}. The migration stored each item's id, and Tally keeps it through a
+	rename -- so "... 02 Pcs" renamed "... 02 Pcs (PDC)" in Tally is still the ERP's Item, not a second one
+	holding half its stock. An id two Items carry is left out, and those lines are matched by name."""
+	guids = [g for g in {_clean(g) for g in guids} if g]
+	if not guids or not frappe.get_meta("Item").has_field("tally_guid"):
+		return {}
+	found: dict[str, list] = {}
+	for row in frappe.get_all("Item", filters={"tally_guid": ["in", guids]}, fields=["name", "tally_guid"]):
+		found.setdefault(row.tally_guid, []).append(row.name)
+	return {guid: names[0] for guid, names in found.items() if len(names) == 1}
+
+
+def item_key(name) -> str:
+	"""An item name as the import compares it when the exact name is not found: capitals and runs of spaces
+	do not tell two items apart (Tally has "STO  Blanco 1201", a sheet typed "STO Blanco 1201")."""
+	return re.sub(r"\s+", " ", _clean(name)).casefold()
+
+
+def _items_by_key() -> dict[str, str]:
+	"""{item_key: Item}, leaving out a key two Items share: that one is never guessed."""
+	found: dict[str, list] = {}
+	for name in frappe.get_all("Item", pluck="name"):
+		found.setdefault(item_key(name), []).append(name)
+	return {key: names[0] for key, names in found.items() if len(names) == 1}
+
+
+def _remember_guid(item: str, guid) -> None:
+	"""Put Tally's id on an Item matched by name that has none, so the next voucher finds it by id even if the
+	name changes. Never overwrites an id, and never gives one id to two Items."""
+	guid = _clean(guid)
+	if not guid or not frappe.get_meta("Item").has_field("tally_guid"):
+		return
+	if frappe.db.get_value("Item", item, "tally_guid") or frappe.db.exists("Item", {"tally_guid": guid}):
+		return
+	frappe.db.set_value("Item", item, "tally_guid", guid, update_modified=False)
+
+
+def _use_erp_item_names(vouchers: list[dict]) -> None:
+	"""Give every stock line the name its Item has in the ERP, before anything looks it up by name: by Tally's id
+	first, then by the exact name, then by the name ignoring capitals and extra spaces."""
+	rows = [row for v in vouchers for row in v.get("rows") or []]
+	known = items_by_guid(row.get("item_guid") for row in rows)
+	by_key, resolved = None, {}
+	for row in rows:
+		item = known.get(_clean(row.get("item_guid")))
+		if item:
+			row["item"] = item
+			continue
+		name = _clean(row.get("item"))
+		if not name:
+			continue
+		if name not in resolved:
+			found = frappe.db.get_value("Item", name, "name")
+			if not found:
+				by_key = _items_by_key() if by_key is None else by_key
+				found = by_key.get(item_key(name))
+			resolved[name] = found
+		if resolved[name]:
+			row["item"] = resolved[name]
+			_remember_guid(resolved[name], row.get("item_guid"))
+
+
 def _ensure_item(row: dict, new_items: list) -> str:
 	"""The Item for a purchase line, created when the ERP lacks it (see the module docstring)."""
 	item = _clean(row.get("item"))
@@ -273,6 +341,8 @@ def _ensure_item(row: dict, new_items: list) -> str:
 			"description": f"Created from a Tally purchase voucher; check the group, HSN and pieces per box. Tally group: {group}.",
 		}
 	)
+	if doc.meta.has_field("tally_guid"):
+		doc.tally_guid = _clean(row.get("item_guid")) or None
 	# Tiles are bought by the box and sold in pieces: "... 09 Pcs" in the name is the pieces per box,
 	# and the "peices" conversion is what lets a quantity like "3 Box 4 peices" be read.
 	per_box = re.search(r"(\d+)\s*(?:pcs?|pc)\.?\s*$", item, re.IGNORECASE)
@@ -1204,6 +1274,7 @@ def _build_drafts(vouchers: list[dict], company: str) -> dict:
 	seen: set[str] = set()
 	held = known_guids([v.get("guid") for v in vouchers])
 	already = 0
+	_use_erp_item_names(vouchers)
 
 	for voucher in vouchers:
 		guid, vtype, number = voucher.get("guid"), voucher.get("type"), voucher.get("number")

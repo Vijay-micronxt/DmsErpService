@@ -188,7 +188,7 @@ class TestSendVouchers(unittest.TestCase):
 			mock.patch.object(agent, "tally_voucher_index", side_effect=lambda cfg, since=None: self.index),
 			mock.patch.object(agent, "tally_voucher_details", side_effect=self.tally.details),
 			mock.patch.object(agent, "erp_call", side_effect=erp),
-			mock.patch.object(agent, "tally_item_groups", return_value={}),
+			mock.patch.object(agent, "tally_items", return_value={}),
 		]
 		for p in patches:
 			p.start()
@@ -570,7 +570,7 @@ class TestProgressReporting(unittest.TestCase):
 			mock.patch.object(agent, "tally_voucher_index", return_value=index),
 			mock.patch.object(agent, "tally_voucher_details", side_effect=lambda cfg_, guids: {g: {"guid": g, "type": "Sales", "number": g.replace("g", "S"), "rows": []} for g in guids}),
 			mock.patch.object(agent, "erp_call", side_effect=erp),
-			mock.patch.object(agent, "tally_item_groups", return_value={}),
+			mock.patch.object(agent, "tally_items", return_value={}),
 		):
 			agent.send_vouchers(cfg, since="20260801", types=["Sales"], progress=lambda m, done=None, total=None: said.append((m, done, total)))
 		text = [m for m, _d, _t in said]
@@ -618,6 +618,34 @@ class TestProgressReporting(unittest.TestCase):
 		self.assertTrue(progress.call_args_list[0].kwargs["start"])
 		self.assertIn("Run started on the Tally PC", progress.call_args_list[0].args[2])
 		self.assertTrue(callable(pull.call_args.kwargs["progress"]))
+
+
+class NewItemRowsTests(unittest.TestCase):
+	def details(self):
+		return [
+			{"name": "Tile A 02 Pcs", "group": "Series One", "guid": "g-a", "unit": "Box of 2 peices", "hsn": "69072100", "igst": "18"},
+			{"name": "Spacers 100", "group": "Primary", "guid": "g-s", "unit": "Pack of 100 peices", "hsn": "39253000", "igst": "18"},
+			{"name": "Slab B", "group": "Slabs", "guid": "g-b", "unit": "Slabs", "hsn": "6907", "igst": ""},
+			{"name": "Already Here", "group": "Series One", "guid": "g-h", "unit": "Box of 2 peices", "hsn": "69072100", "igst": "18"},
+		]
+
+	def test_only_the_missing_items_are_written_in_the_migrated_shape(self):
+		rows = agent.new_item_rows(self.details(), {"tile a 02 pcs", "Spacers 100", "Slab B"})
+		by = {r["item_code"]: r for r in rows if r.get("item_code")}
+		self.assertEqual(sorted(by), ["Slab B", "Spacers 100", "Tile A 02 Pcs"])
+		a = by["Tile A 02 Pcs"]
+		self.assertEqual((a["stock_uom"], a["item_group"], a["tally_guid"], a["custom_pieces_per_box"], a["has_batch_no"]), ("Box", "Series One", "g-a", 2, 1))
+		self.assertEqual((a["uoms.uom"], a["uoms.conversion_factor"]), ("peices", 0.5))
+
+	def test_a_pack_is_one_box_with_its_own_unit_row_and_a_primary_group_is_the_root_group(self):
+		rows = agent.new_item_rows(self.details(), {"Spacers 100"})
+		self.assertEqual([(r.get("uoms.uom"), r.get("uoms.conversion_factor")) for r in rows], [("peices", 0.01), ("Pack", 1)])
+		self.assertEqual((rows[0]["stock_uom"], rows[0]["item_group"]), ("Box", "All Item Groups"))
+		self.assertFalse(rows[1].get("item_code"))  # the second unit sits on a row of its own
+
+	def test_an_item_without_a_six_or_eight_digit_hsn_is_purchase_only(self):
+		row = agent.new_item_rows(self.details(), {"Slab B"})[0]
+		self.assertEqual((row["stock_uom"], row["is_sales_item"], row["gst_hsn_code"], row["tally_hsn_code"]), ("Slabs", 0, "", "6907"))
 
 
 if __name__ == "__main__":

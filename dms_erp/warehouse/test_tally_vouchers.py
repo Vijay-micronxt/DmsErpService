@@ -218,6 +218,44 @@ class TestTallyVouchers(FrappeTestCase):
 		self.assertEqual((first.tally_qty_text, round(first.qty, 4), round(first.tally_qty_value, 4)), ("16 Box 3 Pcs", round(16 + 3 / 9, 4), round(16 + 3 / 9, 4)))
 		self.assertEqual((second.tally_qty_text, second.qty), ("7 Box 0 Pcs", 7))
 
+	def test_a_renamed_tally_item_is_matched_by_its_id_not_made_again(self):
+		if not frappe.get_meta("Item").has_field("tally_guid"):
+			self.skipTest("this site has no tally_guid on Item")
+		guid = f"item-{uuid.uuid4()}"
+		frappe.db.set_value("Item", ITEM, "tally_guid", guid)
+		renamed = f"{ITEM} (PDC) {uuid.uuid4().hex[:4]}"
+		out = self._run([_voucher("Purchase", [{**_row(item=renamed, account="TV Purchase"), "item_guid": guid}])])
+		self.assertEqual((out["unplacedTotal"], out["newItems"]), (0, []), out["unplaced"])
+		self.assertEqual(self._doc(out).items[0].item_code, ITEM)
+		self.assertFalse(frappe.db.exists("Item", renamed))
+
+	def test_a_unit_listed_on_the_item_is_read_by_its_conversion_and_any_other_is_refused(self):
+		unit = "TVPack"
+		if not frappe.db.exists("UOM", unit):
+			frappe.get_doc({"doctype": "UOM", "uom_name": unit}).insert(ignore_permissions=True)
+		item = frappe.get_doc("Item", ITEM)
+		if not any(u.uom == unit for u in item.uoms):
+			item.append("uoms", {"uom": unit, "conversion_factor": 1})
+			item.save(ignore_permissions=True)
+		out = self._run([_voucher("Purchase", [_row(quantity=f"10 {unit}", account="TV Purchase")])])
+		self.assertEqual(out["unplacedTotal"], 0, out["unplaced"])
+		self.assertEqual(self._doc(out).items[0].qty, 10)
+		out = self._run([_voucher("Purchase", [_row(quantity="10 Crate", account="TV Purchase")])])
+		self.assertEqual((out["created"], out["unplacedTotal"]), ([], 1))
+
+	def test_an_item_spelled_with_extra_spaces_is_the_same_item_and_remembers_the_tally_id(self):
+		if not frappe.get_meta("Item").has_field("tally_guid"):
+			self.skipTest("this site has no tally_guid on Item")
+		frappe.db.set_value("Item", ITEM, "tally_guid", None)
+		spaced = ITEM.replace(" ", "  ", 1)
+		self.assertNotEqual(spaced, ITEM)
+		guid = f"item-{uuid.uuid4()}"
+		out = self._run([_voucher("Purchase", [{**_row(item=spaced, account="TV Purchase"), "item_guid": guid}])])
+		self.assertEqual((out["unplacedTotal"], out["newItems"]), (0, []), out["unplaced"])
+		self.assertEqual(self._doc(out).items[0].item_code, ITEM)
+		self.assertFalse(frappe.db.exists("Item", spaced))
+		self.assertEqual(frappe.db.get_value("Item", ITEM, "tally_guid"), guid)
+
 	def test_a_sale_never_invents_an_item_or_batch(self):
 		out = self._run(
 			[
