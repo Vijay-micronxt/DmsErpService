@@ -339,7 +339,7 @@ def list_issue_sources(requests: str | list) -> dict:
 			}
 		)
 	out.sort(key=lambda b: (not b["enough"], b["code"]))
-	return {"requiredQty": needed[single_item] if single_item else None, "bays": out}
+	return {"item": single_item, "requiredQty": needed[single_item] if single_item else None, "bays": out}
 
 
 @frappe.whitelist(methods=["POST"])

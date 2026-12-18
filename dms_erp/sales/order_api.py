@@ -1587,9 +1587,35 @@ def _create_delivery_note(order: str) -> dict:
 	_assert_lines_ready_for_delivery(doc)
 
 	dn = _build_delivery_note(doc)
+	# Checked above (advance, picked), so the guard on hand-made delivery notes has nothing to add.
+	dn.flags.dms_prevalidated = True
 	dn.insert(ignore_permissions=True)
 	dn.submit()
 	return {"id": dn.name}
+
+
+def guard_native_delivery_note(doc, method=None):
+	"""Delivery Note `before_submit` hook (hooks.py), for ERPNext's own "Create > Delivery Note" button
+	on a Sales Order in ERP Desk. That route skips everything Dispatch checks -- the advance, that every
+	line is picked, the bay and batch the goods leave from -- and leaves the order at Confirmed in the
+	staff app although its goods have gone. Refused rather than patched up afterwards: the order's
+	Dispatch action (also on the Sales Order form in Desk, public/js/dms_order_actions.js) posts the same
+	note with those rules applied and moves the order on. Once an order is Dispatched or Delivered a
+	further note against it (a second delivery) is a plain ERPNext document and passes, as does a
+	return. `flags.dms_prevalidated` is set by _create_delivery_note, the one app path that has already
+	made those checks."""
+	if doc.flags.get("dms_prevalidated") or doc.get("is_return"):
+		return
+	for order in sorted({row.against_sales_order for row in doc.items if row.get("against_sales_order")}):
+		stage = frappe.db.get_value("Sales Order", order, "custom_fulfillment_stage")
+		if stage in ("Dispatched", "Delivered"):
+			continue
+		frappe.throw(
+			_("{0} is {1}. Use Dispatch on the order to post its delivery note: it checks the advance and that every line is picked, takes the stock from the bays it was picked from, and moves the order on.").format(
+				order, stage
+			),
+			frappe.ValidationError,
+		)
 
 
 def _build_delivery_note(doc):

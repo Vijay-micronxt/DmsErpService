@@ -16,7 +16,12 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, getdate, today
 
-from dms_erp.catalog.utils import SQFT_TO_SQM, item_default_supplier, item_weight_per_box_kg
+from dms_erp.catalog.box_qty import qty_text
+from dms_erp.catalog.utils import (
+	SQFT_TO_SQM,
+	item_default_supplier,
+	item_weight_per_box_kg,
+)
 from dms_erp.loaded import Loaded, fetch_rows
 from dms_erp.pagination import clamp, date_range_filter
 from dms_erp.purchase.rates import can_see_rates, fill_missing_rates
@@ -511,8 +516,8 @@ def _notify_ready(doc, row, ready_qty: float):
 	leaves the number unchanged or clears it to zero tells nobody anything."""
 	from dms_erp.approvals.api import _users_with_any_role
 
-	subject = _("{0} ({1}) — {2}: {3} boxes ready").format(
-		doc.name, doc.supplier, row.item_name or row.item_code, f"{ready_qty:g}"
+	subject = _("{0} ({1}) — {2}: {3} ready").format(
+		doc.name, doc.supplier, row.item_name or row.item_code, qty_text(row.item_code, ready_qty)
 	)
 	for user in _users_with_any_role(READY_NOTIFY_ROLES):
 		if user == frappe.session.user:

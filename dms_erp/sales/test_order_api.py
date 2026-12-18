@@ -367,6 +367,40 @@ class TestOrderApi(FrappeTestCase):
 		dispatched = order_api.advance_order_stage(order["id"], "Dispatched")
 		self.assertEqual(dispatched["stage"], "Dispatched")
 
+	def test_a_delivery_note_made_with_erpnexts_own_button_is_refused_until_the_order_is_dispatched(self):
+		from erpnext.selling.doctype.sales_order.sales_order import make_delivery_note
+
+		order = self._make_order(qty=2)
+		bay = make_bay("ORDER-TEST-GUARD-BAY", categories=["Vitrified"])["id"]
+		native = make_delivery_note(order["id"])
+		for row in native.items:
+			row.warehouse = bay
+		native.insert(ignore_permissions=True)
+
+		with self.assertRaises(frappe.ValidationError) as refused:
+			native.submit()
+
+		self.assertIn("Dispatch", str(refused.exception))
+		self.assertEqual(order_api.get_order(order["id"])["stage"], "Confirmed")
+		self.assertEqual(frappe.db.get_value("Delivery Note", native.name, "docstatus"), 0)
+
+	def test_the_delivery_note_guard_lets_a_second_note_after_dispatch_and_a_return_through(self):
+		order = self._make_order(qty=2)
+
+		def note(is_return=0, prevalidated=False):
+			doc = frappe.new_doc("Delivery Note")  # unsaved: the guard only reads it
+			doc.is_return = is_return
+			doc.append("items", {"against_sales_order": order["id"]})
+			doc.flags.dms_prevalidated = prevalidated
+			return doc
+
+		with self.assertRaises(frappe.ValidationError):
+			order_api.guard_native_delivery_note(note())  # Confirmed: use Dispatch
+		order_api.guard_native_delivery_note(note(is_return=1))
+		order_api.guard_native_delivery_note(note(prevalidated=True))  # the app's own dispatch
+		frappe.db.set_value("Sales Order", order["id"], "custom_fulfillment_stage", "Dispatched")
+		order_api.guard_native_delivery_note(note())  # a further note on a dispatched order is a plain ERPNext one
+
 	def test_dispatch_posts_a_real_delivery_note_against_the_picked_bay_and_batch(self):
 		item = make_item("ORDER-DN-ITEM", "Vitrified")
 		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")

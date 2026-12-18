@@ -553,22 +553,147 @@ def _voucher_from_block(block):
 	}
 
 
-def tally_item_groups(cfg):
-	"""{stock item name: its stock group} -- a new item bought from a supplier is filed under the same
-	group in the ERP, as the migration did. One small read of the item list (no vouchers)."""
+def tally_items(cfg):
+	"""{stock item name: (its stock group, its Tally id)}. The id is what stays when somebody renames an item in
+	Tally, so the ERP matches a line by it before the name; the group is where a new item bought from a supplier
+	is filed, as the migration did. One small read of the item list (no vouchers)."""
 	xml = _tally_export(
 		cfg,
 		"Collection",
-		"ItemGroups",
-		tdl='<TDL><TDLMESSAGE><COLLECTION NAME="ItemGroups" ISMODIFY="No"><TYPE>StockItem</TYPE><FETCH>NAME,PARENT</FETCH></COLLECTION></TDLMESSAGE></TDL>',
+		"ItemIds",
+		tdl='<TDL><TDLMESSAGE><COLLECTION NAME="ItemIds" ISMODIFY="No"><TYPE>StockItem</TYPE><FETCH>NAME,PARENT,GUID</FETCH></COLLECTION></TDLMESSAGE></TDL>',
 	)
-	groups = {}
-	for block in re.findall(r"<STOCKITEM .*?</STOCKITEM>", xml, re.DOTALL):
-		name = html.unescape(re.search(r'NAME="([^"]*)"', block).group(1)) if re.search(r'NAME="([^"]*)"', block) else _tag(block, "NAME")
-		parent = _tag(block, "PARENT")
-		if name and parent:
-			groups[name] = parent
-	return groups
+	items = {}
+	for block in re.findall(r"<STOCKITEM\b.*?</STOCKITEM>", xml, re.DOTALL):
+		m = re.search(r'NAME="([^"]*)"', block)
+		name = html.unescape(m.group(1)).strip() if m else _tag(block, "NAME").strip()
+		if name:
+			items[name] = (_control_free(_tag(block, "PARENT")), _tag(block, "GUID").strip())
+	return items
+
+
+ITEM_COLUMNS = [
+	"item_code", "item_name", "item_group", "stock_uom", "is_stock_item", "has_batch_no", "create_new_batch", "is_purchase_item",
+	"is_sales_item", "gst_hsn_code", "tally_hsn_code", "tally_gst_rate", "tally_guid", "tally_pieces_per_box", "custom_pieces_per_box",
+	"description", "uoms.uom", "uoms.conversion_factor",
+]
+
+
+def tally_item_details(cfg):
+	"""[{name, group, guid, unit, hsn, igst}] for every Tally stock item: what a new ERP Item needs and the
+	ERP cannot be told by a voucher. One read of the item list (no vouchers, no batches). The latest HSN and
+	IGST rate are used, since Tally keeps the earlier ones with their dates."""
+	xml = _tally_export(
+		cfg,
+		"Collection",
+		"ItemDetails",
+		tdl='<TDL><TDLMESSAGE><COLLECTION NAME="ItemDetails" ISMODIFY="No"><TYPE>StockItem</TYPE><FETCH>NAME,PARENT,GUID,BASEUNITS,HSNDETAILS.LIST,GSTDETAILS.LIST,STATEWISEDETAILS.LIST,RATEDETAILS.LIST</FETCH></COLLECTION></TDLMESSAGE></TDL>',
+	)
+	out = []
+	for block in re.findall(r"<STOCKITEM\b.*?</STOCKITEM>", xml, re.DOTALL):
+		m = re.search(r'NAME="([^"]*)"', block)
+		name = html.unescape(m.group(1)).strip() if m else _tag(block, "NAME").strip()
+		if not name:
+			continue
+		hsn = [h.strip() for h in re.findall(r"<HSNCODE[^>]*>([^<]*)<", block) if h.strip()]
+		igst = [
+			g.strip()
+			for r in re.findall(r"<RATEDETAILS\.LIST>.*?</RATEDETAILS\.LIST>", block, re.DOTALL)
+			if "IGST" in r and "SGST" not in r
+			for g in re.findall(r"<GSTRATE[^>]*>([^<]*)<", r)
+			if g.strip()
+		]
+		out.append(
+			{
+				"name": name,
+				"group": _control_free(_tag(block, "PARENT")),
+				"guid": _tag(block, "GUID").strip(),
+				"unit": html.unescape(_control_free(_tag(block, "BASEUNITS"))).strip(),
+				"hsn": html.unescape(hsn[-1]) if hsn else "",
+				"igst": igst[-1] if igst else "",
+			}
+		)
+	return out
+
+
+def new_item_rows(details, missing):
+	"""CSV rows (as dicts, in ITEM_COLUMNS) to create the Tally items in `missing` in the ERP, shaped like the migrated
+	ones: stock in Box (a Tally "Pack of 100 peices" is one Box here, see the item's own unit table), batch-tracked, the
+	piece unit as a second unit when the Tally unit says how many pieces make one, and sellable only with a 6- or
+	8-digit HSN (India Compliance refuses a sale without one). A unit other than Box / Pack is the item's own stock unit.
+	An item with two units has its second on a row of its own, as Data Import expects a child table."""
+	wanted = {n.casefold() for n in missing}
+	rows = []
+	for d in details:
+		if d["name"].casefold() not in wanted:
+			continue
+		m = re.fullmatch(r"(\S+)(?:\s+of\s+(\d+)\s+(\S+))?", d["unit"] or "")
+		unit, per, piece = (m.group(1), int(m.group(2)), m.group(3)) if m and m.group(2) else (m.group(1) if m else "", 0, "")
+		if not unit or unit.lower() == "not":
+			unit = "Box"
+		stock_uom = "Box" if unit.lower() in ("box", "pack") else unit
+		units = []
+		if per > 1 and piece:
+			units.append((piece, round(1 / per, 6)))
+		if unit.lower() == "pack":
+			units.append(("Pack", 1))
+		valid_hsn = bool(re.fullmatch(r"\d{6}|\d{8}", d["hsn"]))
+		group = d["group"] if d["group"] and d["group"].lower() != "primary" else "All Item Groups"
+		row = {
+			"item_code": d["name"], "item_name": d["name"], "item_group": group, "stock_uom": stock_uom,
+			"is_stock_item": 1, "has_batch_no": 1, "create_new_batch": 0, "is_purchase_item": 1, "is_sales_item": 1 if valid_hsn else 0,
+			"gst_hsn_code": d["hsn"] if valid_hsn else "", "tally_hsn_code": d["hsn"], "tally_gst_rate": d["igst"], "tally_guid": d["guid"],
+			"tally_pieces_per_box": per or "", "custom_pieces_per_box": per or "", "description": d["name"],
+		}
+		first = units[0] if units else ("", "")
+		rows.append({**row, "uoms.uom": first[0], "uoms.conversion_factor": first[1]})
+		for u, f in units[1:]:
+			rows.append({"uoms.uom": u, "uoms.conversion_factor": f})
+	return rows
+
+
+def export_items(cfg, out_dir="."):
+	"""Write the CSVs that create in the ERP the Tally stock items it lacks (Data Import > Item > Insert New Records) and
+	the Item Groups they need that it lacks. Read-only: it only reads Tally and asks the ERP what it already has."""
+	import os
+
+	details = tally_item_details(cfg)
+	guids = {d["name"]: d["guid"] for d in details if d["guid"]}
+	res = erp_call(
+		cfg,
+		"dms_erp.warehouse.tally_masters.check_tally_masters",
+		http="POST",
+		data={"stock_items": json.dumps([d["name"] for d in details]), "stock_item_guids": json.dumps(guids), "ledgers": "[]", "godowns": "[]"},
+	)
+	missing = set((res.get("missing") or {}).get("stockItems") or [])
+	rows = new_item_rows(details, missing)
+	items = [r for r in rows if r.get("item_code")]
+	groups = sorted({r["item_group"] for r in items} - {"All Item Groups"})
+	try:
+		absent = erp_call(cfg, "dms_erp.warehouse.tally_masters.missing_item_groups", http="POST", data={"groups": json.dumps(groups)}) or []
+	except urllib.error.HTTPError:
+		absent, note = groups, " (the ERP could not say which exist, so all are listed; skip the ones it already has)"
+	else:
+		note = ""
+	os.makedirs(out_dir, exist_ok=True)
+	items_path, groups_path = os.path.join(out_dir, "new_items_from_tally.csv"), os.path.join(out_dir, "new_item_groups_from_tally.csv")
+	with open(items_path, "w", newline="", encoding="utf-8") as f:
+		w = csv.DictWriter(f, fieldnames=ITEM_COLUMNS)
+		w.writeheader()
+		w.writerows(rows)
+	with open(groups_path, "w", newline="", encoding="utf-8") as f:
+		w = csv.writer(f)
+		w.writerow(["item_group_name", "parent_item_group", "is_group"])
+		w.writerows([g, "All Item Groups", 0] for g in absent)
+	no_hsn = sum(1 for r in items if not r["gst_hsn_code"])
+	units = {}
+	for r in items:
+		units[r["stock_uom"]] = units.get(r["stock_uom"], 0) + 1
+	print(f"\nTally has {len(details)} stock items; the ERP lacks {len(items)}.")
+	print(f"  {items_path}  ({len(items)} items; {no_hsn} without a 6/8-digit HSN are made purchase-only)")
+	print(f"  {groups_path}  ({len(absent)} item groups to create first){note}")
+	print("  stock units used:", ", ".join(f"{u} {n}" for u, n in sorted(units.items(), key=lambda x: -x[1])))
+	return True
 
 
 def window_text(since, until=None):
@@ -631,8 +756,7 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progre
 	made, unplaced, ignored, already = 0, [], {}, 0
 	submitted, not_submitted = 0, []
 	new_items, new_batches = [], []
-	# Only a purchase can bring an item the ERP lacks, and only then is the stock group needed.
-	groups = tally_item_groups(cfg) if any(v["type"] in ("Purchase", "Purchase (New)", "Purchase Transit") for v in fresh) else {}
+	items = None  # read once, and only if a voucher has stock lines (a receipt or payment has none)
 	done = 0
 	for start in range(0, len(fresh), cfg.read_batch):
 		chunk = fresh[start : start + cfg.read_batch]
@@ -645,7 +769,9 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progre
 				log.warning("  %s %s was not returned by Tally this time; it will be tried again on the next run", v["type"], v["number"])
 				continue
 			for row in d["rows"]:
-				row["item_group"] = groups.get(row["item"], "")
+				if items is None:
+					items = tally_items(cfg)
+				row["item_group"], row["item_guid"] = items.get(row["item"].strip(), ("", ""))
 			batch.append(d)
 		done += len(chunk)
 		if not batch:
@@ -747,9 +873,11 @@ def ledger_kind(name, parent, group_parent):
 def tally_masters(cfg):
 	groups = dict(_tally_names(cfg, "Group", "GROUP"))
 	ledgers = [{"name": n, "kind": ledger_kind(n, p, groups)} for n, p in _tally_names(cfg, "Ledger", "LEDGER") if n not in RESERVED_LEDGERS]
+	items = tally_items(cfg)
 	return {
 		"ledgers": ledgers,
-		"stock_items": [n for n, _ in _tally_names(cfg, "StockItem", "STOCKITEM")],
+		"stock_items": list(items),
+		"stock_item_guids": {name: guid for name, (_, guid) in items.items() if guid},
 		"godowns": [n for n, _ in _tally_names(cfg, "Godown", "GODOWN")],
 	}
 
@@ -1046,11 +1174,20 @@ def main():
 	ap.add_argument("--since", metavar="YYYYMMDD", help="with --vouchers: only vouchers dated this day or later (default: config.ini [vouchers] from_date / from_days_back)")
 	ap.add_argument("--check-masters", action="store_true", help="list the Tally customers, suppliers, ledgers, stock items and godowns the ERP lacks, wrong account types and missing settings (read-only; run before the first --vouchers)")
 	ap.add_argument("--out", metavar="FILE", help="with --check-masters: the CSV to write (default masters_report.csv)")
+	ap.add_argument("--export-items", action="store_true", help="write CSVs that create in the ERP the Tally stock items (and their item groups) it lacks; read-only. --out is the folder (default: here)")
 	ap.add_argument("--schedule", action="store_true", help="keep running and import vouchers at the times in config.ini [schedule]")
 	ap.add_argument("--types", metavar="TYPE[,TYPE]", help="with --vouchers: only these Tally voucher types, e.g. 'Sales,Delivery Note' (default: all of them); a payment can only be allocated to an invoice that is already submitted, so importing invoices first, submitting them, then the receipts gives allocated receipts")
 	args = ap.parse_args()
 	logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 	cfg = Config(args.config)
+	if args.export_items:
+		try:
+			export_items(cfg, args.out or ".")
+		except urllib.error.HTTPError as e:
+			sys.exit(f"ERP {cfg.erp_url} answered {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
+		except (urllib.error.URLError, OSError) as e:
+			sys.exit(f"Could not reach the ERP or Tally: {e}")
+		return
 	if args.check_masters:
 		try:
 			sys.exit(0 if check_masters(cfg, args.out) else 1)

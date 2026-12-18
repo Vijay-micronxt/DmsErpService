@@ -1,9 +1,19 @@
+import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from dms_erp.catalog import box_qty
+from dms_erp.catalog.setup import setup_catalog
+from dms_erp.warehouse.test_fixtures import ensure_company, make_item
 
 
 class TestBoxQty(FrappeTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		ensure_company()
+		setup_catalog()
+		cls.item = make_item("BOXQTY-TEXT-ITEM", "Vitrified")
+
 	def test_split_rounds_to_whole_pieces_first(self):
 		self.assertEqual(box_qty.split_qty(70.888889, 9), (70, 8))
 		self.assertEqual(box_qty.split_qty(70.999999, 9), (71, 0))
@@ -20,3 +30,16 @@ class TestBoxQty(FrappeTestCase):
 		units = {"A": ("Box", 9), "SLAB": ("Slabs", 0)}
 		self.assertEqual(box_qty.total_text([("SLAB", 2.5)], units), "2.5 Slabs")
 		self.assertEqual(box_qty.total_text([("SLAB", 5), ("A", 2)], units), "2 Box + 5 Slabs")
+
+	def test_qty_text_reads_the_items_own_box_size(self):
+		frappe.db.set_value("Item", self.item, {"stock_uom": "Box", "custom_pieces_per_box": 9})
+		frappe.clear_document_cache("Item", self.item)
+		self.assertEqual(box_qty.qty_text(self.item, 5.888889), "5 Box 8 pcs")
+		self.assertEqual(box_qty.qty_text(self.item, 45), "45 Box")
+		self.assertEqual(box_qty.qty_text(self.item, 0.222222), "2 pcs")
+
+	def test_the_shipped_print_formats_use_it(self):
+		from dms_erp.setup.print_formats import PRINT_FORMATS
+
+		for spec in PRINT_FORMATS.values():
+			self.assertNotIn("{{ row.qty }}", spec["html"])

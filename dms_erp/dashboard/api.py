@@ -14,12 +14,17 @@ invoicing phase this 8-phase plan never included (BRD flow stops at "Dispatched"
 from datetime import date
 
 import frappe
-from frappe.desk.doctype.dashboard.dashboard import get_permitted_cards, get_permitted_charts
+from frappe.desk.doctype.dashboard.dashboard import (
+	get_permitted_cards,
+	get_permitted_charts,
+)
 from frappe.desk.doctype.dashboard_chart.dashboard_chart import get as get_chart_data
-from frappe.desk.doctype.number_card.number_card import get_percentage_difference, get_result as get_card_result
+from frappe.desk.doctype.number_card.number_card import get_percentage_difference
+from frappe.desk.doctype.number_card.number_card import get_result as get_card_result
 from frappe.utils import add_days
 
 from dms_erp.auth.utils import resolve_app_roles, resolve_session_roles
+from dms_erp.catalog.box_qty import qty_text, total_text
 from dms_erp.finance.claims_api import claim_summary
 from dms_erp.pricing.api import get_dealer_price
 from dms_erp.purchase import po_api
@@ -150,6 +155,13 @@ def _damage_lots_awaiting_claim() -> int:
 	return awaiting
 
 
+def _truck_qty_text(truck) -> str:
+	"""A truck's load as boxes and pieces, split per item: the truck's own total adds the fractions
+	of boxes that hold different numbers of pieces."""
+	lines = [(row["item"], row["boxes"]) for row in truck.get("items") or []]
+	return total_text(lines) if lines else f"{round(truck['boxes']):,} Box"
+
+
 def _warehouse_alerts(bays, trucks, transfers, pick_tasks) -> list[dict]:
 	alerts = []
 
@@ -170,7 +182,7 @@ def _warehouse_alerts(bays, trucks, transfers, pick_tasks) -> list[dict]:
 				{
 					"id": f"dock-{truck['id']}",
 					"title": f"{truck['lr']} unloaded, not put away",
-					"detail": f"{truck['supplier']} · {truck['boxes']} boxes still staged at the dock.",
+					"detail": f"{truck['supplier']} · {_truck_qty_text(truck)} still staged at the dock.",
 					"priority": "High",
 				}
 			)
@@ -214,7 +226,7 @@ def _warehouse_alerts(bays, trucks, transfers, pick_tasks) -> list[dict]:
 		alerts.append(
 			{
 				"id": f"transfer-{recent['id']}",
-				"title": f"{recent['ref']} · {recent['qty']} boxes moved",
+				"title": f"{recent['ref']} · {qty_text(recent['itemCode'], recent['qty'])} moved",
 				"detail": f"{recent['transferType']} — {recent['reason']}",
 				"priority": "Low",
 			}

@@ -61,6 +61,17 @@ in this module.
   `dms-bay-configs` (the configurations in three sections, by height, extra support and buffer). Both read and write
   through the same endpoints as the staff app, so the two never disagree. The plain Bay Configuration list is still
   there for anything the page doesn't show.
+- **Placement by tile height** (`placement.py`) -- each part of a suggested split says how to keep it: flat,
+  interlocked or standing, and the stacks. Under 610 mm interlocked (30 a stack, pile up to 2,134 mm), up to 4 ft flat
+  (50 a stack), 6 ft and over in a stand bay only, narrow tiles flat with their own limit. All limits are fields in DMS Warehouse Settings. Where the client's sheet
+  disagrees with itself (600x1200 is both a flat size and on a stand bay's list) a stand bay that lists the size
+  stands it. Heights between 4 and 6 ft are not covered and get no instruction. Flat stacking does not change a bay's
+  capacity figure: the client has not said how many flat stacks a bay holds. Wall tile arrangements are not built.
+- **Series rules** (Bay Configuration rows with Applies To "series rule") -- which bay series a lot may go to at all:
+  seeded with "tiles under 3 ft" and "lots of 50 boxes or fewer", both C and D only. Suggestions offer nothing else,
+  so boxes can come back unplaced (including while C and D have no sizes, since an unsized bay has no room); picking
+  another series by hand warns and does not block. A small tile is flat, so a stand bay's size list is not held
+  against it in an allowed series.
 - **Bay Configuration** (`bay_config.py`, `bay_config_api.py`) -- the tile sizes each kind of bay takes and its
   highest tile, as rows the client edits (Desk: Bay Configuration; staff app: Warehouse > Bay Configuration). Seeded
   from the client's stand-bay table: 7 ft 8 in (600x1200, 1200x2400, 1200x1200, up to 2,500 mm), 6 ft 4 in (600x600,
@@ -151,3 +162,11 @@ now.
 `warehouseKpis`/`warehouseAlerts` (from the frontend's `warehouse-dashboard.ts`) are
 NOT built here — they're pure dashboard aggregation, several of them depending on
 Picking (Phase 5), so they belong in Phase 8 (Dashboard/Analytics).
+
+## Stacking rules under Bay Configuration
+
+The figures `placement.py` uses (interlock and stand thresholds, stack limits, sizes with their own limit)
+are shown and edited under Bay Configuration as well as in DMS Warehouse Settings. Both write the same
+fields. Interlocked boxes stand on edge (from the warehouse photos, not the client's "flat"); boxes per tier
+is entered per size once counted, and only then are tiers and the 7 ft limit applied. A tile under 610 mm, which includes 600x600, is interlocked; to stack one such size flat, add it
+to the sizes list (`600x600=50`) rather than lowering the threshold, which would also flatten 300x600.

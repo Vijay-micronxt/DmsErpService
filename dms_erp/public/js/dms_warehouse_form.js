@@ -75,6 +75,9 @@ function dmsRequestSizeChange(frm) {
 }
 
 frappe.ui.form.on("Warehouse", {
+	setup(frm) {
+		frm.set_query("custom_bay_config", () => ({ filters: { applies_to: ["!=", "series rule"] } }));
+	},
 	custom_bay_code(frm) {
 		dmsApplyBufferRule(frm);
 		dmsDefaultParent(frm);

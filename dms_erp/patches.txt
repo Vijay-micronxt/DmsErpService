@@ -23,3 +23,5 @@ dms_erp.patches.add_packing_type_and_box_thickness
 dms_erp.patches.set_up_buffer_bays
 dms_erp.patches.add_bay_configuration
 dms_erp.patches.add_series_warehouses
+dms_erp.patches.add_bay_series_rules
+dms_erp.patches.show_quantities_as_boxes_and_pieces_in_print

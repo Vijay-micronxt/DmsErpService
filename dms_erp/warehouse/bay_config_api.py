@@ -1,11 +1,14 @@
 """Bay Configuration endpoints: the tile sizes each kind of bay takes (see bay_config.py)."""
 
+import re
+
 import frappe
 from frappe import _
 from frappe.utils import flt
 
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
 from dms_erp.warehouse.bay_config import load_configs
+from dms_erp.warehouse.placement import DEFAULTS
 
 
 def _assert_can_manage():
@@ -23,6 +26,9 @@ def _serialize(config: dict, bay_counts: dict[str, int]) -> dict:
 		"matchByHeight": bool(config["match_by_height"]),
 		"extraSupport": bool(config["extra_support"]),
 		"sizes": [{"widthMm": w, "heightMm": h} for w, h in config["sizes"]],
+		"series": config.get("series") or "",
+		"tilesUnderMm": config.get("tiles_under_mm") or None,
+		"lotUpToBoxes": config.get("lot_up_to_boxes") or None,
 		"notes": config.get("notes"),
 		"baysChosen": bay_counts.get(config["name"], 0),
 	}
@@ -56,6 +62,9 @@ def create_bay_config(
 	extra_support: int | bool = 0,
 	sizes: list | str | None = None,
 	notes: str | None = None,
+	series: str | None = None,
+	tiles_under_mm: float | None = None,
+	lot_up_to_boxes: int | None = None,
 ):
 	_assert_can_manage()
 	frappe.get_doc(
@@ -69,6 +78,9 @@ def create_bay_config(
 			"extra_support": 1 if frappe.parse_json(extra_support) else 0,
 			"sizes": _sizes(sizes),
 			"notes": notes,
+			"series": series,
+			"tiles_under_mm": tiles_under_mm or None,
+			"lot_up_to_boxes": lot_up_to_boxes or None,
 		}
 	).insert(ignore_permissions=True)
 	return next(_serialize(c, _counts()) for c in load_configs() if c["name"] == name)
@@ -85,14 +97,64 @@ def update_bay_config(config: str, patch: dict):
 		"matchByHeight": "match_by_height",
 		"extraSupport": "extra_support",
 		"notes": "notes",
+		"series": "series",
+		"tilesUnderMm": "tiles_under_mm",
+		"lotUpToBoxes": "lot_up_to_boxes",
 	}
 	for key, fieldname in field_map.items():
 		if key in patch:
-			doc.set(fieldname, (patch[key] or None) if key.endswith("Mm") else patch[key])
+			doc.set(fieldname, (patch[key] or None) if key.endswith(("Mm", "Boxes")) else patch[key])
 	if "sizes" in patch:
 		doc.set("sizes", _sizes(patch["sizes"]))
 	doc.save(ignore_permissions=True)
 	return next(_serialize(c, _counts()) for c in load_configs() if c["name"] == doc.name)
+
+
+# The stacking figures stay in DMS Warehouse Settings, where placement.py reads them; Bay Configuration only
+# gives the people who manage bays a place to see and change them, so there is never a second copy to drift.
+STACKING_FIELDS = {
+	"interlockBelowMm": "interlock_below_mm",
+	"standFromMm": "stand_from_mm",
+	"flatStackBoxes": "flat_stack_boxes",
+	"interlockStackBoxes": "interlock_stack_boxes",
+	"interlockMaxHeightMm": "interlock_max_height_mm",
+	"flatExceptions": "flat_exceptions",
+	"interlockPerTier": "interlock_per_tier",
+}
+
+
+@frappe.whitelist(methods=["GET"])
+def get_stacking_rules():
+	doc = frappe.get_cached_doc("DMS Warehouse Settings")
+	return {key: doc.get(field) or DEFAULTS[field] for key, field in STACKING_FIELDS.items()}
+
+
+def _exception_lines(text: str) -> str:
+	"""Refuses a line that isn't "width x height = boxes". placement.py skips such a line so a receipt is
+	never stopped by it, which means a typo would otherwise be saved and quietly do nothing."""
+	lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+	for line in lines:
+		if not re.fullmatch(r"\d+\s*[xX×]\s*\d+\s*=\s*[1-9]\d*", line):
+			frappe.throw(_("Write each size as width x height = boxes, for example 600x600=50. Not understood: {0}").format(frappe.utils.escape_html(line)), frappe.ValidationError)
+	return "\n".join(lines)
+
+
+@frappe.whitelist(methods=["POST", "PUT"])
+def update_stacking_rules(patch: dict | str):
+	_assert_can_manage()
+	patch = frappe.parse_json(patch)
+	doc = frappe.get_doc("DMS Warehouse Settings")
+	for key, field in STACKING_FIELDS.items():
+		if key not in patch:
+			continue
+		if field in ("flat_exceptions", "interlock_per_tier"):
+			doc.set(field, _exception_lines(patch[key]))
+		elif flt(patch[key]) <= 0:
+			frappe.throw(_("Every stacking figure must be more than zero."), frappe.ValidationError)
+		else:
+			doc.set(field, int(flt(patch[key])))
+	doc.save(ignore_permissions=True)
+	return get_stacking_rules()
 
 
 @frappe.whitelist(methods=["DELETE", "POST"])

@@ -37,6 +37,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, sbool, today
 
+from dms_erp.catalog.box_qty import qty_text
 from dms_erp.catalog.utils import is_reorderable, status_label
 from dms_erp.sales.order_channel import retail_demand_channels
 
@@ -371,13 +372,13 @@ def _suggestion_for(
 
 	reasons = []
 	if missed_demand_qty > 0:
-		reasons.append(f"{missed_demand_qty} boxes of missed/constrained retail demand")
+		reasons.append(f"{qty_text(item.name, missed_demand_qty)} of missed/constrained retail demand")
 	if pending_inquiry_qty > 0:
-		reasons.append(f"{pending_inquiry_qty} boxes in open retail inquiries")
+		reasons.append(f"{qty_text(item.name, pending_inquiry_qty)} in open retail inquiries")
 	if lead_time_demand_qty > 0:
 		reasons.append(
-			f"~{lead_time_demand_qty} boxes of expected demand across a {item.lead_time_days}-day lead time "
-			f"({recent_retail_sales_qty} boxes sold in the last {SALES_VELOCITY_WINDOW_DAYS} days)"
+			f"~{qty_text(item.name, lead_time_demand_qty)} of expected demand across a {item.lead_time_days}-day lead time "
+			f"({qty_text(item.name, recent_retail_sales_qty)} sold in the last {SALES_VELOCITY_WINDOW_DAYS} days)"
 		)
 	# BRD C.4.1's own formula: Net available = Current stock - Reserved + In-transit.
 	# In-transit is the open-PO quantity still to be received (see this module's docstring).
@@ -387,11 +388,11 @@ def _suggestion_for(
 	if current_stock == 0:
 		reasons.append("Zero stock on hand")
 	elif free_stock < target_stock_qty:
-		reasons.append(f"Below the {target_stock_qty}-box target ({target_stock_months} months of avg sales)")
+		reasons.append(f"Below the {qty_text(item.name, target_stock_qty)} target ({target_stock_months} months of avg sales)")
 	if reserved_qty > 0:
-		reasons.append(f"{reserved_qty:g} boxes reserved for open orders")
+		reasons.append(f"{qty_text(item.name, reserved_qty)} reserved for open orders")
 	if open_po_qty > 0:
-		reasons.append(f"{open_po_qty} boxes already on order across {len(open_purchase_orders)} open PO(s)")
+		reasons.append(f"{qty_text(item.name, open_po_qty)} already on order across {len(open_purchase_orders)} open PO(s)")
 
 	raw_need = missed_demand_qty + pending_inquiry_qty + lead_time_demand_qty + target_stock_qty - net_available
 	# BRD C.4.1 -- round UP to the nearest 5 boxes, never down (a shortfall rounded

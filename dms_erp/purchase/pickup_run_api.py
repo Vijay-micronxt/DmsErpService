@@ -25,7 +25,10 @@ from dms_erp.catalog.utils import (
 )
 from dms_erp.pagination import clamp, date_range_filter
 from dms_erp.purchase import pickup_combos
-from dms_erp.purchase.po_api import list_materials_ready_for_pickup, remaining_ready_qty_for_line
+from dms_erp.purchase.po_api import (
+	list_materials_ready_for_pickup,
+	remaining_ready_qty_for_line,
+)
 from dms_erp.warehouse import inward_api
 
 PICKUP_RUN_WRITE_ROLES = {"DMS Purchase", "DMS Warehouse", "DMS Management", "System Manager"}
@@ -187,7 +190,7 @@ def _validate_lines(
 
 	if vt.capacity_boxes and total_boxes > vt.capacity_boxes:
 		frappe.throw(
-			_("{0} has only {1} boxes of capacity — this run totals {2} boxes.").format(vt.vehicle_type_name, vt.capacity_boxes, total_boxes),
+			_("{0} has only {1} boxes of capacity — this run totals {2} boxes.").format(vt.vehicle_type_name, round(vt.capacity_boxes), round(total_boxes)),
 			frappe.ValidationError,
 		)
 	_check_weight_capacity(vt, enriched)

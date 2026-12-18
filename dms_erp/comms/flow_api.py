@@ -69,6 +69,7 @@ from collections.abc import Callable
 
 import frappe
 
+from dms_erp.catalog.box_qty import qty_text
 from dms_erp.comms.api import _log_inbound_message, _send_message
 from dms_erp.phone_utils import dealer_for_phone
 from dms_erp.sales.utils import dealer_contact_line
@@ -377,7 +378,11 @@ def get_item_info(lead=None, **kwargs):
 	anything useful from "45 available" if that's scattered across five different
 	lots. No quantity given -- the dealer just typed a code/name -- falls back to
 	that same flat total exactly as before this was added."""
-	from dms_erp.warehouse.utils import all_batches, suggest_batch_combination, total_stock_for_item
+	from dms_erp.warehouse.utils import (
+		all_batches,
+		suggest_batch_combination,
+		total_stock_for_item,
+	)
 
 	phone, text = _lead_fields(lead)
 	dealer = dealer_for_phone(phone)
@@ -410,11 +415,11 @@ def get_item_info(lead=None, **kwargs):
 
 		combo = suggest_batch_combination(item["id"], qty) if qty else None
 		if combo and combo["batches"]:
-			parts = " + ".join(f"Batch {b['batchNumber']} ({int(b['boxes'])})" for b in combo["batches"])
+			parts = " + ".join(f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in combo["batches"])
 			if combo["sufficient"]:
-				line = f"{label} is in stock. For your {int(qty)} boxes, we suggest {parts} — {int(combo['totalBoxes'])} boxes total."
+				line = f"{label} is in stock. For your {qty_text(item['id'], qty)}, we suggest {parts} — {qty_text(item['id'], combo['totalBoxes'])} total."
 			else:
-				line = f"{label} only has {int(combo['totalBoxes'])} boxes across its available batches — short of your {int(qty)}."
+				line = f"{label} only has {qty_text(item['id'], combo['totalBoxes'])} across its available batches — short of your {qty_text(item['id'], qty)}."
 		else:
 			# No quantity given (WhatsApp gap #2: "if multiple batches are
 			# available, all the batches should list down with the individual
@@ -425,12 +430,12 @@ def get_item_info(lead=None, **kwargs):
 			# back to the flat total -- there's no batch to name.
 			batches = all_batches(item["id"])
 			if len(batches) > 1:
-				parts = " + ".join(f"Batch {b['batchNumber']} ({int(b['boxes'])})" for b in batches)
-				line = f"{label} is in stock — {parts} ({int(on_hand)} boxes total)."
+				parts = " + ".join(f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in batches)
+				line = f"{label} is in stock — {parts} ({qty_text(item['id'], on_hand)} total)."
 			elif batches:
-				line = f"{label} is in stock — Batch {batches[0]['batchNumber']} ({int(batches[0]['boxes'])} boxes)."
+				line = f"{label} is in stock — Batch {batches[0]['batchNumber']} ({qty_text(item['id'], batches[0]['boxes'])})."
 			else:
-				line = f"{label} is in stock — {int(on_hand)} boxes available."
+				line = f"{label} is in stock — {qty_text(item['id'], on_hand)} available."
 
 		return line
 
@@ -638,7 +643,7 @@ def list_item_batches(lead=None, **kwargs):
 	if len(batches) < 2:
 		return {"message": "", "has_batches": ""}
 
-	listing = "\n".join(f"{i}. {b['batchNumber']} — {int(b['boxes'])} boxes" for i, b in enumerate(batches, 1))
+	listing = "\n".join(f"{i}. {b['batchNumber']} — {qty_text(item_code, b['boxes'])}" for i, b in enumerate(batches, 1))
 	return {"message": f"Available batches for this item:\n{listing}", "has_batches": "yes"}
 
 
@@ -866,11 +871,11 @@ def _quotation_batch_line(doc) -> str | None:
 		combo = suggest_batch_combination(row.item_code, row.qty)
 		if not combo["batches"]:
 			continue
-		batches = " + ".join(f"Batch {b['batchNumber']} ({int(b['boxes'])})" for b in combo["batches"])
+		batches = " + ".join(f"Batch {b['batchNumber']} ({qty_text(row.item_code, b['boxes'])})" for b in combo["batches"])
 		if combo["sufficient"]:
 			parts.append(f"Suggested {batches}")
 		else:
-			parts.append(f"In stock: {batches} — {int(combo['totalBoxes'])} of {int(row.qty)} boxes")
+			parts.append(f"In stock: {batches} — {qty_text(row.item_code, combo['totalBoxes'])} of {qty_text(row.item_code, row.qty)}")
 	return "; ".join(parts) if parts else None
 
 
@@ -885,8 +890,7 @@ def _quotation_message(doc) -> str:
 
 	lines = []
 	for row in doc.items:
-		qty = int(row.qty) if float(row.qty).is_integer() else row.qty
-		lines.append(f"• {row.item_name or row.item_code} ({row.item_code}) — {qty} boxes × ₹{row.rate:,.0f} = ₹{row.amount:,.0f}")
+		lines.append(f"• {row.item_name or row.item_code} ({row.item_code}) — {qty_text(row.item_code, row.qty)} × ₹{row.rate:,.0f} = ₹{row.amount:,.0f}")
 	text = f"📄 Quotation {doc.name}\n" + "\n".join(lines)
 	batch_line = _quotation_batch_line(doc)
 	if batch_line:

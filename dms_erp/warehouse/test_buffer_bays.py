@@ -13,6 +13,12 @@ from dms_erp.warehouse.utils import (
 )
 
 
+def _without_series_rules():
+	"""These tests are about buffer bays, with made-up bay codes; the series rules (C and D only) are tested
+	in test_placement."""
+	frappe.db.delete("Bay Configuration", {"applies_to": "series rule"})
+
+
 class TestBufferCodes(FrappeTestCase):
 	def test_a_code_ending_in_a_after_its_number_is_a_buffer_code(self):
 		for code in ("B6A", "C10A", "d5a", "B6 A", " B14 A "):
@@ -33,7 +39,11 @@ class TestBufferBays(FrappeTestCase):
 		ensure_company()
 		setup_warehouse()
 
+	def setUp(self):
+		_without_series_rules()
+
 	def tearDown(self):
+		frappe.db.rollback()
 		frappe.set_user("Administrator")
 
 	def test_a_bay_made_as_main_with_an_a_code_becomes_buffer_and_loses_its_space(self):
@@ -138,6 +148,9 @@ class TestBufferNeedsShortTilesAndSmallLots(FrappeTestCase):
 		super().setUpClass()
 		ensure_company()
 		setup_warehouse()
+
+	def setUp(self):
+		_without_series_rules()
 
 	def tearDown(self):
 		frappe.db.rollback()

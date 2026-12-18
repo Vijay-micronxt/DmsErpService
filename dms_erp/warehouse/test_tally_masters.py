@@ -57,6 +57,12 @@ class TestTallyMasters(FrappeTestCase):
 		self.assertEqual(out["counts"]["customers"], {"inTally": 2, "missing": 1})
 		self.assertEqual(out["wrong"], {})
 
+	def test_an_item_whose_tally_name_differs_only_in_spaces_or_capitals_is_not_missing(self):
+		spaced = ITEM.replace(" ", "  ", 1).upper()
+		self.assertNotEqual(spaced, ITEM)
+		out = self._check(items=[spaced, "TMA No Such Item"])
+		self.assertEqual(out["missing"]["stockItems"], ["TMA No Such Item"])
+
 	def test_names_are_matched_ignoring_case_as_the_import_does(self):
 		out = self._check(
 			ledgers=[_ledger(CUSTOMER.upper(), "customer"), _ledger(SUPPLIER.lower(), "supplier"), _ledger("tma water", "account"), _ledger("TMA LOADING CHARGES", "account")],

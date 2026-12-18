@@ -12,6 +12,9 @@
   "match_by_height",
   "extra_support",
   "sizes",
+  "series",
+  "tiles_under_mm",
+  "lot_up_to_boxes",
   "notes"
  ],
  "fields": [
@@ -30,8 +33,8 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Applies To",
-   "options": "stand\nbuffer",
-   "description": "Stand: main bays where boxes stand on their long side, by bay height. Buffer: buffer bays."
+   "options": "stand\nbuffer\nseries rule",
+   "description": "Stand: main bays where boxes stand on their long side, by bay height. Buffer: buffer bays. Series rule: which bay series a lot may go to."
   },
   {
    "fieldname": "bay_height_mm",
@@ -46,7 +49,8 @@
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "Highest Tile (mm)",
-   "description": "The tallest tile (long side) this kind of bay takes. Empty means no limit."
+   "description": "The tallest tile (long side) this kind of bay takes. Empty means no limit.",
+   "depends_on": "eval:doc.applies_to!='series rule'"
   },
   {
    "default": "1",
@@ -61,35 +65,96 @@
    "fieldname": "extra_support",
    "fieldtype": "Check",
    "label": "Extra Support",
-   "description": "These bays have extra support, so they take other sizes than a plain bay of the same height."
+   "description": "These bays have extra support, so they take other sizes than a plain bay of the same height.",
+   "depends_on": "eval:doc.applies_to!='series rule'"
   },
   {
    "fieldname": "sizes",
    "fieldtype": "Table",
    "label": "Suitable Tile Sizes",
    "options": "Bay Configuration Size",
-   "description": "Only these tile sizes are offered a bay with this configuration. Left empty, any size is accepted (the highest tile still applies)."
+   "description": "Only these tile sizes are offered a bay with this configuration. Left empty, any size is accepted (the highest tile still applies).",
+   "depends_on": "eval:doc.applies_to!='series rule'"
   },
   {
    "fieldname": "notes",
    "fieldtype": "Small Text",
    "label": "Notes"
+  },
+  {
+   "fieldname": "series",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Only These Bay Series",
+   "depends_on": "eval:doc.applies_to=='series rule'",
+   "description": "Letters separated by commas, for example C, D."
+  },
+  {
+   "fieldname": "tiles_under_mm",
+   "fieldtype": "Float",
+   "label": "Tiles Under (mm)",
+   "depends_on": "eval:doc.applies_to=='series rule'",
+   "description": "The rule applies to tiles whose longest side is under this (3 ft = 914 mm). Empty: the rule does not look at the tile."
+  },
+  {
+   "fieldname": "lot_up_to_boxes",
+   "fieldtype": "Int",
+   "label": "Lots Up To (boxes)",
+   "depends_on": "eval:doc.applies_to=='series rule'",
+   "description": "The rule applies to lots of this many boxes or fewer. Empty: the rule does not look at the quantity."
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-16 00:00:00.000000",
+ "modified": "2026-12-16 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Warehouse",
  "name": "Bay Configuration",
  "naming_rule": "By fieldname",
  "owner": "Administrator",
  "permissions": [
-  {"role": "System Manager", "read": 1, "create": 1, "write": 1, "delete": 1, "email": 1, "export": 1, "print": 1, "report": 1, "share": 1},
-  {"role": "DMS Management", "read": 1, "create": 1, "write": 1, "delete": 1, "email": 1, "export": 1, "print": 1, "report": 1, "share": 1},
-  {"role": "DMS Warehouse", "read": 1, "create": 1, "write": 1, "email": 1, "print": 1, "report": 1, "share": 1},
-  {"role": "DMS Purchase", "read": 1},
-  {"role": "DMS Sales", "read": 1}
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "report": 1,
+   "share": 1
+  },
+  {
+   "role": "DMS Management",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "report": 1,
+   "share": 1
+  },
+  {
+   "role": "DMS Warehouse",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "email": 1,
+   "print": 1,
+   "report": 1,
+   "share": 1
+  },
+  {
+   "role": "DMS Purchase",
+   "read": 1
+  },
+  {
+   "role": "DMS Sales",
+   "read": 1
+  }
  ],
  "sort_field": "modified",
  "sort_order": "DESC",

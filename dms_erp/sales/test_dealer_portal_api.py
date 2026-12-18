@@ -310,6 +310,13 @@ class TestDealerPortalApi(FrappeTestCase):
 		self.assertTrue(by_item[self.item]["damagedStock"])
 		self.assertFalse(by_item[self.hidden_item]["damagedStock"])
 
+	def test_raising_an_enquiry_on_an_item_that_does_not_exist_says_so_plainly(self):
+		with self.assertRaises(frappe.PermissionError) as refused:
+			dealer_portal_api.raise_inquiry(item="NO-SUCH-ITEM", qty=1)
+
+		self.assertEqual(str(refused.exception), "NO-SUCH-ITEM is not a valid item.")
+		self.assertNotIn("Row #", str(refused.exception))
+
 	def test_convert_to_order_rejects_an_unassigned_item(self):
 		inquiry = dealer_portal_api.raise_inquiry(item=self.hidden_item, qty=5)
 		with self.assertRaises(frappe.PermissionError):
@@ -359,6 +366,56 @@ class TestDealerPortalApi(FrappeTestCase):
 		self.assertNotIn(staff_draft["id"], [row["id"] for row in dealer_portal_api.list_my_orders()["items"]])
 		with self.assertRaises(frappe.PermissionError):
 			dealer_portal_api.get_my_order(staff_draft["id"])
+
+	def test_a_dealer_can_withdraw_their_draft_request_and_send_the_enquiry_again(self):
+		inquiry = dealer_portal_api.raise_inquiry(item=self.item, qty=10)
+		order = dealer_portal_api.convert_to_order(inquiry=inquiry["id"], expected_dispatch=add_days(today(), 7), customer_po="PO-WITHDRAW")
+
+		# A dev bench that rolls tests back reuses order numbers, and an earlier order of the same number may
+		# have left an approval pointing at it; a real draft never has one, and it would block the delete.
+		frappe.db.delete("Approval Request", {"reference_doctype": "Sales Order", "reference_name": order["id"]})
+		result = dealer_portal_api.cancel_my_order(order["id"], "changed my mind")
+
+		self.assertTrue(result["cancelled"])
+		self.assertEqual(result["order"]["stage"], "Cancelled")
+		self.assertFalse(frappe.db.exists("Sales Order", order["id"]))
+		self.assertNotIn(order["id"], [row["id"] for row in dealer_portal_api.list_my_orders()["items"]])
+		frappe.set_user("Administrator")
+		self.assertIsNone(inquiry_api.get_inquiry(inquiry["id"])["linkedSalesOrder"])
+		self.assertTrue(frappe.db.exists("Comment", {"reference_doctype": "Inquiry", "reference_name": inquiry["id"], "content": ["like", "%withdrew%"]}))
+		frappe.set_user(self.dealer_user)
+		# The enquiry is free again: the one-draft-per-enquiry rule no longer blocks a new request.
+		again = dealer_portal_api.convert_to_order(inquiry=inquiry["id"], expected_dispatch=add_days(today(), 7), customer_po="PO-WITHDRAW-2")
+		self.assertEqual(again["stage"], "Draft")
+
+	def test_a_dealer_cannot_cancel_a_draft_staff_are_preparing(self):
+		frappe.set_user("Administrator")
+		staff_draft = order_api.create_order(
+			dealer=self.dealer,
+			lines=[{"item": self.item, "qty": 1}],
+			expected_dispatch=add_days(today(), 5),
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+			save_as_draft=True,
+		)
+		frappe.set_user(self.dealer_user)
+		with self.assertRaises(frappe.PermissionError):
+			dealer_portal_api.cancel_my_order(staff_draft["id"])
+		self.assertTrue(frappe.db.exists("Sales Order", staff_draft["id"]))
+
+	def test_a_dealer_can_cancel_a_confirmed_order_inside_the_window(self):
+		frappe.set_user("Administrator")
+		confirmed = order_api.create_order(
+			dealer=self.dealer,
+			lines=[{"item": self.item, "qty": 1}],
+			expected_dispatch=add_days(today(), 5),
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+		)
+		frappe.set_user(self.dealer_user)
+		result = dealer_portal_api.cancel_my_order(confirmed["id"], "not needed")
+		self.assertTrue(result["cancelled"])
+		self.assertEqual(frappe.db.get_value("Sales Order", confirmed["id"], "custom_fulfillment_stage"), "Cancelled")
 
 	def test_convert_to_order_rejects_an_inquiry_that_belongs_to_another_dealer(self):
 		frappe.set_user(self.other_dealer_user)

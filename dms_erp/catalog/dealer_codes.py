@@ -83,6 +83,11 @@ def shown() -> bool:
 	return bool(frappe.utils.cint(frappe.db.get_single_value("DMS Sales Settings", "show_dealer_item_code")))
 
 
+def dealer_code_shown() -> bool:
+	"""`shown`, under the name print formats call it by."""
+	return shown()
+
+
 def apply_visibility(show: bool):
 	"""Show or hide the "Customer's Item Code" column on every sales line in ERP Desk."""
 	for doctype in LINE_DOCTYPES:

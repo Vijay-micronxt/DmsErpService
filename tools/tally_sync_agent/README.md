@@ -148,6 +148,18 @@ what they say, so what moves, when and in which direction is changed in the ERP,
 | Tally last seen | | When the program on the Tally PC last checked in: "Tally is not connected" (red) when it has not for 5 minutes. |
 | Two result sections + Tally Sync Log | | Every voucher / document: Success, Failed, Not placed or Skipped, with the reason, the ERP document and the Tally voucher. One row per voucher, updated on each try, so a voucher that cannot be placed does not bury the log; a later success replaces the failure. Successes and skips are cleared after 90 days, failures stay until fixed. |
 
+**Items are matched by Tally's item id first, then by name.** The migration stored each stock item's id on the ERP
+Item (`tally_guid`), and Tally keeps it through a rename, so an item renamed in Tally ("... 02 Pcs" to
+"... 02 Pcs (PDC)") stays one item with one stock figure; the ERP keeps its own name. The agent sends the id with
+every stock line, so both the server and `agent.py` must be new enough; with an old one, matching is by name. When the id matches nothing, the name is compared ignoring capitals and runs of spaces (a name two ERP items share is never guessed), and
+the id is then saved on that Item for next time. An item
+the ERP creates from a purchase keeps the id too. Sending ERP documents **to** Tally still uses the ERP's name, so a
+renamed item fails there until the names are made the same.
+
+**A different unit name.** A voucher quantity in a unit that is neither the item's stock unit nor its piece unit is
+read only when that unit is listed on the Item (Inventory > Units of Measure), by the conversion entered there -- for
+example `Pack` = 1 on an item Tally counts in packs and the ERP in boxes. Otherwise the voucher is "not placed".
+
 **Already there? Then it is not made or sent again.** The same transaction must never exist twice, whichever
 road it takes:
 
@@ -267,6 +279,19 @@ then start importing. Run it again whenever Tally gets new customers, suppliers 
 a master the ERP lacks is not made and waits as "not placed".
 
 On Pacific's migrated data (1,123 ledgers, 4,337 stock items, 229 godowns) it reports nothing missing.
+
+### Items the ERP lacks: `--export-items`
+
+```
+python agent.py --config config.ini --export-items --out items_out
+```
+
+Read-only. Reads every Tally stock item (group, unit, HSN, IGST rate, id), asks the ERP which it lacks (matching by Tally id
+first, then name) and writes `new_items_from_tally.csv` and `new_item_groups_from_tally.csv` to the folder. Import the groups
+first (Data Import > Item Group > Insert), then the items (Data Import > Item > Insert New Records) with
+"Validate HSN/SAC Code" in GST Settings switched off for the import and on again after. Items are written like the migrated
+ones: stock in Box, batch-tracked, a Tally "Pack of N peices" is one Box with a Pack unit row, and an item without a 6- or 8-digit
+HSN is purchase-only until one is added. Needs a server with `missing_item_groups` (otherwise every group is listed).
 
 ### What window to import, and when (config.ini)
 

@@ -50,9 +50,9 @@ def _load(value) -> list:
 
 
 @frappe.whitelist(methods=["POST"])
-def check_tally_masters(ledgers=None, stock_items=None, godowns=None, company: str | None = None):
+def check_tally_masters(ledgers=None, stock_items=None, godowns=None, company: str | None = None, stock_item_guids=None):
 	"""ledgers: [{"name", "kind"}] with kind one of customer, supplier, bank, cash, tax, roundoff, account;
-	stock_items: [name]; godowns: [name]. Returns what is missing or wrongly typed, and the setup the
+	stock_items: [name]; stock_item_guids: {name: Tally id}, so an item renamed in Tally is not reported; godowns: [name]. Returns what is missing or wrongly typed, and the setup the
 	import relies on."""
 	frappe.only_for(SYNC_ROLES)
 	ledgers, stock_items, godowns = _load(ledgers), _load(stock_items), _load(godowns)
@@ -105,8 +105,12 @@ def check_tally_masters(ledgers=None, stock_items=None, godowns=None, company: s
 		wrong["ledger whose name is a GROUP account here, with no \"(Ledger)\" leaf to post to"] = sorted(group_no_leaf)
 
 	# stock items and godowns
-	items = {_key(n) for n in frappe.get_all("Item", pluck="name")}
-	tally_up("stockItems", stock_items, {n for n in stock_items if _key(n) not in items})
+	items = {V.item_key(n) for n in frappe.get_all("Item", pluck="name")}
+	if isinstance(stock_item_guids, str):
+		stock_item_guids = json.loads(stock_item_guids)
+	guids = stock_item_guids or {}
+	renamed = V.items_by_guid(guids.values())
+	tally_up("stockItems", stock_items, {n for n in stock_items if V.item_key(n) not in items and guids.get(n) not in renamed})
 	cache: dict = {}
 	tally_up("godowns", godowns, {g for g in godowns if not V.resolve_warehouse(V._clean(g), company, cache)})
 
@@ -118,6 +122,13 @@ def check_tally_masters(ledgers=None, stock_items=None, godowns=None, company: s
 		"missingTotal": {k: len(v) for k, v in missing.items()},
 		"wrong": {k: sorted(v)[:LIST_CAP] for k, v in wrong.items()},
 	}
+
+
+@frappe.whitelist(methods=["POST"])
+def missing_item_groups(groups=None):
+	"""Which of these Item Groups the ERP does not have, so the agent's item export lists only those to create."""
+	frappe.only_for(SYNC_ROLES)
+	return sorted(g for g in _load(groups) if g and not frappe.db.exists("Item Group", g))
 
 
 def _setup(company: str) -> list[dict]:
