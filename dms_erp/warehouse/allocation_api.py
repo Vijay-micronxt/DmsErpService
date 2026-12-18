@@ -34,6 +34,7 @@ import frappe
 from frappe import _
 from frappe.utils import today
 
+from dms_erp.catalog.box_qty import qty_text
 from dms_erp.catalog.utils import (
 	item_pieces_per_box,
 	item_sqft_per_box,
@@ -44,7 +45,13 @@ from dms_erp.pagination import clamp
 from dms_erp.purchase.rates import suggested_rate
 from dms_erp.qr_utils import qr_data_uri
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
-from dms_erp.warehouse.utils import default_company, ensure_batch, get_bay, list_stock_lots, validate_allocation
+from dms_erp.warehouse.utils import (
+	default_company,
+	ensure_batch,
+	get_bay,
+	list_stock_lots,
+	validate_allocation,
+)
 
 
 def _assert_can_allocate():
@@ -588,7 +595,7 @@ def render_box_stickers_html(allocation: str, copies_per_box: int = 1) -> str:
 		<div class="row"><span class="k">Batch:</span> {_esc(s['batchNumber'] or '')}</div>
 		<div class="row"><span class="k">DOM:</span> {_esc(str(dom) if dom else '—')}</div>
 		<div class="row"><span class="k">Weight:</span> {weight_label}</div>
-		<div class="row"><span class="k">Bay:</span> {_esc(s.get('bayCode') or '')} &middot; <span class="k">Boxes:</span> {_esc(str(s.get('qty') or '—'))}</div>
+		<div class="row"><span class="k">Bay:</span> {_esc(s.get('bayCode') or '')} &middot; <span class="k">Boxes:</span> {_esc(qty_text(s['itemCode'], s['qty']) if s.get('qty') else '—')}</div>
 		<div class="row"><span class="k">PR:</span> {_esc(s.get('purchaseReceipt') or '—')} &middot; {_esc(s.get('supplier') or '—')}</div>
 	</div>
 </div>"""
@@ -623,7 +630,7 @@ def resolve_scan(code: str):
 	lots = [l for l in list_stock_lots() if l["itemCode"].upper() == upper or l["batchNumber"].upper() == upper]
 	if lots:
 		lot = lots[0]
-		return {"ok": True, "kind": "item", "lot": lot, "message": f"{lot['itemCode']} · {lot['batchNumber']} — {lot['boxes']} boxes in {lot['bayId']}"}
+		return {"ok": True, "kind": "item", "lot": lot, "message": f"{lot['itemCode']} · {lot['batchNumber']} — {qty_text(lot['itemCode'], lot['boxes'])} in {lot['bayId']}"}
 
 	return {"ok": False, "kind": "unknown", "message": f'No match for "{code}".'}
 
@@ -647,7 +654,7 @@ def _resolve_lot(item_code: str, batch: str, bay_code: str | None):
 	if not lots:
 		return {"ok": False, "kind": "unknown", "message": f"No stock found for {item_code} · {batch}."}
 	lot = lots[0]
-	return {"ok": True, "kind": "item", "lot": lot, "message": f"{lot['itemCode']} · {lot['batchNumber']} — {lot['boxes']} boxes in {lot['bayId']}"}
+	return {"ok": True, "kind": "item", "lot": lot, "message": f"{lot['itemCode']} · {lot['batchNumber']} — {qty_text(lot['itemCode'], lot['boxes'])} in {lot['bayId']}"}
 
 
 @frappe.whitelist(methods=["POST"])

@@ -5,8 +5,14 @@ Why a master and not constants: the client's bays come in a few fixed heights (7
 list. Each is a row the client can change, and everything that decides "does this item go in this bay" reads it
 from here. A bay with no configuration has no size rule, as before (damage, display and so on).
 
+A "series rule" row is not about one kind of bay: it says which bay series (the letters of the bay code) a
+lot may go to at all, by tile size or by lot size. The client's two: tiles under 3 ft, and lots of 50 boxes
+or fewer, go to C and D only.
+
 A main bay finds its configuration from the bay's own pick, else from its height (within 25 mm, a bay is
 measured, not exact). A buffer bay takes its own pick, else the first buffer configuration."""
+
+import re
 
 import frappe
 from frappe.utils import flt
@@ -35,9 +41,51 @@ DEFAULT_CONFIGS = [
 ]
 
 
+# (name, tiles under mm, lots up to boxes, series).
+DEFAULT_SERIES_RULES = [
+	("Small tiles (under 3 ft)", 914, None, "C, D"),
+	("Small lots (50 boxes or fewer)", None, 50, "C, D"),
+]
+
+
+def create_default_series_rules():
+	"""Seeded once, by the patch or on an empty site, not on every migrate: a client who deletes a rule
+	means it."""
+	if frappe.db.count("Bay Configuration", {"applies_to": "series rule"}):
+		return
+	for name, tiles_under, lot_up_to, series in DEFAULT_SERIES_RULES:
+		frappe.get_doc(
+			{
+				"doctype": "Bay Configuration",
+				"config_name": name,
+				"applies_to": "series rule",
+				"tiles_under_mm": tiles_under,
+				"lot_up_to_boxes": lot_up_to,
+				"series": series,
+			}
+		).insert(ignore_permissions=True)
+
+
+def series_required(configs: list[dict], dims: tuple[float, float] | None, qty: float) -> tuple[set[str], bool]:
+	"""(the only bay series this lot may go to, whether it is there as a small tile). An empty set means no
+	rule applies. A small tile is kept flat, so the caller does not hold a stand bay's size list against it."""
+	series: set[str] = set()
+	small_tile = False
+	for c in configs:
+		if c["applies_to"] != "series rule":
+			continue
+		by_tile = bool(dims) and flt(c.get("tiles_under_mm")) > 0 and max(dims) < flt(c["tiles_under_mm"])
+		by_lot = flt(c.get("lot_up_to_boxes")) > 0 and qty <= flt(c["lot_up_to_boxes"])
+		if by_tile or by_lot:
+			series.update(s for s in re.split(r"[\s,]+", (c.get("series") or "").upper()) if s)
+			small_tile = small_tile or by_tile
+	return series, small_tile
+
+
 def create_default_bay_configs():
 	if frappe.db.count("Bay Configuration"):
 		return
+	create_default_series_rules()
 	for name, applies_to, height, highest, by_height, extra, sizes in DEFAULT_CONFIGS:
 		frappe.get_doc(
 			{
@@ -57,7 +105,7 @@ def load_configs() -> list[dict]:
 	"""Every configuration with its sizes, read once per request by the callers that loop over bays."""
 	rows = frappe.get_all(
 		"Bay Configuration",
-		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "notes"],
+		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "series", "tiles_under_mm", "lot_up_to_boxes", "notes"],
 		order_by="creation asc",
 	)
 	sizes: dict[str, list] = {}
@@ -70,7 +118,7 @@ def config_for_bay(bay, configs: list[dict] | None = None) -> dict | None:
 	configs = load_configs() if configs is None else configs
 	picked = bay.get("custom_bay_config")
 	if picked:
-		return next((c for c in configs if c["name"] == picked), None)
+		return next((c for c in configs if c["name"] == picked and c["applies_to"] != "series rule"), None)
 	bay_type = bay.get("custom_bay_type")
 	if bay_type == "buffer":
 		return next((c for c in configs if c["applies_to"] == "buffer"), None)

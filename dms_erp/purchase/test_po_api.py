@@ -109,7 +109,7 @@ class TestPoApi(FrappeTestCase):
 	def _ready_alerts(self, user, po_name):
 		return frappe.get_all(
 			"Notification Log",
-			filters={"for_user": user, "document_type": "Purchase Order", "document_name": po_name, "subject": ["like", "%boxes ready%"]},
+			filters={"for_user": user, "document_type": "Purchase Order", "document_name": po_name, "subject": ["like", "% ready"]},
 			pluck="subject",
 		)
 
@@ -126,7 +126,7 @@ class TestPoApi(FrappeTestCase):
 			alerts = self._ready_alerts(user, po["id"])
 			self.assertEqual(len(alerts), 1, user)
 			self.assertIn(po["id"], alerts[0])
-			self.assertIn("120 boxes ready", alerts[0])
+			self.assertIn("120 Box ready", alerts[0])
 			self.assertIn(self.supplier, alerts[0])
 		self.assertEqual(self._ready_alerts(sales, po["id"]), [])
 		# whoever typed it does not tell themselves

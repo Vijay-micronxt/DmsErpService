@@ -5,6 +5,12 @@ from frappe.model.document import Document
 
 class BayConfiguration(Document):
 	def validate(self):
+		if self.applies_to == "series rule":
+			if not (self.series or "").strip():
+				frappe.throw(_("A series rule needs the bay series it allows, for example C, D."))
+			if (self.tiles_under_mm or 0) <= 0 and (self.lot_up_to_boxes or 0) <= 0:
+				frappe.throw(_("A series rule needs a tile size or a lot size to apply to."))
+			return
 		seen = set()
 		for row in self.sizes or []:
 			if (row.width_mm or 0) <= 0 or (row.height_mm or 0) <= 0:

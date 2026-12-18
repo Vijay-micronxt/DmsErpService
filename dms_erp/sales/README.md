@@ -391,6 +391,10 @@ Pick Tasks; everyone reads.
   dealer sees their own draft (Orders list, order page: "Awaiting confirmation"), never one staff are preparing:
   `_is_dealer_draft` is true only for a draft whose Inquiry points back at it via `linked_sales_order`, which `convert_to_order`
   sets. The order's owner reads Administrator (`_run_as_system`), so ownership cannot mark a dealer draft.
+  **Withdrawing a draft (18 Dec 2026).** `cancel_my_order` on a dealer's own draft deletes it (`_withdraw_dealer_draft`) and
+  frees the enquiry, instead of marking it Cancelled: a draft left behind kept blocking the enquiry ("already sent an order"),
+  and saving it as the dealer failed with a blank permission error (ERPNext re-reads Item, which the dealer role cannot). A draft
+  staff are preparing is refused. A confirmed order still goes to Cancelled in place, or to Approvals after 24 hours.
 - **Dealer roles per phone number (24 Nov 2026)** (`dealer_roles.py`) — a dealer has several people, so the role sits on the
   number: `Customer.custom_phone_role` (main) and `Dealer Phone.role` (extras), Dealer Accounts or Dealer Sales. Each number
   signs in as its OWN portal User (`auth.dealer_api._dealer_portal_user(dealer, phone)`, `User.custom_dealer_phone`); the main
@@ -472,7 +476,12 @@ rows at it so GST is charged on goods plus freight.
 - Quotations saved before this carry freight outside their totals. An order made from one adds the
   charge and its GST.
 
-## ERP Desk
+## ERP Desk
+**A delivery note made with ERPNext's own Create button (18 Dec 2026)** is refused on an order that is not yet Dispatched
+(`order_api.guard_native_delivery_note`, a `before_submit` hook): it skipped the advance and picking checks and left the staff app's
+stage at Confirmed. Dispatch on the order (the button `public/js/dms_order_actions.js` adds) posts the same note with those rules;
+`flags.dms_prevalidated` marks that path. A second note on an order already Dispatched, and returns, pass.
+
 
 Sales Order has buttons for the fulfilment steps, advance confirmation, dispatch date and dealer PO
 (`public/js/dms_order_actions.js`), and the list can make one invoice for several orders. Dealer Purchase

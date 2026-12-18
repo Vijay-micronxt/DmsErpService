@@ -5,7 +5,15 @@
  "engine": "InnoDB",
  "field_order": [
   "small_lot_boxes",
-  "buffer_max_tile_mm"
+  "buffer_max_tile_mm",
+  "placement_section",
+  "interlock_below_mm",
+  "stand_from_mm",
+  "flat_stack_boxes",
+  "interlock_stack_boxes",
+  "interlock_max_height_mm",
+  "flat_exceptions",
+  "interlock_per_tier"
  ],
  "fields": [
   {
@@ -21,12 +29,62 @@
    "fieldtype": "Int",
    "label": "Buffer Bay Tile Limit (mm)",
    "description": "A buffer bay only takes tiles whose longest side is under this (1219 mm = 4 ft), and only small lots. Left empty or zero, 1219.2 is used."
+  },
+  {
+   "fieldname": "placement_section",
+   "fieldtype": "Section Break",
+   "label": "Where a Tile Goes, by Its Height"
+  },
+  {
+   "fieldname": "interlock_below_mm",
+   "fieldtype": "Int",
+   "label": "Interlock Tiles Under (mm)",
+   "default": "610",
+   "description": "Tiles whose longest side is under this are interlocked, standing on edge."
+  },
+  {
+   "fieldname": "stand_from_mm",
+   "fieldtype": "Int",
+   "label": "Stand Only From (mm)",
+   "default": "1829",
+   "description": "Tiles this tall or taller are only kept in a stand bay."
+  },
+  {
+   "fieldname": "flat_stack_boxes",
+   "fieldtype": "Int",
+   "label": "Most Boxes in a Flat Stack",
+   "default": "50"
+  },
+  {
+   "fieldname": "interlock_stack_boxes",
+   "fieldtype": "Int",
+   "label": "Most Boxes in an Interlocked Stack",
+   "default": "30"
+  },
+  {
+   "fieldname": "interlock_max_height_mm",
+   "fieldtype": "Int",
+   "label": "Highest Interlocked Pile (mm)",
+   "default": "2134"
+  },
+  {
+   "fieldname": "flat_exceptions",
+   "fieldtype": "Small Text",
+   "label": "Sizes Kept Flat With Their Own Limit",
+   "default": "200x1400=30\n200x1200=30\n150x900=30\n398x800=50",
+   "description": "One per line: width x height = most boxes in a stack."
+  },
+  {
+   "fieldname": "interlock_per_tier",
+   "fieldtype": "Small Text",
+   "label": "Boxes in One Interlocked Tier",
+   "description": "One per line: width x height = boxes in a tier, as counted at the warehouse. Empty: no tiers are stated."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-15 00:00:00.000000",
+ "modified": "2026-12-16 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Warehouse",
  "name": "DMS Warehouse Settings",

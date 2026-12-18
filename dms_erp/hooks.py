@@ -41,6 +41,9 @@ doctype_js = {
 }
 extend_bootinfo = "dms_erp.catalog.box_qty.add_to_bootinfo"
 
+# Print formats show a quantity as boxes and pieces ("5 Box 8 pcs"), not 5.888889.
+jinja = {"methods": ["dms_erp.catalog.box_qty.qty_text", "dms_erp.catalog.dealer_codes.dealer_code_shown"]}
+
 before_request = ["dms_erp.auth.middleware.authenticate_request"]
 
 # whats91's "Dealer Portal" Flow already has these bare (dot-free) names baked into
@@ -93,6 +96,8 @@ doc_events = {
 		"on_cancel": "dms_erp.sales.tally_sync.on_cancel",
 	},
 	"Delivery Note": {
+		# Not ERPNext's own Create button on an order: see sales.order_api.guard_native_delivery_note.
+		"before_submit": "dms_erp.sales.order_api.guard_native_delivery_note",
 		"on_submit": "dms_erp.warehouse.tally_push.on_submit",
 		"on_update_after_submit": "dms_erp.warehouse.tally_push.on_update_after_submit",
 		"on_cancel": "dms_erp.warehouse.tally_push.on_cancel",

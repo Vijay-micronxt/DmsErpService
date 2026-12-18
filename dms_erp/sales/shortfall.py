@@ -5,6 +5,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt, now_datetime
 
+from dms_erp.catalog.box_qty import qty_text
+
 NOTIFY_ROLES = ["DMS Purchase"]
 
 
@@ -19,7 +21,7 @@ def notify_purchase(inquiry: str, short_rows: list[dict]):
 		dealer = frappe.db.get_value("Inquiry", inquiry, "dealer")
 		dealer_name = frappe.db.get_value("Customer", dealer, "customer_name") or dealer
 		parts = [
-			_("{0}: {1} of {2} boxes to check").format(r["item"], f"{flt(r['asked']) - flt(r['available']):g}", f"{flt(r['asked']):g}")
+			_("{0}: {1} of {2} to check").format(r["item"], qty_text(r["item"], flt(r["asked"]) - flt(r["available"])), qty_text(r["item"], r["asked"]))
 			for r in short_rows
 		]
 		subject = _("Check with factory: {0} ({1}) short on {2} item(s)").format(inquiry, dealer_name, len(short_rows))

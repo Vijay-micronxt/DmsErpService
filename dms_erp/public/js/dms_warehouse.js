@@ -119,9 +119,15 @@ frappe.provide("dms_erp.warehouse");
 			const used = {};
 			for (const row of rows) if (row.bay) used[row.bay] = (used[row.bay] || 0) + (Number(row.qty) || 0);
 			const unplaced = [];
+			const how = [];
 			for (const row of open) {
-				const found = await wh.read("stock_api.suggest_bays", { category: await group_of(row.item), qty: row.qty });
-				const fit = [...found.main, ...found.buffer].find((s) => s.free - (used[s.bay.id] || 0) >= row.qty);
+				const found = await wh.read("stock_api.suggest_bays", { category: await group_of(row.item), qty: row.qty, item: row.item });
+				// The split is in put-away order (C and D first for a small lot of large tiles); take its first
+				// bay that holds the whole row, else any suggested bay that does.
+				const fits = (s) => (s.bay.freeBoxes ?? s.free) - (used[s.bay.id] || 0) >= row.qty;
+				const planned = found.split.find((s) => s.qty >= row.qty && fits(s));
+				if (planned?.placement) how.push(`${esc(row.item)} in ${esc(planned.bay.code)}: ${esc(planned.placement.text)}`);
+				const fit = planned || [...found.main, ...found.buffer].find(fits);
 				if (!fit) {
 					unplaced.push(esc(row.item));
 					continue;
@@ -130,6 +136,7 @@ frappe.provide("dms_erp.warehouse");
 				used[fit.bay.id] = (used[fit.bay.id] || 0) + row.qty;
 			}
 			redraw();
+			if (how.length) frappe.msgprint({ title: __("How to keep them"), message: how.join("<br>") });
 			if (unplaced.length) frappe.msgprint(__("No single bay has room for: {0}. Split it over two rows.", [unplaced.join(", ")]));
 		}
 
@@ -167,7 +174,7 @@ frappe.provide("dms_erp.warehouse");
 			const warnings = [];
 			for (const row of placed) {
 				const category = await group_of(row.item);
-				const issues = await wh.read("stock_api.validate_allocation", { bay: codes[row.bay], qty: row.qty, category });
+				const issues = await wh.read("stock_api.validate_allocation", { bay: codes[row.bay], qty: row.qty, category, item: row.item });
 				warnings.push(...issues.filter((i) => i.level === "warning").map((i) => esc(i.message)));
 			}
 			const send = async () => {

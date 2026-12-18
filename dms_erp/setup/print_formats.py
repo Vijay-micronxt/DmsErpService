@@ -10,6 +10,7 @@ overwrite that.
 """
 
 import frappe
+from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 
 _ITEM_TABLE_CSS = """
 	.pacific-print table { width: 100%; border-collapse: collapse; margin-top: 12px; }
@@ -45,7 +46,7 @@ PRINT_FORMATS = {
 			"<tbody>"
 			"{% for row in doc.items %}"
 			"<tr><td>{{ loop.index }}</td><td>{{ row.item_code }}</td><td>{{ row.item_name }}</td>"
-			"<td class='text-right'>{{ row.qty }} {{ row.uom }}</td>"
+			"<td class='text-right'>{{ qty_text(row.item_code, row.qty, row.uom) }}</td>"
 			"<td class='text-right'>{{ frappe.utils.fmt_money(row.rate, currency=doc.currency) }}</td>"
 			"<td class='text-right'>{{ frappe.utils.fmt_money(row.amount, currency=doc.currency) }}</td></tr>"
 			"{% endfor %}"
@@ -81,7 +82,7 @@ PRINT_FORMATS = {
 			"<tbody>"
 			"{% for row in doc.items %}"
 			"<tr><td>{{ loop.index }}</td><td>{{ row.item_code }}</td><td>{{ row.item_name }}</td>"
-			"<td class='text-right'>{{ row.qty }} {{ row.uom }}</td>"
+			"<td class='text-right'>{{ qty_text(row.item_code, row.qty, row.uom) }}</td>"
 			"<td class='text-right'>{{ frappe.utils.fmt_money(row.rate, currency=doc.currency) }}</td>"
 			"<td class='text-right'>{{ frappe.utils.fmt_money(row.amount, currency=doc.currency) }}</td></tr>"
 			"{% endfor %}"
@@ -131,6 +132,101 @@ PRINT_FORMATS = {
 }
 
 
+def _items_table(extra_head: str = "", extra_cells: str = "", cols: int = 5) -> str:
+	"""The item table every Pacific format shares: quantity as boxes and pieces (qty_text), the dealer's own
+	code under the name when the line carries one."""
+	return (
+		"<table><thead><tr><th>#</th><th>Item Code</th><th>Item Name</th>" + extra_head +
+		"<th class='text-right'>Qty</th><th class='text-right'>Rate</th><th class='text-right'>Amount</th></tr></thead>"
+		"<tbody>{% for row in doc.items %}"
+		"<tr><td>{{ loop.index }}</td><td>{{ row.item_code }}</td>"
+		"<td>{{ row.item_name }}{% if row.customer_item_code and dealer_code_shown() %}<br><small>Dealer code {{ row.customer_item_code }}</small>{% endif %}</td>"
+		+ extra_cells +
+		"<td class='text-right'>{{ qty_text(row.item_code, row.qty, row.uom) }}</td>"
+		"<td class='text-right'>{{ frappe.utils.fmt_money(row.rate, currency=doc.currency) }}</td>"
+		"<td class='text-right'>{{ frappe.utils.fmt_money(row.amount, currency=doc.currency) }}</td></tr>"
+		"{% endfor %}</tbody>"
+		"<tfoot>"
+		"{% for tax in doc.taxes %}<tr><td colspan='" + str(cols) + "' class='text-right'>{{ tax.description }}</td>"
+		"<td class='text-right'>{{ frappe.utils.fmt_money(tax.tax_amount, currency=doc.currency) }}</td></tr>{% endfor %}"
+		"<tr><td colspan='" + str(cols) + "' class='text-right'><b>Grand Total</b></td>"
+		"<td class='text-right'><b>{{ frappe.utils.fmt_money(doc.rounded_total or doc.grand_total, currency=doc.currency) }}</b></td></tr>"
+		"</tfoot></table>"
+		"{% if doc.in_words %}<p><b>In words:</b> {{ doc.in_words }}</p>{% endif %}"
+	)
+
+
+def _header(title: str, meta_rows: str, right_rows: str) -> str:
+	return (
+		"<div class='pacific-print'><div class='header'>"
+		"<div><div class='title'>" + title + "</div><table class='meta'>" + meta_rows + "</table></div>"
+		"<div><table class='meta'>" + right_rows + "</table></div></div>"
+	)
+
+
+PRINT_FORMATS.update(
+	{
+		"Pacific Quotation": {
+			"doc_type": "Quotation",
+			"module": "Selling",
+			"make_default": True,
+			"html": (
+				_header(
+					"Quotation",
+					"<tr><td>Quotation No.</td><td>{{ doc.name }}</td></tr>"
+					"<tr><td>Date</td><td>{{ frappe.utils.formatdate(doc.transaction_date) }}</td></tr>"
+					"<tr><td>Valid Till</td><td>{{ frappe.utils.formatdate(doc.valid_till) }}</td></tr>"
+					"<tr><td>Dealer</td><td>{{ doc.customer_name or doc.party_name }}</td></tr>",
+					"<tr><td>Company</td><td>{{ doc.company }}</td></tr>",
+				)
+				+ _items_table()
+				+ "{% if doc.terms %}<p><b>Terms:</b> {{ doc.terms }}</p>{% endif %}</div>"
+			),
+		},
+		"Pacific Delivery Note": {
+			"doc_type": "Delivery Note",
+			"module": "Stock",
+			"make_default": True,
+			"html": (
+				_header(
+					"Delivery Note",
+					"<tr><td>Delivery Note No.</td><td>{{ doc.name }}</td></tr>"
+					"<tr><td>Date</td><td>{{ frappe.utils.formatdate(doc.posting_date) }}</td></tr>"
+					"<tr><td>Dealer</td><td>{{ doc.customer_name or doc.customer }}</td></tr>",
+					"<tr><td>Company</td><td>{{ doc.company }}</td></tr>"
+					"{% if doc.vehicle_no %}<tr><td>Vehicle</td><td>{{ doc.vehicle_no }}</td></tr>{% endif %}"
+					"{% if doc.lr_no %}<tr><td>LR No.</td><td>{{ doc.lr_no }}</td></tr>{% endif %}",
+				)
+				+ _items_table(extra_head="<th>Batch</th>", extra_cells="<td>{{ row.batch_no or '' }}</td>", cols=6)
+				+ "</div>"
+			),
+		},
+		# Offered, not made the default: the default tax invoice (India Compliance's GST Tax Invoice) is the
+		# client's legal layout; this one only repeats its figures with the quantity as boxes and pieces.
+		"Pacific Sales Invoice": {
+			"doc_type": "Sales Invoice",
+			"module": "Accounts",
+			"make_default": False,
+			"html": (
+				_header(
+					"Tax Invoice",
+					"<tr><td>Invoice No.</td><td>{{ doc.name }}</td></tr>"
+					"<tr><td>Date</td><td>{{ frappe.utils.formatdate(doc.posting_date) }}</td></tr>"
+					"<tr><td>Dealer</td><td>{{ doc.customer_name or doc.customer }}</td></tr>"
+					"{% if doc.billing_address_gstin %}<tr><td>Dealer GSTIN</td><td>{{ doc.billing_address_gstin }}</td></tr>{% endif %}",
+					"<tr><td>Company</td><td>{{ doc.company }}</td></tr>"
+					"{% if doc.company_gstin %}<tr><td>GSTIN</td><td>{{ doc.company_gstin }}</td></tr>{% endif %}"
+					"{% if doc.po_no %}<tr><td>PO No.</td><td>{{ doc.po_no }}</td></tr>{% endif %}"
+					"{% if doc.irn %}<tr><td>IRN</td><td>{{ doc.irn }}</td></tr>{% endif %}",
+				)
+				+ _items_table(extra_head="<th>HSN</th>", extra_cells="<td>{{ row.gst_hsn_code or '' }}</td>", cols=6)
+				+ "</div>"
+			),
+		},
+	}
+)
+
+
 def setup_print_formats():
 	for name, spec in PRINT_FORMATS.items():
 		if frappe.db.exists("Print Format", name):
@@ -155,3 +251,7 @@ def setup_print_formats():
 				"css": _ITEM_TABLE_CSS,
 			}
 		).insert(ignore_permissions=True)
+		if spec.get("make_default") and not frappe.get_meta(spec["doc_type"]).default_print_format:
+			# Only when the doctype has none, and only as the format is first created, so a default the
+			# client chose (or later changes in Customize Form) is never taken over.
+			make_property_setter(spec["doc_type"], None, "default_print_format", name, "Data", for_doctype=True)

@@ -7,6 +7,7 @@ Custom Fields on Stock Entry (see warehouse/setup.py).
 import frappe
 from frappe import _
 
+from dms_erp.catalog.box_qty import qty_text
 from dms_erp.catalog.utils import (
 	item_pieces_per_box,
 	item_sqft_per_box,
@@ -15,7 +16,12 @@ from dms_erp.catalog.utils import (
 )
 from dms_erp.pagination import clamp, date_range_filter
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
-from dms_erp.warehouse.utils import bay_occupancy, default_company, get_bay, list_stock_lots
+from dms_erp.warehouse.utils import (
+	bay_occupancy,
+	default_company,
+	get_bay,
+	list_stock_lots,
+)
 
 
 def _assert_can_transfer():
@@ -148,7 +154,7 @@ def transfer_stock(
 		l["boxes"] for l in list_stock_lots(bay=source_bay.name, item=item) if l["batchNumber"] == batch_no
 	)
 	if float(qty) > available:
-		frappe.throw(_("Only {0} boxes of this batch in {1}.").format(available, source_bay.custom_bay_code), frappe.ValidationError)
+		frappe.throw(_("Only {0} of this batch in {1}.").format(qty_text(item, available), source_bay.custom_bay_code), frappe.ValidationError)
 
 	free = bay_occupancy(dest_bay)["free"]
 	if float(qty) > free:

@@ -15,6 +15,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, flt, format_datetime, now_datetime, today
 
+from dms_erp.catalog.box_qty import qty_text
 from dms_erp.catalog.utils import is_reorderable, item_default_supplier
 from dms_erp.purchase.reorder_api import MISSED_DEMAND_STATUSES, _grouped_inquiry_qty
 
@@ -105,9 +106,9 @@ def _email(doc):
 		recipients=[address],
 		subject=_("Availability enquiry {0}: {1}").format(doc.name, item_name),
 		message=_(
-			"<p>Please let us know the availability of this item:</p><p><b>{0}</b><br>Quantity: {1} boxes</p>"
+			"<p>Please let us know the availability of this item:</p><p><b>{0}</b><br>Quantity: {1}</p>"
 			"<p>Is it ready stock, and if not, by when can it be ready?</p><p>Reference: {2}<br>{3}</p>"
-		).format(frappe.utils.escape_html(item_name), f"{flt(doc.qty_required):g}", doc.name, frappe.utils.escape_html(company)),
+		).format(frappe.utils.escape_html(item_name), qty_text(doc.item, doc.qty_required), doc.name, frappe.utils.escape_html(company)),
 		reference_doctype="Vendor Enquiry",
 		reference_name=doc.name,
 	)

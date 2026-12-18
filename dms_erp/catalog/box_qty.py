@@ -76,6 +76,13 @@ def total_text(lines, units: dict | None = None) -> str:
 	return " + ".join(parts)
 
 
+def qty_text(item: str, qty, uom: str | None = None) -> str:
+	"""One item's quantity as text: "5 Box 8 pcs". For messages and notifications, which would
+	otherwise print the stored fraction (5.888889) or cut it off with int(), losing the pieces."""
+	stock_uom, per_box = (frappe.get_cached_value("Item", item, ["stock_uom", "custom_pieces_per_box"]) or ("Box", 0))[:2]
+	return total_text([(item, qty)], {item: (uom or stock_uom, round(flt(per_box)))})
+
+
 def add_to_bootinfo(bootinfo):
 	"""Desk formats quantities while drawing them, so it needs the figures before the first screen."""
 	bootinfo.dms_pieces_per_box = pieces_per_box_map()

@@ -18,7 +18,11 @@ import frappe
 from frappe import _
 from frappe.utils import getdate, today
 
-from dms_erp.catalog.utils import item_images, item_weight_per_box_kg
+from dms_erp.catalog.utils import (
+	item_images,
+	item_pieces_per_box,
+	item_weight_per_box_kg,
+)
 from dms_erp.document_drafts import advance_of, apply_order_advances
 from dms_erp.pagination import clamp
 from dms_erp.sales.payment_terms import apply_terms, assert_may_choose, reset_schedule
@@ -205,6 +209,7 @@ def _invoice_detail(doc) -> dict:
 				"images": item_images(row.item_code),
 				"qty": row.qty,
 				"uom": row.uom,
+				"piecesPerBox": item_pieces_per_box(row.item_code),
 				"rate": row.rate,
 				"amount": row.amount,
 				"batchNo": row.get("batch_no"),

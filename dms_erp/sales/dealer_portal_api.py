@@ -428,6 +428,11 @@ def raise_inquiry(
 	checks it; see that function's own docstring for how it carries onto the
 	eventual order via convert_to_order."""
 	dealer = _current_dealer()
+	# Said here, as every other item endpoint of this module does: left to the Inquiry's own link check it
+	# reached the dealer as ERPNext's "Could not find Row #1: Item: ..." (an item pulled or renamed while
+	# their page was open, or a hand-made request).
+	if item not in set(browsable_catalog_for(dealer)):
+		frappe.throw(_("{0} is not a valid item.").format(item), frappe.PermissionError)
 	data = _create_inquiry(
 		dealer,
 		item,
@@ -1366,6 +1371,38 @@ def get_my_invoice(invoice: str) -> dict:
 	return dealer_roles.price_filtered(_invoice_detail(doc))
 
 
+def _withdraw_dealer_draft(doc, note: str | None) -> dict:
+	"""A dealer taking back an order request Pacific has not accepted yet. The draft is removed, not
+	marked Cancelled: it reserved no stock and posted nothing, and a draft left behind would keep
+	blocking the enquiry ("you have already sent an order for this enquiry") so the dealer could never
+	send it again. It runs as the system because saving or deleting a Sales Order reads Item and the
+	other ERPNext doctypes the dealer role deliberately cannot read (see _run_as_system) -- the reason
+	this used to fail with a blank permission error. The enquiry link and the PO record's link to the
+	draft are cleared first (a linked document cannot be deleted); the PO file itself stays, it is
+	shared with the enquiry. The enquiry gets a note, since the draft leaves no record of its own."""
+	order = _dealer_order(doc)
+	order["stage"] = "Cancelled"
+	inquiry = doc.get("custom_source_ref")
+
+	def remove():
+		frappe.db.set_value("Inquiry", inquiry, "linked_sales_order", None, update_modified=False)
+		for dealer_po in frappe.get_all("Dealer Purchase Order", {"sales_order": doc.name}, pluck="name"):
+			frappe.db.set_value("Dealer Purchase Order", dealer_po, "sales_order", None, update_modified=False)
+		frappe.delete_doc("Sales Order", doc.name, ignore_permissions=True)
+		frappe.get_doc(
+			{
+				"doctype": "Comment",
+				"comment_type": "Info",
+				"reference_doctype": "Inquiry",
+				"reference_name": inquiry,
+				"content": _("The dealer withdrew their order request {0}. {1}").format(doc.name, note or ""),
+			}
+		).insert(ignore_permissions=True)
+
+	_run_as_system(remove)
+	return {"cancelled": True, "approvalRequired": False, "order": order}
+
+
 @frappe.whitelist(methods=["POST"])
 def cancel_my_order(order: str, note: str | None = None) -> dict:
 	from frappe.utils import get_datetime, now_datetime, time_diff_in_hours
@@ -1377,6 +1414,12 @@ def cancel_my_order(order: str, note: str | None = None) -> dict:
 	doc = frappe.get_doc("Sales Order", order)
 	if doc.customer != dealer:
 		frappe.throw(_("Order {0} does not belong to you.").format(order), frappe.PermissionError)
+	if doc.docstatus == 0:
+		# A draft is either this dealer's own request (theirs to withdraw) or one staff are preparing
+		# (never theirs, same line get_my_order draws).
+		if not _is_dealer_draft(doc):
+			frappe.throw(_("Order {0} does not belong to you.").format(order), frappe.PermissionError)
+		return _withdraw_dealer_draft(doc, note)
 
 	stage = doc.custom_fulfillment_stage
 	if stage in ("Delivered", "Cancelled"):

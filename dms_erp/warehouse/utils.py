@@ -13,6 +13,7 @@ from dms_erp.warehouse.bay_config import (
 	config_allows,
 	config_for_bay,
 	load_configs,
+	series_required,
 	tile_dims,
 )
 from dms_erp.warehouse.units import size_label, units_of
@@ -734,6 +735,12 @@ def ensure_batch(item_code: str, batch_no: str, weight_per_box_kg: float | None 
 	return batch_no
 
 
+def bay_series(code: str | None) -> str:
+	"""The letters a bay code starts with when a number follows them: B6A is B; CP has none."""
+	match = re.match(r"([A-Z]+)-?\d", normalize_bay_code(code).upper())
+	return match.group(1) if match else ""
+
+
 def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | None = None) -> dict:
 	"""Candidate bays for a lot, plus `split`: the lot divided across them in the order it should be put away.
 
@@ -747,7 +754,14 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	  * A small lot goes to the bays ticked "Takes small lots" first (those that are buffer bays only if the
 	    item is short), then to a main bay if none of them has room.
 	  * A bigger lot goes to the best main bay (one that holds it all, else the roomiest), then other main bays.
+	  * Bay Configuration's series rules limit which bay series a lot may go to (small tiles and small lots:
+	    C and D only). Nothing else is offered, so boxes that don't fit there come back as unplaced.
+	  * A tile 6 ft or taller is offered stand bays only. Each part of the split says how to keep it
+	    (placement.py).
 	Damage and insurance-claim lots split across their own bays only."""
+	# Imported here: placement reads the small-lot limit from this module.
+	from dms_erp.warehouse import placement
+
 	wanted_types = ["damage"] if kind == "damage" else ["insurance_claim"] if kind == "claim" else ["main"]
 	limit = small_lot_limit()
 	small_lot = kind == "normal" and qty <= limit
@@ -768,6 +782,13 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 
 	configs = load_configs()
 	dims = tile_dims(item) if item else None
+	settings = placement.placement_settings()
+	# Only where the site has stand bays at all; one that has set none up has no stand rule to apply.
+	has_stands = any(c["applies_to"] == "stand" for c in configs)
+	flat_size = placement.keeps_flat(dims, settings)
+
+	# Damaged and claim stock goes to its own bays whatever its size or quantity.
+	only_series, small_tile = series_required(configs, dims, qty) if kind == "normal" else (set(), False)
 
 	def build(types=None, extra_filters=None):
 		filters = {"custom_bay_status": "active", "is_group": 0, **(extra_filters or {})}
@@ -777,7 +798,16 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 		for name in frappe.get_all("Warehouse", filters=filters, pluck="name"):
 			bay = frappe.get_doc("Warehouse", name)
 			# A bay only takes the tile sizes its configuration lists, and nothing above its highest tile.
-			if item and not config_allows(config_for_bay(bay, configs), dims)[0]:
+			config = config_for_bay(bay, configs)
+			if only_series and bay_series(bay.custom_bay_code) not in only_series:
+				continue
+			# A small tile, and one of the narrow flat tiles, is kept flat, so a stand bay's list of standing
+			# sizes does not keep it out.
+			flat_here = (small_tile or flat_size) and config and config["applies_to"] == "stand"
+			if item and not flat_here and not config_allows(config, dims)[0]:
+				continue
+			# Damaged and claim stock goes to its own bays whatever its size.
+			if kind == "normal" and has_stands and placement.needs_stand(dims, config, settings):
 				continue
 			row = serialize_bay(bay, item, configs)
 			free = row["freeBoxes"]
@@ -815,7 +845,9 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			continue
 		seen.add(bay_id)
 		take = min(remaining, entry["free"])
-		split.append({"bay": entry["bay"], "qty": take, "reason": reason})
+		bay_config = config_for_bay(get_bay(entry["bay"]["code"]), configs)
+		how = placement.plan(dims, take, bay_config, settings) if kind == "normal" else None
+		split.append({"bay": entry["bay"], "qty": take, "reason": reason, "placement": how})
 		remaining -= take
 
 	return {
@@ -843,9 +875,23 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 	issues = []
 
 	if item:
-		allowed, why = config_allows(config_for_bay(bay), tile_dims(item))
+		from dms_erp.warehouse import placement
+
+		configs = load_configs()
+		config, dims = config_for_bay(bay, configs), tile_dims(item)
+		only_series, small_tile = series_required(configs, dims, qty)
+		flat_here = config and config["applies_to"] == "stand" and (
+			(small_tile and bay_series(bay.custom_bay_code) in only_series) or placement.keeps_flat(dims)
+		)
+		allowed, why = (True, None) if flat_here else config_allows(config, dims)
+		if only_series and bay.custom_bay_type in ("main", "buffer") and bay_series(bay.custom_bay_code) not in only_series:
+			# A warning, not an error: an error would stop a receipt while the allowed series has no room.
+			issues.append({"level": "warning", "message": f"This lot belongs in {' or '.join(sorted(only_series))} bays only (Bay Configuration)."})
 		if not allowed:
 			issues.append({"level": "error", "message": why})
+		elif bay.custom_bay_type == "main" and placement.needs_stand(dims, config):
+			# A warning, not an error: a bay may simply not have been measured yet.
+			issues.append({"level": "warning", "message": f"{row['code']} is not set up as a stand bay, and a tile this tall is never kept flat."})
 
 	if bay.custom_bay_type == "blocked" or bay.custom_bay_status == "blocked":
 		issues.append({"level": "error", "message": f"{row['code']} is blocked — cannot store material."})
