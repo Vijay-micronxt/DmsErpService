@@ -126,6 +126,54 @@ class TestTallyMoney(FrappeTestCase):
 		party_row = next(r for r in doc.accounts if r.party)
 		self.assertEqual((party_row.party_type, party_row.party, party_row.debit_in_account_currency), ("Customer", CUSTOMER, 500))
 
+	def test_a_plain_journal_is_a_journal_entry_shaped_like_the_migrated_ones(self):
+		# Free sample discount: debit the expense, credit the dealer. The migration kept these as a plain
+		# "Journal Entry" with no cheque, the narration as the remark and the dealer as a party line.
+		v = _voucher("Journal", [_line("TM Water Expense", -13657), _line(CUSTOMER, 13657)])
+		out = self._run([v])
+		self.assertEqual(out["unplacedTotal"], 0, out["unplaced"])
+		doc = self._doc(out)
+		self.assertEqual((doc.doctype, doc.docstatus, doc.voucher_type), ("Journal Entry", 0, "Journal Entry"))
+		self.assertEqual((doc.cheque_no, doc.cheque_date), (None, None))
+		self.assertEqual((doc.tally_voucher_type, doc.tally_voucher_no, doc.posting_date.isoformat()), ("Journal", v["number"], "2026-08-25"))
+		self.assertTrue(doc.tally_guid.startswith("test-"))
+		self.assertIn("Being test money", doc.user_remark)
+		self.assertEqual((doc.total_debit, doc.total_credit), (13657, 13657))
+		rows = {(r.party or r.account): (r.debit_in_account_currency, r.credit_in_account_currency) for r in doc.accounts}
+		self.assertEqual(rows, {self.expense: (13657, 0), CUSTOMER: (0, 13657)})
+
+	def test_a_journal_that_touches_one_bank_line_and_one_dealer_is_still_not_a_payment_entry(self):
+		# Shaped exactly like a bank receipt, but Tally called it a Journal: a Payment Entry would pull in the
+		# dealer's open invoices and settle them, which an accountant's adjustment must never do.
+		doc = self._doc(self._run([_voucher("Journal", [_line(CUSTOMER, 700), _line("TM Bank", -700)])]))
+		self.assertEqual((doc.doctype, doc.voucher_type), ("Journal Entry", "Journal Entry"))
+		self.assertEqual(doc.cheque_no, None)
+
+	def test_a_journal_with_a_ledger_the_erp_lacks_is_reported_not_invented(self):
+		out = self._run([_voucher("Journal", [_line("TM Ledger That Does Not Exist", -50), _line(CUSTOMER, 50)])])
+		self.assertEqual((out["created"], out["unplacedTotal"]), ([], 1))
+		self.assertIn("TM Ledger That Does Not Exist", out["unplaced"][0]["reason"])
+
+	def test_a_journal_with_a_single_ledger_line_is_refused_with_the_reason(self):
+		out = self._run([_voucher("Journal", [_line(CUSTOMER, 50)])])
+		self.assertEqual(out["unplacedTotal"], 1)
+		self.assertIn("fewer than two ledger lines", out["unplaced"][0]["reason"])
+
+	def test_the_same_journal_pulled_twice_is_made_once(self):
+		v = _voucher("Journal", [_line("TM Water Expense", -90), _line(CUSTOMER, 90)])
+		first, again = self._run([v]), self._run([v])
+		self.assertEqual(len(first["created"]), 1)
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+
+	def test_a_journal_typed_in_by_hand_with_the_same_number_is_not_made_a_second_time(self):
+		# Entered into the ERP (or imported from Excel) with Tally's number but not its id.
+		v = _voucher("Journal", [_line("TM Water Expense", -75), _line(CUSTOMER, 75)])
+		first = self._doc(self._run([v]))
+		frappe.db.set_value("Journal Entry", first.name, "tally_guid", None, update_modified=False)
+		again = self._run([{**v, "guid": f"test-{uuid.uuid4()}"}])
+		self.assertEqual((again["created"], again["alreadyInErp"]), ([], 1))
+		self.assertEqual(again["matchedExisting"][0]["name"], first.name)
+
 	def test_a_receipt_split_over_two_dealers_is_a_journal_with_both(self):
 		other = make_dealer("TM Test Customer Two")
 		doc = self._doc(self._run([_voucher("Bank Receipt", [_line(CUSTOMER, 300), _line(other, 200), _line("TM Bank", -500)])]))

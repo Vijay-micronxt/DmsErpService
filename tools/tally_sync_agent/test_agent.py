@@ -206,6 +206,16 @@ class TestSendVouchers(unittest.TestCase):
 		self.assertEqual(self.tally.reads, [["g1", "g2"], ["g3", "g4"], ["g5"]])
 		self.assertEqual(self.sent, [["g1", "g2"], ["g3", "g4"], ["g5"]])
 
+	def test_types_are_sent_in_the_order_they_depend_on_each_other_whatever_their_dates(self):
+		# the money and the sale are dated before the purchase that makes the sale's batch
+		kinds = ["Bank Receipt", "Sales", "Credit Note", "Delivery Note", "Stock Journal", "Purchase", "Journal", "Purchase Order (Agst Dealer PO)"]
+		self.index[:] = [{"guid": f"o{i}", "type": k, "number": str(i), "date": f"202608{10 + i}", "cancelled": False, "optional": False} for i, k in enumerate(kinds)]
+		self.tally = FakeTally(self.index)
+		with mock.patch.object(agent, "tally_voucher_details", side_effect=self.tally.details):
+			agent.send_vouchers(self.cfg, types=kinds)
+		sent = [kinds[int(g[1:])] for batch in self.sent for g in batch]
+		self.assertEqual(sent, ["Purchase Order (Agst Dealer PO)", "Purchase", "Stock Journal", "Delivery Note", "Sales", "Credit Note", "Bank Receipt", "Journal"])
+
 	def test_the_window_start_is_passed_to_tally_and_also_applied_here(self):
 		with mock.patch.object(agent, "tally_voucher_index", side_effect=lambda cfg, since=None: self.index) as idx:
 			agent.send_vouchers(self.cfg, since="20260813", types=["Sales"])
@@ -534,6 +544,174 @@ class TestFetchSettings(unittest.TestCase):
 		for failure in (err, urllib.error.URLError("down"), OSError("reset")):
 			with mock.patch.object(agent, "erp_call", side_effect=failure):
 				self.assertIsNone(agent.fetch_settings(make_config()))
+
+
+class TestScheduledRunAndAnOutage(unittest.TestCase):
+	"""At 22:00 daily: whatever stops that run, it is not made up later; the next day's 22:00 does the work."""
+
+	def look(self, state, moment, pull=None, settings="default", run_now=None):
+		cfg = make_config()
+		if settings == "default":
+			settings = _settings(**({"import": {"runRequestedOn": run_now}} if run_now else {}))
+		pull = pull or mock.Mock(return_value="7 draft(s) made")
+		with (
+			mock.patch.object(agent, "fetch_settings", return_value=settings),
+			mock.patch.object(agent, "send_vouchers", pull),
+			mock.patch.object(agent, "report_progress"),
+			mock.patch.object(agent, "report_run") as report,
+		):
+			agent.service_tick(cfg, state, lambda: moment)
+		return pull, report
+
+	def test_it_runs_at_the_planned_time_once(self):
+		state = {}
+		self.look(state, DT(2026, 8, 20, 21, 0))
+		early, _ = self.look(state, DT(2026, 8, 20, 21, 59))
+		on_time, _ = self.look(state, DT(2026, 8, 20, 22, 0, 30))
+		again, _ = self.look(state, DT(2026, 8, 20, 22, 1, 30))
+		self.assertEqual((early.call_count, on_time.call_count, again.call_count), (0, 1, 0))
+		self.assertEqual(state["next_import"], DT(2026, 8, 21, 22, 0))
+
+	def test_tally_closed_at_the_planned_time_is_not_retried_when_it_opens(self):
+		state = {}
+		self.look(state, DT(2026, 8, 20, 21, 0))
+		closed = mock.Mock(side_effect=agent.urllib.error.URLError("connection refused"))
+		failed, report = self.look(state, DT(2026, 8, 20, 22, 0, 30), pull=closed)
+		self.assertEqual(failed.call_count, 1)
+		self.assertIn("Could not reach Tally", report.call_args.args[2])
+		for later in (DT(2026, 8, 20, 22, 5), DT(2026, 8, 21, 9, 0), DT(2026, 8, 21, 21, 59)):
+			open_again, _ = self.look(state, later)
+			self.assertEqual(open_again.call_count, 0, later)
+		next_day, _ = self.look(state, DT(2026, 8, 21, 22, 0, 20))
+		self.assertEqual(next_day.call_count, 1)
+
+	def test_a_pc_asleep_through_the_planned_time_does_not_run_on_waking(self):
+		state = {}
+		self.look(state, DT(2026, 8, 20, 21, 0))
+		on_waking, _ = self.look(state, DT(2026, 8, 21, 8, 30))
+		self.assertEqual(on_waking.call_count, 0)
+		self.assertEqual(state["next_import"], DT(2026, 8, 21, 22, 0))
+		tonight, _ = self.look(state, DT(2026, 8, 21, 22, 0, 10))
+		self.assertEqual(tonight.call_count, 1)
+
+	def test_the_erp_unreachable_at_the_planned_time_does_not_run_when_it_returns(self):
+		state = {}
+		self.look(state, DT(2026, 8, 20, 21, 0))
+		self.look(state, DT(2026, 8, 20, 22, 0, 30), settings=None)  # no internet
+		back, _ = self.look(state, DT(2026, 8, 20, 23, 10))
+		self.assertEqual(back.call_count, 0)
+		self.assertEqual(state["next_import"], DT(2026, 8, 21, 22, 0))
+
+	def test_a_few_minutes_late_still_runs(self):
+		state = {}
+		self.look(state, DT(2026, 8, 20, 21, 0))
+		late, _ = self.look(state, DT(2026, 8, 20, 22, 8))
+		self.assertEqual(late.call_count, 1)
+
+	def test_an_agent_started_after_the_planned_time_waits_for_the_next(self):
+		state = {}
+		started, _ = self.look(state, DT(2026, 8, 20, 22, 30))
+		self.assertEqual((started.call_count, state["next_import"]), (0, DT(2026, 8, 21, 22, 0)))
+
+	def test_run_now_still_runs_whenever_the_agent_sees_it(self):
+		state = {}
+		self.look(state, DT(2026, 8, 20, 21, 0))
+		pressed, _ = self.look(state, DT(2026, 8, 21, 8, 30), run_now="2026-08-21 08:00:00")
+		self.assertEqual(pressed.call_count, 1)
+
+
+class TestPullMasters(unittest.TestCase):
+	LEDGERS = """<LEDGER NAME="Dealer A" RESERVEDNAME=""><ADDRESS.LIST TYPE="String"><ADDRESS TYPE="String">old road</ADDRESS></ADDRESS.LIST>
+<PARENT TYPE="String">Sundry Debtors (Direct)</PARENT><PARTYGSTIN TYPE="String">29AAGFA8283P1ZM</PARTYGSTIN>
+<LEDMAILINGDETAILS.LIST><ADDRESS.LIST TYPE="String"><ADDRESS>12 Main Road</ADDRESS><ADDRESS>Bangalore</ADDRESS></ADDRESS.LIST>
+<PINCODE TYPE="String">560010</PINCODE><STATE TYPE="String">Karnataka</STATE><COUNTRY TYPE="String">India</COUNTRY></LEDMAILINGDETAILS.LIST></LEDGER>"""
+
+	def run_pull(self, kinds, missing, dry_run=False):
+		calls = []
+
+		def erp(cfg, method, http="GET", data=None):
+			import json
+
+			if method.endswith("check_tally_masters"):
+				return {"missing": missing}
+			calls.append({k: json.loads(v) for k, v in data.items()})
+			kind = next(iter(data))
+			return {"created": {kind: [r["name"] for r in json.loads(data[kind])]}, "skipped": [], "notes": []}
+
+		tree = [("Main", "Primary"), ("Bay 1", "Main")]
+		with (
+			mock.patch.object(agent, "erp_call", side_effect=erp),
+			mock.patch.object(agent, "tally_masters", return_value={"ledgers": [], "stock_items": [], "godowns": []}),
+			mock.patch.object(agent, "_tally_export", return_value=self.LEDGERS),
+			mock.patch.object(agent, "_tally_names", return_value=tree),
+			mock.patch.object(agent, "tally_item_details", return_value=[{"name": "Tile 1", "unit": "Box"}, {"name": "Tile 2", "unit": "Box"}]),
+		):
+			summary = agent.pull_masters(make_config(), kinds, dry_run)
+		return summary, calls
+
+	def test_only_the_missing_of_the_chosen_kinds_are_sent(self):
+		summary, calls = self.run_pull(["customers", "items"], {"customers": ["Dealer A"], "stockItems": ["Tile 2"], "godowns": ["Bay 1"]})
+		self.assertEqual([next(iter(c)) for c in calls], ["items", "customers"])  # no godowns: not chosen
+		self.assertEqual([r["name"] for r in calls[0]["items"]], ["Tile 2"])
+		dealer = calls[1]["customers"][0]
+		self.assertEqual(
+			(dealer["group"], dealer["address"], dealer["pincode"], dealer["state"], dealer["gstin"]),
+			("Sundry Debtors (Direct)", ["12 Main Road", "Bangalore"], "560010", "Karnataka", "29AAGFA8283P1ZM"),
+		)
+		self.assertIn("Masters created: 1 items, 1 customers", summary)
+
+	def test_accounts_carry_their_own_tally_group_and_kind(self):
+		ledgers = [("Binder Clip", "Indirect Expenses"), ("09% Input CGST", "Duties & Taxes")]
+		calls = []
+
+		def erp(cfg, method, http="GET", data=None):
+			import json
+
+			if method.endswith("check_tally_masters"):
+				return {"missing": {"accounts": ["09% Input CGST", "Binder Clip"]}}
+			calls.append({k: json.loads(v) for k, v in data.items()})
+			return {"created": {}, "skipped": [], "notes": []}
+
+		masters = {"ledgers": [{"name": "Binder Clip", "kind": "account"}, {"name": "09% Input CGST", "kind": "tax"}], "stock_items": [], "godowns": []}
+		with (
+			mock.patch.object(agent, "erp_call", side_effect=erp),
+			mock.patch.object(agent, "tally_masters", return_value=masters),
+			mock.patch.object(agent, "_tally_names", return_value=ledgers),
+		):
+			agent.pull_masters(make_config(), ["accounts"])
+		self.assertEqual(
+			calls,
+			[{"accounts": [{"name": "09% Input CGST", "group": "Duties & Taxes", "kind": "tax"}, {"name": "Binder Clip", "group": "Indirect Expenses", "kind": "account"}]}],
+		)
+
+	def test_accounts_go_ten_at_a_time(self):
+		names = [f"L{i:02d}" for i in range(25)]
+		sizes = []
+
+		def erp(cfg, method, http="GET", data=None):
+			import json
+
+			if method.endswith("check_tally_masters"):
+				return {"missing": {"accounts": names}}
+			sizes.append(len(json.loads(data["accounts"])))
+			return {"created": {}, "skipped": [], "notes": []}
+
+		with (
+			mock.patch.object(agent, "erp_call", side_effect=erp),
+			mock.patch.object(agent, "tally_masters", return_value={"ledgers": [], "stock_items": [], "godowns": []}),
+			mock.patch.object(agent, "_tally_names", return_value=[(n, "Indirect Expenses") for n in names]),
+		):
+			agent.pull_masters(make_config(), ["accounts"])
+		self.assertEqual(sizes, [10, 10, 5])
+
+	def test_godowns_carry_their_parent(self):
+		_, calls = self.run_pull(["godowns"], {"godowns": ["Main", "Bay 1"]})
+		self.assertEqual(calls[0]["godowns"], [{"name": "Main", "parent": "Primary", "has_children": True}, {"name": "Bay 1", "parent": "Main", "has_children": False}])
+
+	def test_a_dry_run_sends_nothing(self):
+		summary, calls = self.run_pull(["items"], {"stockItems": ["Tile 1"]}, dry_run=True)
+		self.assertEqual(calls, [])
+		self.assertIn("Dry run", summary)
 
 
 class TestRunService(unittest.TestCase):

@@ -234,11 +234,38 @@ VOUCHER_TYPES = (
 	"Cash Payment",
 	"Payment",
 	"Contra",
+	"Journal",
 	"Credit Note",
 	"Credit Note ( Purchase)",  # Tally spells it with the space
 	"Debit Note",
 	"Debit Note (Sales)",
 )
+
+
+def _pull_rank(voucher_type: str) -> int:
+	"""Where a voucher type comes in a pull, so that what a voucher needs is in the ERP before it arrives: purchases
+	(they make the batches and any missing items), then stock journals (bay moves and re-makes of that stock), then
+	what goes out, then returns of it, then the money that settles it. Within one type it stays oldest first.
+
+	Sorting by date alone sent a sale ahead of a later-dated purchase that creates its batch, and it came back "Batch
+	not in the ERP" though the purchase was in the same pull."""
+	if voucher_type.startswith("Purchase Order"):
+		return 0
+	for rank, types in enumerate(
+		(
+			("Purchase", "Purchase (New)", "Purchase Transit"),
+			("Stock Journal",),
+			("Delivery Note",),
+			("Sales",),
+			("Credit Note", "Credit Note ( Purchase)", "Debit Note", "Debit Note (Sales)"),
+			("Bank Receipt", "Cash Receipt", "Bank Payment", "Cash Payment", "Payment", "Contra"),
+			("Journal",),
+		),
+		start=1,
+	):
+		if voucher_type in types:
+			return rank
+	return 99
 
 
 def _control_free(text):
@@ -737,7 +764,7 @@ def send_vouchers(cfg, dry_run=False, since=None, limit=None, types=None, progre
 	for start in range(0, len(guids), 3000):
 		chunk = guids[start : start + 3000]
 		new.update(erp_call(cfg, "dms_erp.warehouse.tally_vouchers.filter_new_tally_vouchers", http="POST", data={"guids": json.dumps(chunk)}) or [])
-	fresh = sorted((v for v in wanted if v["guid"] in new), key=lambda v: (v["date"], v["number"]))
+	fresh = sorted((v for v in wanted if v["guid"] in new), key=lambda v: (_pull_rank(v["type"]), v["date"], v["number"]))
 	log.info("%d are not in the ERP yet", len(fresh))
 	say(f"{len(fresh)} of them are not in the ERP yet.")
 	if limit:
@@ -940,9 +967,139 @@ def check_masters(cfg, out_path=None):
 	return not problems
 
 
+# ------------------------------------------------------------ creating the missing masters
+
+MASTER_KINDS = ("accounts", "items", "customers", "suppliers", "godowns")
+MASTER_BATCH = 100
+# An account is placed in a tree that ERPNext re-numbers on each insert, so far fewer go in one request: a request that
+# outlives the agent's wait is reported as failed while the ERP is still creating them.
+MASTER_BATCH_OF = {"accounts": 10, "godowns": 100}
+
+
+def tally_party_details(cfg):
+	"""{ledger name: its group, address lines, state, PIN code, country and GSTIN} for every Tally ledger: what a
+	new Customer or Supplier needs. One read of the ledger list (no vouchers)."""
+	xml = _tally_export(
+		cfg,
+		"Collection",
+		"PartyDetails",
+		tdl='<TDL><TDLMESSAGE><COLLECTION NAME="PartyDetails" ISMODIFY="No"><TYPE>Ledger</TYPE><FETCH>NAME,PARENT,ADDRESS.LIST,LEDSTATENAME,PINCODE,COUNTRYNAME,PARTYGSTIN,LEDMAILINGDETAILS.LIST,LEDGSTREGDETAILS.LIST</FETCH></COLLECTION></TDLMESSAGE></TDL>',
+	)
+
+	def clean(text):
+		return html.unescape(_control_free(text)).strip()
+
+	def last(tag, block):
+		found = [clean(x) for x in re.findall(rf"<{tag}\b[^>]*>([^<]*)</{tag}>", block)]
+		return next((x for x in reversed(found) if x and x.lower() != "not applicable"), "")
+
+	out = {}
+	for block in re.findall(r"<LEDGER\b.*?</LEDGER>", xml, re.DOTALL):
+		m = re.search(r'NAME="([^"]*)"', block)
+		name = html.unescape(m.group(1)).strip() if m else ""
+		if not name:
+			continue
+		# the latest mailing details win; older Tally data only has the ledger's own address list
+		lists = re.findall(r"<ADDRESS\.LIST\b[^>]*>(.*?)</ADDRESS\.LIST>", block, re.DOTALL)
+		address = [clean(x) for x in re.findall(r"<ADDRESS\b[^>]*>([^<]*)</ADDRESS>", lists[-1])] if lists else []
+		out[name] = {
+			"name": name,
+			"group": clean(_tag(block, "PARENT")),
+			"address": [a for a in address if a],
+			"state": last("LEDSTATENAME", block) or last("STATE", block),
+			"pincode": last("PINCODE", block),
+			"country": last("COUNTRYNAME", block) or last("COUNTRY", block),
+			"gstin": last("GSTIN", block) or last("PARTYGSTIN", block),
+		}
+	return out
+
+
+def pull_masters(cfg, kinds, dry_run=False, progress=None):
+	"""Create in the ERP the Tally masters of the chosen kinds that it lacks (see dms_erp.warehouse.tally_master_pull).
+	Returns a line saying what happened."""
+	say = progress or (lambda message, done=None, total=None: None)
+	kinds = [k for k in MASTER_KINDS if k in (kinds or [])]
+	if not kinds:
+		return ""
+	say(f"Checking which {', '.join(kinds)} the ERP lacks...")
+	masters = tally_masters(cfg)
+	res = erp_call(cfg, "dms_erp.warehouse.tally_masters.check_tally_masters", http="POST", data={k: json.dumps(v) for k, v in masters.items()})
+	missing = res.get("missing") or {}
+	want = {}
+	if "accounts" in kinds:
+		names = set(missing.get("accounts") or [])
+		group_of = dict(_tally_names(cfg, "Ledger", "LEDGER")) if names else {}
+		kind_of = {x["name"]: x["kind"] for x in masters["ledgers"]}
+		want["accounts"] = [{"name": n, "group": group_of[n], "kind": kind_of.get(n, "account")} for n in missing.get("accounts") or [] if n in group_of]
+	if "items" in kinds:
+		names = set(missing.get("stockItems") or [])
+		want["items"] = [d for d in tally_item_details(cfg) if d["name"] in names] if names else []
+	parties = None
+	for kind in ("customers", "suppliers"):
+		if kind in kinds:
+			names = missing.get(kind) or []
+			if names and parties is None:
+				parties = tally_party_details(cfg)
+			want[kind] = [parties[n] for n in names if n in parties] if names else []
+	if "godowns" in kinds:
+		names = set(missing.get("godowns") or [])
+		tree = _tally_names(cfg, "Godown", "GODOWN") if names else []
+		parents = {p for _, p in tree}
+		above = dict(tree)
+
+		def depth(godown):
+			seen = set()
+			while godown in above and godown not in seen:
+				seen.add(godown)
+				godown = above[godown]
+			return len(seen)
+
+		# parents first, so that a list too long for one request still finds each parent already made
+		want["godowns"] = [{"name": n, "parent": p, "has_children": n in parents} for n, p in sorted(tree, key=lambda x: depth(x[0])) if n in names]
+	# a name the ERP lacks whose details Tally did not give back is reported, never dropped quietly
+	asked = {"accounts": "accounts", "items": "stockItems", "customers": "customers", "suppliers": "suppliers", "godowns": "godowns"}
+	unreadable = [{"kind": kind, "name": n} for kind in kinds for n in missing.get(asked[kind]) or [] if n not in {r["name"] for r in want.get(kind, [])}]
+	found = ", ".join(f"{len(v)} {k}" for k, v in want.items())
+	log.info("masters the ERP lacks: %s", found)
+	say(f"Masters the ERP lacks: {found}.")
+	if dry_run:
+		for kind, records in want.items():
+			for r in records[:10]:
+				log.info("  new %s: %s", kind, r["name"])
+		log.info("dry run: no master sent to the ERP")
+		return f"Dry run: {found} would be created."
+	created, skipped, notes = {}, [], []
+	requests = [("unreadable", unreadable)] if unreadable else []
+	for kind, records in want.items():
+		size = MASTER_BATCH_OF.get(kind, MASTER_BATCH)
+		requests += [(kind, records[start : start + size]) for start in range(0, len(records), size)]
+	for kind, records in requests:
+		out = erp_call(cfg, "dms_erp.warehouse.tally_master_pull.receive_tally_masters", http="POST", data={kind: json.dumps(records)})
+		for k, names in (out.get("created") or {}).items():
+			created[k] = created.get(k, 0) + len(names)
+			for n in names:
+				log.info("  created %s: %s", k, n)
+		skipped += out.get("skipped") or []
+		notes += out.get("notes") or []
+	for x in skipped:
+		log.warning("  master not created: %s %s -- %s", x["kind"], x["name"], x["reason"])
+	for x in skipped[:30]:
+		say(f"  master not created: {x['name']} -- {x['reason']}")
+	for x in notes[:30]:
+		log.info("  note: %s %s -- %s", x["kind"], x["name"], x["note"])
+		say(f"  note: {x['name']} -- {x['note']}")
+	made = ", ".join(f"{n} {k}" for k, n in created.items()) or "none"
+	summary = f"Masters created: {made}" + (f"; {len(skipped)} not created (see the Tally Sync Log)" if skipped else "")
+	log.info(summary)
+	say(summary + ".")
+	return summary
+
+
 # ------------------------------------------------------------- the service
 
-AGENT_VERSION = "dms tally agent 2026-12-02"
+AGENT_VERSION = "dms tally agent 2026-12-19"
+# A timetabled run that could not start within this long of its time is dropped, not run late (see service_tick).
+MISSED_AFTER = datetime.timedelta(minutes=10)
 
 
 def fetch_settings(cfg):
@@ -1017,6 +1174,13 @@ def service_tick(cfg, state, clock=datetime.datetime.now):
 		state["schedule_key"], state["next_import"] = key, next_run(schedule, clock()) if schedule else None
 		if schedule:
 			log.info("Tally -> ERP: %s; next run at %s", describe_schedule(schedule), state["next_import"].strftime("%Y-%m-%d %H:%M"))
+	# A planned time that passed while this PC was off, asleep or could not reach the ERP is not made up for: a pull
+	# starting at some odd hour of the working day is one nobody asked for, and it slows Tally for whoever is in it.
+	# The next planned time takes it (a pull picks up everything still missing, so nothing is lost by waiting).
+	planned = state.get("next_import")
+	if planned and clock() - planned > MISSED_AFTER:
+		state["next_import"] = next_run(schedule, clock()) if schedule else None
+		log.warning("the run planned for %s was missed; not run late, next one at %s", planned.strftime("%Y-%m-%d %H:%M"), state["next_import"])
 	due = bool(imp.get("runRequestedOn")) or bool(state.get("next_import") and clock() >= state["next_import"])
 	if not due:
 		return
@@ -1028,13 +1192,19 @@ def service_tick(cfg, state, clock=datetime.datetime.now):
 	until = _yyyymmdd(imp["toDate"]) if imp.get("toDate") else None
 	window = {"until": until} if until else {}
 	types = imp.get("types") or []
-	if not types:
+	masters = imp.get("masters") or []
+	if not types and not masters:
 		summary = "No voucher types are ticked, so nothing was pulled."
 	else:
 		log.info("Tally -> ERP run: vouchers %s", window_text(since, until))
 		report_progress(cfg, "import", f"Run started on the Tally PC: vouchers {window_text(since, until)}.", start=True)
 		try:
-			summary = send_vouchers(cfg, False, since, None, types, progress=lambda m, done=None, total=None: report_progress(cfg, "import", m, done, total), **window)
+			say = lambda m, done=None, total=None: report_progress(cfg, "import", m, done, total)
+			# masters first: a voucher that names a new dealer or item can then be placed in the same run
+			done_masters = pull_masters(cfg, masters, progress=say) if masters else ""
+			pulled = send_vouchers(cfg, False, since, None, types, progress=say, **window) if types else ""
+			parts = [x for x in (done_masters, pulled) if x]
+			summary = parts[0] if len(parts) == 1 else ". ".join(x.rstrip(".") for x in parts) + "."
 		except urllib.error.HTTPError as e:
 			summary = f"The ERP refused ({e.code}): {e.read()[:200].decode('utf-8', 'replace')}"
 			log.error(summary)
@@ -1172,6 +1342,7 @@ def main():
 	ap.add_argument("--vouchers", action="store_true", help="read new Sales / Delivery Note / Purchase / receipt / payment / contra / credit and debit note vouchers from Tally and send them to the ERP as drafts (Delivery Note, Sales / Purchase Invoice and their returns, Payment Entry, Journal Entry), exit")
 	ap.add_argument("--until", metavar="YYYYMMDD", help="with --vouchers: only vouchers dated this day or earlier (default: no end)")
 	ap.add_argument("--since", metavar="YYYYMMDD", help="with --vouchers: only vouchers dated this day or later (default: config.ini [vouchers] from_date / from_days_back)")
+	ap.add_argument("--masters", metavar="KIND[,KIND]", help="create in the ERP the Tally masters it lacks: accounts, items, customers, suppliers, godowns (add --dry-run to only list them), exit")
 	ap.add_argument("--check-masters", action="store_true", help="list the Tally customers, suppliers, ledgers, stock items and godowns the ERP lacks, wrong account types and missing settings (read-only; run before the first --vouchers)")
 	ap.add_argument("--out", metavar="FILE", help="with --check-masters: the CSV to write (default masters_report.csv)")
 	ap.add_argument("--export-items", action="store_true", help="write CSVs that create in the ERP the Tally stock items (and their item groups) it lacks; read-only. --out is the folder (default: here)")
@@ -1187,6 +1358,13 @@ def main():
 			sys.exit(f"ERP {cfg.erp_url} answered {e.code}: {e.read()[:300].decode('utf-8', 'replace')}")
 		except (urllib.error.URLError, OSError) as e:
 			sys.exit(f"Could not reach the ERP or Tally: {e}")
+		return
+	if args.masters:
+		kinds = [k.strip().lower() for k in args.masters.split(",") if k.strip()]
+		unknown = [k for k in kinds if k not in MASTER_KINDS]
+		if unknown:
+			sys.exit(f"--masters: {', '.join(unknown)} is not one of: {', '.join(MASTER_KINDS)}")
+		pull_masters(cfg, kinds, args.dry_run)
 		return
 	if args.check_masters:
 		try:

@@ -32,6 +32,8 @@ SYNC_ROLES = ("System Manager", "Accounts Manager")  # the agent's API user
 MANAGE_ROLES = ("System Manager", "DMS Management", "Accounts Manager")  # staff who press the buttons
 
 SETTINGS = "Tally Sync Settings"
+# The "Run" choice that means no timetable.
+MANUAL = "Only on Run now"
 LOG = "Tally Sync Log"
 IMPORT = "import"
 PUSH = "push"
@@ -54,6 +56,7 @@ IMPORT_VOUCHER_TYPES = (
 	"Cash Payment",
 	"Payment",
 	"Contra",
+	"Journal",
 	"Stock Journal",
 	"Purchase Order ( Reorder Form)",
 	"Purchase Order (Agst Dealer PO)",
@@ -64,7 +67,12 @@ IMPORT_VOUCHER_TYPES = (
 # somebody ticks them: they are a catch-up of history, and a PO made in the ERP and typed again in Tally would
 # otherwise be made twice.
 PURCHASE_ORDER_TYPES = IMPORT_VOUCHER_TYPES[-4:]
-DEFAULT_IMPORT_TYPES = IMPORT_VOUCHER_TYPES[:-4]
+# A plain Journal is opt-in too, for a different reason: it is an accountant's adjustment between ledgers (a discount
+# knocked off a dealer, a correction, a write-off), and it moves party balances. It was added to a Tally pull that sites
+# had already saved, and a type with no saved row reads as ticked, so on-by-default would have pulled and submitted
+# hundreds of adjustments the day this was deployed, with nobody having chosen it.
+OPT_IN_TYPES = ("Journal",) + PURCHASE_ORDER_TYPES
+DEFAULT_IMPORT_TYPES = tuple(t for t in IMPORT_VOUCHER_TYPES if t not in OPT_IN_TYPES)
 
 # Every kind of ERP document that could be sent to Tally, and whether the app can send it yet.
 # Only a "built" type can be switched on; the rest are listed so staff can see what is planned.
@@ -145,6 +153,38 @@ def _set_single(values, value=None):
 	frappe.db.set_single_value(SETTINGS, values, value, update_modified=False)
 
 
+# The two switches in DMS Sales Settings: the field, its value on a site that never saved it, the direction's own checkbox.
+DIRECTION_SWITCHES = {
+	IMPORT: ("show_tally_to_erp", 1, "tally_to_erp_enabled"),
+	PUSH: ("show_erp_to_tally", 0, "erp_to_tally_enabled"),
+}
+
+
+def direction_shown(direction: str) -> bool:
+	"""Does this direction's part of Tally Sync Settings show? Yes when its switch in DMS Sales Settings is on -- and
+	also whenever the direction itself is running, so nothing can ever be syncing from a section nobody can see."""
+	field, default, enabled = DIRECTION_SWITCHES[direction]
+	rows = frappe.db.sql("select value from `tabSingles` where doctype = 'DMS Sales Settings' and field = %s", (field,))
+	switched_on = cint(rows[0][0] if rows and rows[0][0] not in (None, "") else default)
+	return bool(switched_on) or bool(cint(_value(enabled, default)))
+
+
+def apply_direction_switches(dms_settings) -> None:
+	"""When a switch in DMS Sales Settings is turned off, that sync is turned off with it. Turning Tally -> ERP back on
+	restores it (it is on by default); ERP -> Tally stays off until ticked in Tally Sync Settings, because it writes
+	into the client's books."""
+	before = dms_settings.get_doc_before_save()
+	if not before:
+		return
+	for direction, (field, _default, enabled) in DIRECTION_SWITCHES.items():
+		was, now = cint(before.get(field)), cint(dms_settings.get(field))
+		if was and not now:
+			_set_single({enabled: 0})
+		elif now and not was and direction == IMPORT:
+			# the same rule as ticking it on the form: start from today unless told otherwise
+			_set_single({enabled: 1, "import_from_date": _value("import_from_date") or nowdate()})
+
+
 def import_enabled() -> bool:
 	"""Is Tally -> ERP allowed? The site_config kill switch wins, then the checkbox (default on)."""
 	kill = frappe.conf.get("dms_erp_tally_vouchers_enabled")
@@ -188,6 +228,14 @@ def auto_push_applies(label: str, posting_date=None) -> bool:
 	return not ((start and day < start) or (end and day > end))
 
 
+# The master kinds the pull may create, each behind its own tick (all off until somebody chooses them).
+MASTER_SWITCHES = (("accounts", "pull_account_masters"), ("items", "pull_item_masters"), ("customers", "pull_customer_masters"), ("suppliers", "pull_supplier_masters"), ("godowns", "pull_godown_masters"))
+
+
+def enabled_master_kinds() -> list[str]:
+	return [kind for kind, field in MASTER_SWITCHES if cint(_value(field, 0))]
+
+
 def enabled_import_types() -> list[str]:
 	rows = frappe.get_all("Tally Sync Import Type", filters={"parent": SETTINGS, "parenttype": SETTINGS}, fields=["voucher_type", "enabled"], order_by="idx")
 	return [r.voucher_type for r in rows if cint(r.enabled)] + _unlisted_types(rows)
@@ -229,8 +277,12 @@ def _hhmm(value, fallback: str) -> str:
 
 
 def import_schedule() -> dict:
-	"""The Tally -> ERP timetable in the form the agent's parse_schedule reads."""
-	style = _value("import_schedule_style", "Daily")
+	"""The Tally -> ERP timetable in the form the agent's parse_schedule reads; empty means no timetable, so the agent
+	pulls only when "Run now" is pressed.
+
+	That is the default. It used to be daily at 22:00, so a site that had only switched the pull on, to try it, got a
+	run that night that nobody asked for (291 drafts on Pacific). A timetable is now something somebody chooses."""
+	style = _value("import_schedule_style", MANUAL)
 	if style == "Weekly":
 		return {"run_weekly": f"{str(_value('import_weekly_day', 'Sunday'))[:3]} {_hhmm(_value('import_daily_time'), '22:00')}"}
 	if style == "Every few minutes":
@@ -238,7 +290,9 @@ def import_schedule() -> dict:
 			"run_every_minutes": str(max(1, cint(_value("import_every_minutes", 30)))),
 			"run_between": f"{_hhmm(_value('import_between_from'), '07:00')}-{_hhmm(_value('import_between_to'), '22:00')}",
 		}
-	return {"run_daily_at": _hhmm(_value("import_daily_time"), "22:00")}
+	if style == "Daily":
+		return {"run_daily_at": _hhmm(_value("import_daily_time"), "22:00")}
+	return {}
 
 
 # ------------------------------------------------------------------ the agent's calls
@@ -265,6 +319,7 @@ def get_agent_settings(agent_version: str | None = None):
 			"fromDate": str(_value("import_from_date") or "") or None,
 			"toDate": str(_value("import_to_date") or "") or None,
 			"types": enabled_import_types(),
+			"masters": enabled_master_kinds(),
 			"schedule": import_schedule(),
 			"runRequestedOn": str(_value("import_run_requested_on") or "") or None,
 		},
@@ -460,6 +515,13 @@ def write_import_log(created: list[dict], unplaced: list[dict], matched: list[di
 class TallySyncSettingsController(Document):
 	def onload(self):
 		self.ensure_rows()
+		self._tell_form_what_to_show()
+
+	def on_update(self):
+		self._tell_form_what_to_show()  # the form reloads from the save's reply, which does not run onload
+
+	def _tell_form_what_to_show(self):
+		self.set_onload("shown", {direction: direction_shown(direction) for direction in DIRECTION_SWITCHES})
 
 	def validate(self):
 		before = self.get_doc_before_save()
@@ -493,7 +555,7 @@ class TallySyncSettingsController(Document):
 		have = {r.voucher_type for r in self.import_types or []}
 		for t in IMPORT_VOUCHER_TYPES:
 			if t not in have:
-				self.append("import_types", {"voucher_type": t, "enabled": 0 if t in PURCHASE_ORDER_TYPES else 1, "auto_submit": 1})
+				self.append("import_types", {"voucher_type": t, "enabled": 0 if t in OPT_IN_TYPES else 1, "auto_submit": 1})
 		known = {r.document_type: r for r in self.push_types or []}
 		for label, built in PUSH_REGISTRY:
 			row = known.get(label) or self.append("push_types", {"document_type": label, "enabled": 0})

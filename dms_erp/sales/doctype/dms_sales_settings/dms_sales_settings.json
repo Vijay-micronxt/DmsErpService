@@ -28,7 +28,10 @@
   "dealer_sales_can_raise_order",
   "dealer_sales_can_view_invoices",
   "dealer_item_code_section",
-  "show_dealer_item_code"
+  "show_dealer_item_code",
+  "tally_sync_section",
+  "show_tally_to_erp",
+  "show_erp_to_tally"
  ],
  "fields": [
   {
@@ -188,12 +191,31 @@
    "fieldtype": "Check",
    "label": "Show Dealer Item Code on Sales Documents",
    "description": "Shows the dealer's own code next to the item, from enquiry to sales invoice, in ERP Desk and the staff app."
+  },
+  {
+   "fieldname": "tally_sync_section",
+   "fieldtype": "Section Break",
+   "label": "Tally Sync"
+  },
+  {
+   "default": "1",
+   "fieldname": "show_tally_to_erp",
+   "fieldtype": "Check",
+   "label": "Tally to ERP sync",
+   "description": "Shows the Tally to ERP part of Tally Sync Settings. Unticking it also switches that sync off."
+  },
+  {
+   "default": "0",
+   "fieldname": "show_erp_to_tally",
+   "fieldtype": "Check",
+   "label": "ERP to Tally sync",
+   "description": "Shows the ERP to Tally part of Tally Sync Settings. Unticking it also switches that sync off."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-19 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "DMS Sales Settings",
