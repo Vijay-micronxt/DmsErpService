@@ -22,6 +22,7 @@ from frappe.utils import flt, getdate
 
 from dms_erp.warehouse.tally_vouchers import (
 	CONTRA_TYPES,
+	PLAIN_JOURNAL_TYPES,
 	RECEIPT_TYPES,
 	TallyVoucherError,
 	_clean,
@@ -85,6 +86,10 @@ def build_money_draft(voucher: dict, company: str):
 	posting = getdate(str(voucher.get("date")))
 	lines = _lines(voucher, company)
 	vtype = voucher["type"]
+	if vtype in PLAIN_JOURNAL_TYPES:
+		# Never a Payment Entry: a journal that happens to touch one bank line and one dealer is still an adjustment,
+		# and a payment would pull in the dealer's open invoices and settle them.
+		return _journal_entry(voucher, company, posting, lines)
 	# A party ledger has no Account of its own in this chart: it is the Customer / Supplier, whose
 	# account is the company's receivable / payable. So "money" is decided on real accounts only.
 	money = [x for x in lines if x["kind"] in ("Bank", "Cash") and not x["party"]]
@@ -225,7 +230,7 @@ def _cheque(voucher, first, posting, voucher_type: str) -> dict:
 	a cash entry has none; a bank entry (a bank receipt or payment that is not a party payment) has the
 	voucher number and the voucher date -- the transfer's own number is in the narration; a contra has the
 	transfer's instrument number, or Tally's unique reference for it, and the instrument's date."""
-	if voucher_type == "Cash Entry":
+	if voucher_type in ("Cash Entry", "Journal Entry"):
 		return {}
 	if voucher_type == "Contra Entry" and first:
 		return {"cheque_no": first["instrument"] or first["unique_ref"] or _clean(voucher["number"]), "cheque_date": _date(first["instrument_date"], posting)}
@@ -235,7 +240,10 @@ def _cheque(voucher, first, posting, voucher_type: str) -> dict:
 def _journal_entry(voucher, company, posting, lines):
 	vtype = voucher["type"]
 	bank = next((x for x in lines if x["kind"] == "Bank" and not x["party"]), None)
-	voucher_type = "Contra Entry" if vtype in CONTRA_TYPES else ("Bank Entry" if bank else "Cash Entry")
+	if vtype in PLAIN_JOURNAL_TYPES:
+		voucher_type = "Journal Entry"
+	else:
+		voucher_type = "Contra Entry" if vtype in CONTRA_TYPES else ("Bank Entry" if bank else "Cash Entry")
 	first = next((x for x in lines if x["instrument"] or x["unique_ref"] or x["instrument_date"]), None)
 	rows = []
 	for x in lines:

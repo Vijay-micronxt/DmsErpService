@@ -65,6 +65,58 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual(S.enabled_import_types(), list(S.DEFAULT_IMPORT_TYPES))  # the Purchase Order types are off until ticked
 		self.assertEqual(S.enabled_push_types(), [])
 
+	def test_a_plain_journal_is_listed_but_off_until_somebody_ticks_it(self):
+		# A type with no saved row reads as ticked, so a Journal on by default would have been pulled and submitted
+		# on every site that had saved the form before it existed.
+		self.assertIn("Journal", S.IMPORT_VOUCHER_TYPES)
+		self.assertNotIn("Journal", S.DEFAULT_IMPORT_TYPES)
+		self.assertNotIn("Journal", S.enabled_import_types())
+		self.assertEqual(S.PURCHASE_ORDER_TYPES, S.IMPORT_VOUCHER_TYPES[-4:])  # the slice the Purchase Order types rely on
+		doc = frappe.get_single(S.SETTINGS)
+		doc.set("import_types", [])
+		doc.ensure_rows()
+		by_type = {r.voucher_type: r for r in doc.import_types}
+		self.assertEqual((by_type["Journal"].enabled, by_type["Sales"].enabled), (0, 1))
+		_save(import_types=[{"voucher_type": "Journal", "enabled": 1, "auto_submit": 0}])
+		self.assertIn("Journal", S.enabled_import_types())
+
+	def _switch(self, **values):
+		doc = frappe.get_doc("DMS Sales Settings")
+		doc.update(values)
+		doc.flags.ignore_mandatory = True
+		doc.save(ignore_permissions=True)
+		self.addCleanup(frappe.db.delete, "Singles", {"doctype": "DMS Sales Settings", "field": ["like", "show_%_to_%"]})
+
+	def test_by_default_only_tally_to_erp_is_shown(self):
+		frappe.db.delete("Singles", {"doctype": "DMS Sales Settings", "field": ["like", "show_%_to_%"]})
+		self.assertEqual((S.direction_shown(S.IMPORT), S.direction_shown(S.PUSH)), (True, False))
+		form = frappe.get_doc(S.SETTINGS)
+		form.run_method("onload")
+		self.assertEqual(form.get("__onload")["shown"], {S.IMPORT: True, S.PUSH: False})
+
+	def test_the_dms_switches_show_a_direction_and_switching_off_stops_it(self):
+		self._switch(show_tally_to_erp=1, show_erp_to_tally=1)
+		self.assertTrue(S.direction_shown(S.PUSH))
+		self.assertFalse(S.push_enabled())  # shown is not the same as sending: that is still ticked by hand
+		_save(erp_to_tally_enabled=1)
+		self._switch(show_tally_to_erp=0, show_erp_to_tally=0)
+		self.assertEqual((S.import_enabled(), S.push_enabled()), (False, False))
+		self.assertEqual((S.direction_shown(S.IMPORT), S.direction_shown(S.PUSH)), (False, False))
+		self._switch(show_tally_to_erp=1, show_erp_to_tally=1)
+		self.assertEqual((S.import_enabled(), S.push_enabled()), (True, False))
+
+	def test_a_direction_that_is_running_is_never_hidden(self):
+		self._switch(show_erp_to_tally=0)
+		_save(erp_to_tally_enabled=1)
+		self.assertTrue(S.direction_shown(S.PUSH))
+
+	def test_no_master_is_created_until_its_kind_is_ticked(self):
+		self.assertEqual(S.get_agent_settings()["import"]["masters"], [])
+		_save(pull_customer_masters=1, pull_item_masters=1)
+		self.assertEqual(S.get_agent_settings()["import"]["masters"], ["items", "customers"])
+		_save(pull_customer_masters=0, pull_item_masters=0)
+		self.assertEqual(S.enabled_master_kinds(), [])
+
 	def test_pulling_can_be_switched_off_and_on(self):
 		_save(tally_to_erp_enabled=0)
 		self.assertFalse(S.import_enabled())
@@ -224,7 +276,7 @@ class TestSettings(FrappeTestCase):
 
 	# ------------------------------------------------------------ what the agent is told
 	def test_the_agent_is_told_what_to_do_and_its_visit_is_recorded(self):
-		doc = _save(erp_to_tally_enabled=1, import_from_date=add_days(nowdate(), -10), import_daily_time="21:30:00")
+		doc = _save(erp_to_tally_enabled=1, import_from_date=add_days(nowdate(), -10), import_schedule_style="Daily", import_daily_time="21:30:00")
 		_tick(doc, "Sales Invoice")
 		out = S.get_agent_settings(agent_version="agent 2026.11")
 		self.assertTrue(out["importEnabled"])
@@ -238,6 +290,15 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual(frappe.db.get_single_value(S.SETTINGS, "agent_version"), "agent 2026.11")
 		self.assertIsNotNone(frappe.db.get_single_value(S.SETTINGS, "agent_last_seen"))
 
+	def test_nothing_is_pulled_by_itself_until_somebody_chooses_a_timetable(self):
+		# Switching the pull on must not mean a run tonight: the agent gets no timetable and waits for Run now.
+		self.assertEqual(S.import_schedule(), {})
+		_save(tally_to_erp_enabled=1)
+		self.assertEqual(S.get_agent_settings()["import"]["schedule"], {})
+		self.assertEqual(frappe.get_meta(S.SETTINGS).get_field("import_schedule_style").default, S.MANUAL)
+		S.request_run("import")
+		self.assertIsNotNone(S.get_agent_settings()["import"]["runRequestedOn"])
+
 	def test_the_schedule_choices_become_what_the_agent_reads(self):
 		_save(import_schedule_style="Weekly", import_weekly_day="Sunday", import_daily_time="23:00:00")
 		self.assertEqual(S.import_schedule(), {"run_weekly": "Sun 23:00"})
@@ -245,6 +306,8 @@ class TestSettings(FrappeTestCase):
 		self.assertEqual(S.import_schedule(), {"run_every_minutes": "15", "run_between": "07:00-22:00"})
 		_save(import_schedule_style="Daily", import_daily_time="06:15:00")
 		self.assertEqual(S.import_schedule(), {"run_daily_at": "06:15"})
+		_save(import_schedule_style=S.MANUAL)
+		self.assertEqual(S.import_schedule(), {})
 
 	def test_the_run_now_buttons_leave_a_request_the_agents_report_clears(self):
 		S.request_run("import")

@@ -1175,7 +1175,7 @@ itself (its **Reference** holds the ERP invoice number).
 | TC-TLY-80 | Items the ERP lacks are exported | Run `agent.py --export-items --out items_out` on the Tally PC. Import `new_item_groups_from_tally.csv` (Item Group), then `new_items_from_tally.csv` (Item, Insert New Records, HSN validation off). | Only items the ERP lacks (renamed ones excluded) are listed. Each is made in Box, batch-tracked, with its Tally id and pieces per box; a Pack item gets a Pack unit; an item with no 6/8-digit HSN is purchase-only. A second run lists none of them. | — |
 | TC-TLY-81 | Extra spaces or capitals in a Tally item name | On an ERP item with no Tally id, pull a Purchase whose Tally item name has a double space or other capitals. | The invoice uses the existing Item, no second item is made, and the Item now carries Tally's id. --check-masters and --export-items do not list it as missing. Two ERP items that differ only in spacing are never guessed between. | — |
 
-Known limits (not bugs): stock journals and plain journals are skipped (invoices, receipts, payments, contra and credit/debit notes are imported); cancel/amend after sync is manual in
+Known limits (not bugs): plain Journal vouchers are pulled only when ticked in Tally Sync Settings (off by default, see section 28); cancel/amend after sync is manual in
 Tally; e-invoice/IRN is never generated from Tally by this sync; Tally → ERP brings Delivery Notes, Sales and Purchase vouchers only (above); credit/debit notes and stock journals are not imported yet; invoices do not go back to Tally.
 An unlicensed (Educational mode) TallyPrime only accepts the 1st/2nd/31st of a month — for
 local testing only, the agent's `educational_mode = yes` moves vouchers to the 1st.
@@ -1451,6 +1451,55 @@ Use an item stocked in Box with Pieces per Box above 1 and a part-box quantity (
 | TC-DSK-71 | A saved bay size changes only with the owner's approval | As a Warehouse user open bay B7 in Bay Master, change the width, leave the reason empty and Save; then give a reason and Save. Change the gap in the same edit. Try to raise a second size change. As Management open Approval Requests, check the before/after and capacity, Approve. Repeat and Reject. As Management change a width directly. In ERP Desk as a Warehouse user try to edit the width on the bay form. | Without a reason it is refused. With one the other edits (the gap) save, the bay keeps its width and capacity, and a Pending Bay Size Change is raised; a second one is refused while it waits. Management sees the old and new sizes and capacity, Approve saves the new width and capacity, Reject changes nothing. Management's own change applies at once and appears as an auto-approved request. In Desk the size fields are read-only for the Warehouse user, Request size change raises the same request, and a direct save is refused. A bay with no size yet can be given one without approval. | PRD s.3 | PRD s.3 |
 | TC-DSK-59 | Emailed sign-in code for employees (Desk and web app) | With a working outgoing Email Account, turn on System Settings > Enable Two Factor Authentication (method Email), untick Two Factor Authentication on the All role and tick it on a staff role. Sign in to Desk and to the web app as a user with that role: try a wrong code, Send a new code at once, then the right code. Sign in as a user without the role, and as a dealer. Turn the setting off and sign in again. | With the role: both ask for the emailed code and sign in only after it; a wrong code is refused, a new code has to wait 30 seconds, five wrong codes end the sign-in. Without the role, as a dealer, or with the setting off: signed in as before. People already signed in are not asked until they sign in again. | — | — |
 | TC-DSK-60 | Out-of-stock items are asked about with the supplier | Give an out-of-stock item a default supplier with an email. Raise a dealer inquiry for it; raise a second one within 24 hours; try to add a Vendor Enquiry for it by hand. Check DMS Purchase Settings > Order Threshold shows 150, then raise inquiries totalling 150 or more for another item. Tick Email Supplier Enquiries and repeat with a new item. | One Vendor Enquiry for the first inquiry, with the item, supplier and quantity; none for the second; the hand-made one is refused and names the existing one. At or above the threshold no enquiry is raised. No mail while the box is unticked; ticked, the supplier gets one, without the dealer's name, and "Emailed to Supplier On" is filled. The draft purchase order job behaves as before. | C.4.2 | — |
+
+## 28. Tally plain Journal vouchers (Tally to ERP)
+
+A plain Journal is an accountant's adjustment between ledgers (a discount knocked off a dealer, a correction, a write-off): no stock, no bank line. It becomes a **Journal Entry** of voucher type "Journal Entry", as the migration made them. It is **off until ticked** in Tally Sync Settings, and the agent on the Tally PC must be the one dated 2026-12-18 or later.
+
+| ID | Scenario | Steps | Expected result |
+|---|---|---|---|
+| TC-JNL-01 | Journal is listed but not pulled by itself | Open Tally Sync Settings > the voucher types table, on a site that saved it before this change. | A "Journal" row is there, **unticked**. Pressing Run now pulls no Journal. |
+| TC-JNL-02 | A Journal becomes a draft Journal Entry | Tick Journal, untick Submit automatically. In Tally enter a Journal: debit an expense ledger, credit a dealer. Run now. | One draft Journal Entry: voucher type "Journal Entry", no cheque number or date, the same debit and credit, the dealer as a party line, Tally's narration in the remark, the Tally voucher number and id on it. |
+| TC-JNL-03 | A Journal is never turned into a Payment Entry | In Tally enter a Journal with one bank ledger and one dealer. Pull it. | A Journal Entry, not a Payment Entry. The dealer's open invoices are not settled. |
+| TC-JNL-04 | A missing ledger stops only that Journal | Enter a Journal using a ledger that has no ERP account. Pull it with others. | That voucher is Not placed and the ledger is named; the others are made. No account is invented. |
+| TC-JNL-05 | Pulling twice makes one | Pull the same Journal again. Then clear the Tally id from the Journal Entry and pull again. | Both times nothing new is made ("already in the ERP"); the second time the entry carries the Tally id again. |
+| TC-JNL-06 | Submit automatically | Tick Submit automatically for Journal and pull a new Journal. | The Journal Entry is submitted, and the dealer's balance and the General Ledger change by that amount. With it unticked the entry stays a draft. |
+
+## 29. Tally pull runs only when asked, unless a timetable is chosen
+
+| ID | Scenario | Steps | Expected result |
+|---|---|---|---|
+| TC-TLY-90 | No run by itself | On a site where "Run" was never chosen, tick "Pull vouchers from Tally into the ERP", keep the agent running past 22:00. | "Run" shows "Only on Run now" and the "At" box is hidden. Nothing is pulled. |
+| TC-TLY-91 | Run now still works | Press Run now. | The agent pulls within about a minute. |
+| TC-TLY-97 | Tally closed at the planned time | With "Daily" a few minutes ahead, close TallyPrime. After the time passes, open it again. | The run reports it could not reach Tally. Opening Tally starts nothing; the next day's run pulls. |
+| TC-TLY-98 | Tally PC asleep or offline at the planned time | Set the time a few minutes ahead, put the PC to sleep (or unplug the network) past it by more than 10 minutes, then wake it. | Nothing runs on waking; the agent log says the run was missed. The next planned time runs. |
+| TC-TLY-99 | One run pulls in dependency order | Tick Purchase, Stock Journal, Delivery Note, Sales and Bank Receipt. Have a purchase dated after a sale of the same new batch. Press Run now. | Purchases are sent first, then stock journals, delivery notes, sales, receipts. The sale is not refused for a batch that the purchase in the same run creates. |
+| TC-TLY-92 | A chosen timetable is kept | Choose "Daily" at a time two minutes ahead and Save. | It runs at that time. A site that had saved "Daily" before this change still runs daily. |
+
+## 30. Choosing which Tally directions a site uses (DMS Sales Settings)
+
+| ID | Scenario | Steps | Expected result |
+|---|---|---|---|
+| TC-TLY-93 | Defaults | Open DMS Sales Settings > Tally Sync, then Tally Sync Settings. | "Tally to ERP sync" ticked, "ERP to Tally sync" not. Tally Sync Settings shows only the Tally to ERP part. |
+| TC-TLY-94 | Show ERP to Tally | Tick "ERP to Tally sync", Save, reload Tally Sync Settings. | The ERP to Tally part appears, with "Send ERP documents to Tally" still unticked. |
+| TC-TLY-95 | Last run only while sending | Tick "Send ERP documents to Tally" and Save, then untick and Save. | "ERP to Tally: last run" shows only while ticked. |
+| TC-TLY-96 | Switching off stops it | With ERP to Tally sending, untick "ERP to Tally sync" in DMS Sales Settings, then submit a Purchase Invoice. | The part is hidden, sending is off and nothing goes to Tally. |
+
+## 31. Creating the missing masters from Tally (accounts, items, customers, suppliers, godowns)
+
+Ticked in Tally Sync Settings > "Masters to create in the ERP" (all off by default). Masters are created before the vouchers of the same run. The sync only adds; it never changes or deletes. An account is created only under a group of the same name as its Tally group. Needs the agent dated 2026-12-19 or later.
+
+| ID | Scenario | Steps | Expected result |
+|---|---|---|---|
+| TC-MAS-01 | Off by default | Open Tally Sync Settings and press Run now with no master ticked. | No master is created. |
+| TC-MAS-02 | Missing item | Add a stock item in Tally ("... 09 Pcs"), tick Items, Run now. | The item and its group are created: Box, batch-tracked, 9 peices per box, Tally id stored. Without an HSN it cannot be sold and the log says so. |
+| TC-MAS-03 | Missing dealer | Add a debtor with address, PIN code and GSTIN, tick Customers, Run now. | A customer under the group named after the Tally group ("<group> (Direct)" when that group holds others), with a billing address and GSTIN. |
+| TC-MAS-04 | Bad GSTIN | Give a new debtor a wrong GSTIN in Tally. | The customer is created without it and the log says why. |
+| TC-MAS-05 | Missing supplier and godown | Add a creditor and a godown under an existing one; tick Suppliers and Godowns. | Both are created; a godown that holds others gets a "(Main)" bay. |
+| TC-MAS-06 | Nothing is overwritten or doubled | Edit a created record in the ERP, then Run now again. | The edit stays and no second record appears. |
+| TC-MAS-08 | Missing account | Tick Accounts; a Tally ledger under a group the ERP also has. | Account created under that group (Bank / Cash / Tax / Round Off type where Tally's kind says so); the log says which group, to be checked. |
+| TC-MAS-09 | Group not in the ERP | A ledger whose Tally group has no group account of the same name. | Not created; the Tally Sync Log asks for it to be made by hand. |
+| TC-MAS-07 | Masters before vouchers | A Sales voucher names a new dealer; tick Customers and Sales, Run now. | The dealer is created first and the invoice is placed in the same run. |
 
 ## Appendix: Known gaps — not yet built (system-wide summary)
 

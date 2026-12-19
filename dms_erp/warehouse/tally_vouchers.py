@@ -53,6 +53,9 @@ PAYMENT_TYPES = ("Bank Payment", "Cash Payment", "Payment")
 CONTRA_TYPES = ("Contra",)
 MONEY_TYPES = RECEIPT_TYPES + PAYMENT_TYPES + CONTRA_TYPES
 JOURNAL_TYPES = ("Stock Journal",)
+# Tally's plain "Journal": an adjustment between ledgers with no stock and no bank line. Not JOURNAL_TYPES above, which
+# is the Stock Journal; the ERP document is a Journal Entry, as the migration made them.
+PLAIN_JOURNAL_TYPES = ("Journal",)
 # Tally's own spellings, including the stray space it carries in "Credit Note ( Purchase)". As the
 # migration did: a credit note, of either kind, is a Sales Invoice return; a debit note, of either
 # kind, a Purchase Invoice return -- whichever side of the business Tally filed it under.
@@ -61,7 +64,7 @@ DEBIT_TYPES = ("Debit Note", "Debit Note (Sales)")
 RETURN_TYPES = CREDIT_TYPES + DEBIT_TYPES
 LEDGER_LINE_ITEM = "TALLY-LEDGER-LINE"
 TAX_ACCOUNT_TYPES = ("Tax", "Round Off")
-HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + JOURNAL_TYPES + PURCHASE_ORDER_TYPES
+HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + JOURNAL_TYPES + PLAIN_JOURNAL_TYPES + PURCHASE_ORDER_TYPES
 # What Tally puts in a tracking-number slot that tracks nothing.
 NO_TRACKING = {"", "not applicable"}
 FALLBACK_ITEM_GROUP = "Tally Imported"
@@ -629,7 +632,7 @@ def _insert(doc: dict):
 def _build_one(voucher: dict, company: str, cache: dict, new_items: list, new_batches: list):
 	"""The draft for one voucher (inserted, not submitted), or None with the reason it moves nothing."""
 	vtype = voucher["type"]
-	if vtype in MONEY_TYPES:
+	if vtype in MONEY_TYPES or vtype in PLAIN_JOURNAL_TYPES:
 		from dms_erp.warehouse.tally_money import build_money_draft
 
 		return build_money_draft(voucher, company)
@@ -977,6 +980,7 @@ _DOCTYPE_OF = (
 	(DEBIT_TYPES, "Purchase Invoice", {"is_return": 1}),
 	(RECEIPT_TYPES + PAYMENT_TYPES, "Payment Entry", {}),
 	(CONTRA_TYPES, "Journal Entry", {}),
+	(PLAIN_JOURNAL_TYPES, "Journal Entry", {}),
 	(PURCHASE_ORDER_TYPES, "Purchase Order", {}),
 	(JOURNAL_TYPES, "Stock Entry", {}),
 )

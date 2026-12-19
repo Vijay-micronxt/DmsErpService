@@ -1,6 +1,6 @@
 {
  "creation": "2026-11-27 00:00:00.000000",
- "modified": "2026-12-03 21:30:00.000000",
+ "modified": "2026-12-19 15:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator",
  "module": "Warehouse",
@@ -66,6 +66,48 @@
    "label": "Read vouchers dated up to"
   },
   {
+   "fieldname": "import_masters_section",
+   "fieldtype": "Section Break",
+   "label": "Masters to create in the ERP",
+   "description": "Missing ones are created before the vouchers of the same run. Nothing already in the ERP is changed.",
+   "depends_on": "tally_to_erp_enabled"
+  },
+  {
+   "fieldname": "pull_item_masters",
+   "fieldtype": "Check",
+   "label": "Items and item groups",
+   "default": "0"
+  },
+  {
+   "fieldname": "pull_customer_masters",
+   "fieldtype": "Check",
+   "label": "Customers",
+   "default": "0"
+  },
+  {
+   "fieldname": "import_masters_column",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "pull_supplier_masters",
+   "fieldtype": "Check",
+   "label": "Suppliers",
+   "default": "0"
+  },
+  {
+   "fieldname": "pull_godown_masters",
+   "fieldtype": "Check",
+   "label": "Godowns (warehouses)",
+   "default": "0"
+  },
+  {
+   "fieldname": "pull_account_masters",
+   "fieldtype": "Check",
+   "label": "Accounts (ledgers)",
+   "default": "0",
+   "description": "Only under a group with the same name as the ledger's Tally group; others are listed in the Tally Sync Log. Check what is created."
+  },
+  {
    "fieldname": "import_types_section",
    "fieldtype": "Section Break",
    "depends_on": "tally_to_erp_enabled"
@@ -85,8 +127,8 @@
    "fieldname": "import_schedule_style",
    "fieldtype": "Select",
    "label": "Run",
-   "options": "Daily\nWeekly\nEvery few minutes",
-   "default": "Daily",
+   "options": "Only on Run now\nDaily\nWeekly\nEvery few minutes",
+   "default": "Only on Run now",
    "depends_on": "tally_to_erp_enabled"
   },
   {
@@ -94,7 +136,7 @@
    "fieldtype": "Time",
    "label": "At",
    "default": "22:00:00",
-   "depends_on": "eval:doc.tally_to_erp_enabled && doc.import_schedule_style!='Every few minutes'"
+   "depends_on": "eval:doc.tally_to_erp_enabled && (doc.import_schedule_style=='Daily' || doc.import_schedule_style=='Weekly')"
   },
   {
    "fieldname": "import_weekly_day",
@@ -232,6 +274,7 @@
   },
   {
    "fieldname": "push_status_section",
+   "depends_on": "erp_to_tally_enabled",
    "fieldtype": "Section Break",
    "label": "ERP to Tally: last run"
   },
@@ -326,6 +369,13 @@
   "import_from_date",
   "import_window_column_1",
   "import_to_date",
+  "import_masters_section",
+  "pull_item_masters",
+  "pull_customer_masters",
+  "import_masters_column",
+  "pull_supplier_masters",
+  "pull_godown_masters",
+  "pull_account_masters",
   "import_types_section",
   "import_types",
   "import_column",

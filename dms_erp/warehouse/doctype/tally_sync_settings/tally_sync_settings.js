@@ -205,8 +205,23 @@ function tick_with_one_click(frm) {
 	});
 }
 
+// The sections of each direction; DMS Sales Settings says which directions this site uses.
+const DIRECTION_SECTIONS = {
+	import: ["import_section", "import_window_section", "import_masters_section", "import_types_section", "import_status_section"],
+	push: ["push_section", "push_range_section", "push_types_section", "push_status_section"],
+};
+
+function show_directions(frm) {
+	const shown = (frm.doc.__onload || {}).shown;
+	if (!shown) return;
+	Object.entries(DIRECTION_SECTIONS).forEach(([direction, sections]) =>
+		sections.forEach((section) => frm.set_df_property(section, "hidden", shown[direction] ? 0 : 1))
+	);
+}
+
 frappe.ui.form.on("Tally Sync Settings", {
 	refresh(frm) {
+		show_directions(frm);
 		tick_with_one_click(frm);
 		hide_timezone_hint(frm, ["agent_last_seen", "import_last_run", "push_last_run"]);
 		const stale = !frm.doc.agent_last_seen || moment().diff(moment(frm.doc.agent_last_seen), "minutes") > 5;

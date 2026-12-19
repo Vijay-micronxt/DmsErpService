@@ -106,8 +106,8 @@ class TestAutoSubmit(FrappeTestCase):
 		doc = frappe.get_doc("Tally Sync Settings")
 		doc.ensure_rows()
 		self.assertTrue(all(row.auto_submit for row in doc.import_types))
-		# the Purchase Order types are listed but off until somebody ticks them
-		self.assertEqual({r.voucher_type for r in doc.import_types if not r.enabled}, set(S.PURCHASE_ORDER_TYPES))
+		# the Purchase Order types and the plain Journal are listed but off until somebody ticks them
+		self.assertEqual({r.voucher_type for r in doc.import_types if not r.enabled}, set(S.OPT_IN_TYPES))
 
 	def test_nothing_is_submitted_when_no_type_is_ticked(self):
 		self._tick()

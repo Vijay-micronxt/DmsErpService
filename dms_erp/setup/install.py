@@ -28,6 +28,12 @@ APP_ROLES = [
 ]
 
 
+def show_tally_to_erp_by_default():
+	from dms_erp.patches.show_tally_to_erp_by_default import execute
+
+	execute()
+
+
 def after_install():
 	create_app_roles()
 	setup_auth()
@@ -38,6 +44,7 @@ def after_install():
 	setup_sales()
 	setup_print_formats()
 	setup_permissions()
+	show_tally_to_erp_by_default()  # a new site runs no patches, so tick it here as well
 
 
 def after_migrate():
