@@ -465,6 +465,14 @@ def _maybe_auto_reply(dealer: str, text: str):
 	same stock-only reply as an availability_check, plus one line saying price
 	depends on order details.
 
+	An out-of-stock reply only invites "let us know if you'd like us to check
+	alternatives" when resolve_item_mention's own altItemId says one is
+	actually mapped -- client request, Dec 2026: don't ask a question with no
+	possible useful answer. (item.get("altItemId") alone, not the full
+	catalog-visibility/real-stock check _alt_item_suggestion does for the
+	actual yes/no reply -- that fuller check only matters once the dealer says
+	yes, not for deciding whether to invite the question at all.)
+
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
 	docstring."""
@@ -512,10 +520,15 @@ def _maybe_auto_reply(dealer: str, text: str):
 			).format(item["name"], int(on_hand))
 			if is_price_check:
 				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
-	else:
+	elif item.get("altItemId"):
+		# Only invite the question when there's actually a mapped alternative to
+		# answer it with -- _maybe_follow_up_reply's own _OUT_OF_STOCK_OFFER_MARKER
+		# match depends on this phrase only appearing when it's a real offer.
 		reply = _(
 			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
 		).format(item["name"])
+	else:
+		reply = _("{0} is currently out of stock. We'll notify you as soon as it's back.").format(item["name"])
 
 	_dispatch_auto_reply(dealer, reply, related_reference=inquiry["id"])
 
