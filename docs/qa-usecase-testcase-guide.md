@@ -1538,3 +1538,19 @@ For quick reference — do not file these as bugs, and don't spend QA time hunti
 If you find behavior that contradicts a "built" section above, that's a real regression —
 file it. If you find a gap listed here behaving differently than "absent," that's worth a
 note too, since it may mean partial work landed since this guide was last updated.
+
+## 33. A dealer's own system calling with an API key and secret
+
+| ID | Case | Steps | Expected |
+|---|---|---|---|
+| TC-KEY-01 | Make the key | In ERP Desk create a User, tick the role DMS Dealer and save; "Dealer" then appears on the User Details tab (it is not shown for other users) - set it to the dealer's Customer and save, then User > API Access > Generate Keys. | A key and a secret are shown once. |
+| TC-KEY-02 | Items and enquiries | With `Authorization: token <key>:<secret>` call get_catalog, get_item, check_availability, raise_inquiry, raise_inquiries, list_my_enquiries, get_my_enquiry (all `dms_erp.sales.dealer_portal_api.`). | 200, that dealer's data. |
+| TC-KEY-02b | Everything else | With the same key call list_my_orders, accept_quotation, cancel_my_order, list_my_invoices, my_dues. Then sign in to the dealer app as that dealer. | The key gets 403 "This API key can only be used for items and enquiries."; the app still shows orders, invoices and dues. |
+| TC-KEY-03 | Staff endpoint | Call `.../dms_erp.sales.inquiry_api.list_inquiries` or `/api/resource/Customer` with the same key. | 403 "This account can only access the dealer portal." |
+| TC-KEY-04 | Wrong secret | Same call with a wrong secret. | 401. |
+| TC-KEY-05 | Staff key unaffected | The Tally agent's key (staff user) still works on its own endpoints. | 200. |
+| TC-KEY-06 | Stop a key | Generate new keys, or disable the user. | The old key no longer works. |
+| TC-KEY-07 | Portal login unaffected | With the hand-made API user in place, sign in to the dealer portal with the main number (OTP, then email + password). | Signs in as the portal account; the password works; staff's dealer list shows the portal account's status, not the API user's. |
+| TC-KEY-08 | Role forgotten | Create a User with "Dealer" set but no DMS Dealer role, generate keys, call `dealer_portal_api.get_catalog`. | 403 "This account is not set up as a dealer account." |
+| TC-KEY-09 | Own catalogue only | With the key call get_catalog (also with `scope=other`), then get_item, check_availability and raise_inquiry for a sellable item not switched on for this dealer. Repeat in the dealer app. | The key lists only the dealer's catalogue items and the other calls get 403 "... is not a valid item."; the app still shows every sellable item, the others enquire-only. |
+| TC-KEY-10 | No price or company detail | With the key call all seven APIs, including an enquiry staff have quoted. | No price, stock count, supplier, MOQ, staff name or linked quotation anywhere; items show inStock and inTransitQty/inTransitEta; check_availability shows available / shortfall and when more arrives. The dealer app is unchanged. |

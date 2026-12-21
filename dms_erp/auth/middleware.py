@@ -45,6 +45,22 @@ DEALER_PORTAL_PREFIXES = (
 )
 
 
+# What a dealer company's own software may do with its API key: read items and raise/read enquiries, nothing
+# else (the client's scope). The app a dealer signs in to keeps every dealer endpoint.
+DEALER_API_KEY_METHODS = frozenset(
+	f"dms_erp.sales.dealer_portal_api.{name}"
+	for name in (
+		"get_catalog",
+		"get_item",
+		"check_availability",
+		"raise_inquiry",
+		"raise_inquiries",
+		"list_my_enquiries",
+		"get_my_enquiry",
+	)
+)
+
+
 def _enforce_dealer_scope(request, user: str):
 	roles = set(frappe.get_roles(user))
 	if "DMS Dealer" not in roles or roles & set(STAFF_ROLES):
@@ -53,6 +69,13 @@ def _enforce_dealer_scope(request, user: str):
 	method_path = request.path.removeprefix("/api/method/")
 	if not method_path.startswith(DEALER_PORTAL_PREFIXES):
 		frappe.throw("This account can only access the dealer portal.", frappe.PermissionError)
+
+
+def signed_in_with_api_key() -> bool:
+	request = getattr(frappe.local, "request", None)
+	if not request:
+		return False
+	return (request.headers.get("Authorization") or "").split(" ")[0].lower() in ("token", "basic")
 
 
 def authenticate_request():
@@ -92,3 +115,28 @@ def authenticate_request():
 	frappe.local.form_dict = form_dict
 
 	_enforce_dealer_scope(request, user)
+
+
+def confine_dealer_api_key():
+	"""`auth_hooks` entry: the dealer-only lock for a dealer's own system calling with an ERPNext API key + secret.
+
+	A dealer company's software signs in with `Authorization: token <key>:<secret>` (generated on a User under
+	"API Access") instead of a login token. Frappe turns the key into that User on its own, and `_current_dealer()`
+	then finds the dealer from `User.custom_dealer`, so the dealer endpoints work unchanged. What Frappe does not do
+	is the confinement `authenticate_request` gives a login token: without this a dealer's key could call every
+	staff endpoint, most of which have never checked a role on a read (see this module's docstring). Registered as
+	an auth hook because Frappe resolves the key after `before_request` has run, so only here is the user known.
+
+	Only key logins are looked at. A login token was confined already, and a cookie session is the Desk's business.
+	A staff user's key (the Tally agent's, say) is not a dealer-only account, so `_enforce_dealer_scope` lets it by."""
+	if not signed_in_with_api_key():
+		return
+	user = frappe.session.user
+	if not user or user == "Guest":
+		return
+	request = frappe.local.request
+	_enforce_dealer_scope(request, user)
+	roles = set(frappe.get_roles(user))
+	dealer_only = "DMS Dealer" in roles and not roles & set(STAFF_ROLES)
+	if dealer_only and request.path.removeprefix("/api/method/") not in DEALER_API_KEY_METHODS:
+		frappe.throw("This API key can only be used for items and enquiries.", frappe.PermissionError)

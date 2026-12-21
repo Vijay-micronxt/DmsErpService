@@ -25,6 +25,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, now_datetime, today
 
+from dms_erp.auth.middleware import signed_in_with_api_key
 from dms_erp.catalog.api import _serialize as _serialize_item
 from dms_erp.catalog.api import get_product, resolve_dealer_code
 from dms_erp.catalog.dealer_catalog_api import _dealer_catalog_export_html, browsable_catalog_for, catalog_for, is_visible
@@ -69,7 +70,62 @@ def _current_dealer() -> str:
 	dealer = frappe.db.get_value("User", frappe.session.user, "custom_dealer")
 	if not dealer:
 		frappe.throw(_("This account is not linked to a dealer."), frappe.PermissionError)
+	# A key is made on a User set up by hand, and without this role that User is not confined to the
+	# dealer APIs (auth.middleware._enforce_dealer_scope). A login token's User gets the role from the app.
+	if signed_in_with_api_key() and "DMS Dealer" not in frappe.get_roles():
+		frappe.throw(_("This account is not set up as a dealer account."), frappe.PermissionError)
 	return dealer
+
+
+def _require_in_own_catalog_for_key(dealer: str, items) -> None:
+	"""A dealer's own software (API key) deals only in the dealer's catalogue (client request, 21 Dec 2026).
+	The app keeps showing every sellable item, the others as enquire-only. The refusal is worded like the one
+	for an unknown item, so a key cannot be used to learn what else exists."""
+	if not signed_in_with_api_key():
+		return
+	allowed = set(catalog_for(dealer))
+	for item in items:
+		if item not in allowed:
+			frappe.throw(_("{0} is not a valid item.").format(item), frappe.PermissionError)
+
+
+# What an API key gets back (client request, 21 Dec 2026): item details, the enquiry and availability --
+# no price, no stock count and nothing of Pacific's own working (supplier, lead time, MOQ, staff, linked
+# quotation). Listed by name, not removed by name, so a field added to these replies later stays private
+# until someone decides otherwise. The app's login token gets the full replies.
+_KEY_ITEM_FIELDS = (
+	"id", "code", "name", "dealerCode", "size", "thickness", "finish", "color", "baseColour",
+	"colourAttribute1", "colourAttribute2", "designAttribute1", "designAttribute2", "series", "category",
+	"hsnCode", "images", "piecesPerBox", "stockUom", "sqftPerBox", "weightPerBoxKg", "heightMm", "widthMm",
+	"status", "statusLabel", "inTransitQty", "inTransitEta",
+)
+_KEY_ENQUIRY_FIELDS = ("id", "number", "date", "createdAt", "status", "itemCount", "expectedDelivery", "customerPo")
+_KEY_LINE_FIELDS = (
+	"lineId", "productId", "productName", "requestedStyle", "qty", "enteredQty", "enteredUom", "enteredBoxes",
+	"damagedStock", "preferredBatchNo", "available", "availabilityStatus", "piecesPerBox", "totalPieces",
+	"weightPerBoxKg", "totalWeightKg", "sqftPerBox", "totalSqft", "sqmPerBox", "totalSqm", "images",
+)
+
+
+def _only(data: dict, fields: tuple) -> dict:
+	return {key: data[key] for key in fields if key in data}
+
+
+def _item_for_key(entry: dict) -> dict:
+	if not signed_in_with_api_key():
+		return entry
+	# Whether there is stock, not how much: the portal never shows a figure beyond the dealer's own quantity.
+	return {**_only(entry, _KEY_ITEM_FIELDS), "inStock": flt(entry.get("availableStockQty")) > 0}
+
+
+def _lines_for_key(lines: list[dict]) -> list[dict]:
+	return [_only(line, _KEY_LINE_FIELDS) for line in lines] if signed_in_with_api_key() else lines
+
+
+def _enquiry_for_key(data: dict) -> dict:
+	if not signed_in_with_api_key():
+		return data
+	return {**_only(data, _KEY_ENQUIRY_FIELDS), "items": _lines_for_key(data["items"])}
 
 
 def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False) -> dict:
@@ -252,6 +308,8 @@ def get_catalog(
 	not require both at once."""
 	dealer = _current_dealer()
 	limit, offset = clamp(limit, offset)
+	if signed_in_with_api_key():
+		scope = "assigned"  # whatever was asked for, see _require_in_own_catalog_for_key
 
 	# The set of items, its filters and its search are all resolved in SQL. This used to take every
 	# sellable item code into Python, then send lists of ~4,300 codes back into three or four
@@ -276,7 +334,7 @@ def get_catalog(
 		pluck=True,
 	)
 	return {
-		"items": [_catalog_entry(code, dealer) for code in codes],
+		"items": [_item_for_key(_catalog_entry(code, dealer)) for code in codes],
 		"total": total,
 		"limit": limit,
 		"offset": offset,
@@ -359,9 +417,10 @@ def get_item(item: str) -> dict:
 	assigned to them yet (orderable: false on the response is what actually stops
 	them booking it — see _catalog_entry/convert_to_order)."""
 	dealer = _current_dealer()
+	_require_in_own_catalog_for_key(dealer, [item])
 	if item not in set(browsable_catalog_for(dealer)):
 		frappe.throw(_("{0} is not a valid item.").format(item), frappe.PermissionError)
-	return _catalog_entry(item, dealer, every_batch=True)
+	return _item_for_key(_catalog_entry(item, dealer, every_batch=True))
 
 
 @frappe.whitelist(methods=["GET"])
@@ -428,6 +487,7 @@ def raise_inquiry(
 	checks it; see that function's own docstring for how it carries onto the
 	eventual order via convert_to_order."""
 	dealer = _current_dealer()
+	_require_in_own_catalog_for_key(dealer, [item])
 	# Said here, as every other item endpoint of this module does: left to the Inquiry's own link check it
 	# reached the dealer as ERPNext's "Could not find Row #1: Item: ..." (an item pulled or renamed while
 	# their page was open, or a hand-made request).
@@ -457,7 +517,7 @@ def raise_inquiry(
 	# 12 Nov 2026 rebuild moved the old top-level `price` into a `prices` dict
 	# (one per line), same rule, same thing to strip here.
 	data.pop("prices", None)
-	return data
+	return _enquiry_for_key(data)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -504,6 +564,7 @@ def raise_inquiries(items, remarks: str | None = None, customer_po: str | None =
 		frappe.throw(_("Add at least one item."), frappe.ValidationError)
 	if len(entries) > MAX_ENQUIRY_ITEMS:
 		frappe.throw(_("An enquiry can list at most {0} items.").format(MAX_ENQUIRY_ITEMS), frappe.ValidationError)
+	_require_in_own_catalog_for_key(dealer, [e.get("item") for e in entries])
 
 	allowed = set(browsable_catalog_for(dealer))
 	seen: set[tuple[str, bool, str | None]] = set()
@@ -551,7 +612,7 @@ def raise_inquiries(items, remarks: str | None = None, customer_po: str | None =
 	# requestGroup kept in the response shape (now just this one Inquiry's own id)
 	# for any caller still reading it after the rebuild -- real grouping is gone,
 	# this is the whole enquiry now.
-	return {"requestGroup": inquiry["id"], "enquiry": inquiry["id"], "items": inquiry["items"]}
+	return {"requestGroup": inquiry["id"], "enquiry": inquiry["id"], "items": _lines_for_key(inquiry["items"])}
 
 
 def _short_rows(item_rows: list[dict]) -> list[dict]:
@@ -654,10 +715,11 @@ def check_availability(items) -> list[dict]:
 	only: the dealer is told which batches the available boxes would come from instead of a bare
 	"Not available". `inTransit` is stock already on an open Purchase Order and when the first of it
 	is due, so a short line can also say when the rest may arrive."""
-	_current_dealer()
+	dealer = _current_dealer()
 	entries = frappe.parse_json(items) if isinstance(items, str) else items
 	if not entries or len(entries) > MAX_ENQUIRY_ITEMS:
 		frappe.throw(_("Send between 1 and {0} items.").format(MAX_ENQUIRY_ITEMS), frappe.ValidationError)
+	_require_in_own_catalog_for_key(dealer, [e.get("item") for e in entries])
 
 	transit = _in_transit_by_item({e.get("item") for e in entries if e.get("item")})
 	result = []
@@ -941,12 +1003,13 @@ def list_my_inquiries(status: str | None = None, search: str | None = None, limi
 
 @frappe.whitelist(methods=["GET"])
 def list_my_enquiries(status: str | None = None, search: str | None = None, limit: int = 20, offset: int = 0):
-	return list_my_inquiries(status=status, search=search, limit=limit, offset=offset)
+	data = list_my_inquiries(status=status, search=search, limit=limit, offset=offset)
+	return {**data, "items": [_enquiry_for_key(row) for row in data["items"]]}
 
 
 @frappe.whitelist(methods=["GET"])
 def get_my_enquiry(enquiry: str) -> dict:
-	return get_my_inquiry(enquiry)
+	return _enquiry_for_key(get_my_inquiry(enquiry))
 
 
 @frappe.whitelist(methods=["POST"])

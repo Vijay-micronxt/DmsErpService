@@ -58,12 +58,19 @@ OTP_LENGTH = 6
 OTP_TTL_MINUTES = 5
 MAX_OTP_ATTEMPTS = 5
 OTP_RESEND_COOLDOWN_SECONDS = 60
+# The shape of the address `_dealer_portal_user` gives the accounts it creates. A dealer can also have a
+# User made by hand in Desk for their own software (API key + secret), which has no phone either.
+PORTAL_USER_LIKE = "dealer-%@dealer.dms-erp.local"
 
 
 def _main_portal_user(dealer: str) -> str | None:
 	"""The account of the dealer's main number -- the one created before per-phone accounts existed
 	(no custom_dealer_phone), and the one email + password sign-in resolves to."""
-	return frappe.db.get_value("User", {"custom_dealer": dealer, "custom_dealer_phone": ["is", "not set"]}, "name")
+	return frappe.db.get_value(
+		"User",
+		{"custom_dealer": dealer, "custom_dealer_phone": ["is", "not set"], "name": ["like", PORTAL_USER_LIKE]},
+		"name",
+	)
 
 
 def _dealer_portal_user(dealer: str, phone: str | None = None) -> str:
