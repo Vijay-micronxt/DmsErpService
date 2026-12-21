@@ -43,7 +43,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime, get_system_timezone, now_datetime
 
-from dms_erp.comms.intent import classify_message
+from dms_erp.comms.intent import classify_affirmation, classify_message
 from dms_erp.comms.utils import MESSAGE_TEMPLATES, verify_webhook_secret
 from dms_erp.pagination import clamp
 from dms_erp.phone_utils import dealer_for_phone
@@ -345,15 +345,103 @@ def webhook_inbound_message(
 
 
 def _whatsapp_auto_reply_send_enabled() -> bool:
-	"""DMS Sales Settings.whatsapp_auto_reply_send_enabled defaults to on (Check,
+	"""WhatsApp Settings.whatsapp_auto_reply_send_enabled defaults to on (Check,
 	default "1"), but frappe.db.get_single_value doesn't apply a field's own schema
 	default until the settings form has actually been saved once on this site -- it
 	just returns None for a never-saved field, which cint() would wrongly read as
 	off. Same trap already hit by Tally Sync's own on/off switches (see
 	warehouse.tally_settings.DIRECTION_SWITCHES) -- an unset value here must read as
 	"on", not "off"."""
-	value = frappe.db.get_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled")
+	value = frappe.db.get_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled")
 	return bool(cint(value)) if value not in (None, "") else True
+
+
+def _whatsapp_price_reply_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_price_reply_enabled -- unlike the auto-reply send
+	toggle above, this defaults OFF: comms.flow_api's own WhatsApp bot
+	(get_item_info) has an explicit, dated client rule never to show a real price
+	over WhatsApp (Oct 2026 -- price depends on order/delivery details that only
+	exist once a quotation is prepared; deliberately overrides even
+	Customer.custom_price_visible there). Turning this on is a per-site, opt-in
+	departure from that policy for this one LLM-driven path specifically, not a
+	reversal of it -- flow_api's own behavior is untouched either way. Because the
+	default is off, a never-saved value reading as cint(None) == 0 is already
+	correct -- no "unset means on" workaround needed here, unlike the toggle
+	above."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled")))
+
+
+# Must match the out-of-stock reply's own wording below -- this is our own
+# generated text, never dealer input, so string-matching it here is safe.
+_OUT_OF_STOCK_OFFER_MARKER = "check alternatives"
+
+
+def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
+	"""Handles a dealer's reply to our own immediately-preceding out-of-stock
+	"check alternatives" offer -- "yes"/"proceed"/"haan"/"theek hai"/etc., never
+	a fixed word list (see comms.intent.classify_affirmation's own docstring for
+	why: dealers answer in far more ways than a plain yes/no, in English, Hindi
+	and Hinglish, the same problem classify_message already solves for the main
+	intent). True when handled (the caller must not also run the normal
+	classify-and-reply path on the same message); False otherwise -- most
+	inbound messages aren't a reply to anything and must reach that path
+	unaffected.
+
+	Checks the previous message (cheap, deterministic, no LLM call) before ever
+	calling classify_affirmation -- most messages aren't following an
+	out-of-stock offer at all, so there's no reason to spend an LLM call finding
+	that out. list_all_messages' last entry is this inbound message, just
+	logged by _log_inbound_message, so the entry before it is "the previous
+	message" -- webhook_inbound_message's flow is strict ping-pong (one inbound
+	triggers at most one outbound, synchronously, never interleaved), so that's
+	also "our last offer"; a reply arriving after anything else happened in
+	between is genuinely ambiguous and must be left alone, not guessed at."""
+	thread = list_all_messages(dealer)
+	if len(thread) < 2:
+		return False
+	previous = thread[-2]
+	if previous["direction"] != "Outbound" or _OUT_OF_STOCK_OFFER_MARKER not in previous["text"]:
+		return False
+	if previous["relatedType"] != "Inquiry" or not previous["relatedRef"]:
+		return False
+
+	answer = classify_affirmation(text)
+	if not answer:
+		return False
+
+	if answer == "no":
+		reply = _("No problem — we'll notify you as soon as it's back in stock.")
+	else:
+		# That Inquiry always has exactly one item (qty=1, single-item
+		# _create_inquiry) -- see _maybe_auto_reply's own call site.
+		item_code = frappe.db.get_value("Inquiry Item", {"parent": previous["relatedRef"]}, "item")
+		if not item_code:
+			return False
+		from dms_erp.catalog.api import _get_alt_item
+		from dms_erp.comms.flow_api import _alt_item_suggestion
+
+		alt = _alt_item_suggestion(dealer, {"altItemId": _get_alt_item(item_code)})
+		reply = (
+			_("You may also consider {0}.").format(alt)
+			if alt
+			else _(
+				"We don't have a ready alternative right now — we'll notify you as soon as the original item is back in stock."
+			)
+		)
+
+	_dispatch_auto_reply(dealer, reply, related_reference=previous["relatedRef"])
+	return True
+
+
+def _dispatch_auto_reply(dealer: str, reply: str, related_reference: str | None = None):
+	"""The real-send-then-log pair every auto-reply path shares -- see
+	_maybe_auto_reply's own docstring for why only this module's auto-reply
+	paths get a real send at all."""
+	from dms_erp.comms.whats91 import send_text_message
+
+	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
+	sent = send_text_message(phone, reply) if phone and _whatsapp_auto_reply_send_enabled() else False
+	_send_message(dealer, reply, related_type="Inquiry", related_reference=related_reference, status="Sent" if sent else "Failed")
 
 
 def _maybe_auto_reply(dealer: str, text: str):
@@ -366,12 +454,24 @@ def _maybe_auto_reply(dealer: str, text: str):
 	specifically, since this always fires as an immediate reply to the dealer's own
 	just-received inbound message, so it's always inside WhatsApp's free-form
 	session window (see that function's own docstring for why that matters).
-	Gated by DMS Sales Settings.whatsapp_auto_reply_send_enabled (default on) --
+	Gated by WhatsApp Settings.whatsapp_auto_reply_send_enabled (default on) --
 	per this app's white-label convention, a site can turn the real send back off
 	without touching the inquiry/reply logic itself, same as if whats91 were
-	unreachable (logged, status Failed)."""
+	unreachable (logged, status Failed).
+
+	A price_check reply only ever includes a real ₹ number when
+	WhatsApp Settings.whatsapp_price_reply_enabled is also on (default off --
+	see that helper's own docstring for why); off, a price question gets the
+	same stock-only reply as an availability_check, plus one line saying price
+	depends on order details.
+
+	First checks whether this is a reply to our own last out-of-stock offer
+	(_maybe_follow_up_reply) before any of the above -- see that function's own
+	docstring."""
+	if _maybe_follow_up_reply(dealer, text):
+		return
+
 	from dms_erp.catalog.api import resolve_item_mention
-	from dms_erp.comms.whats91 import send_text_message
 	from dms_erp.sales.inquiry_api import _create_inquiry
 	from dms_erp.warehouse.utils import total_stock_for_item
 
@@ -387,25 +487,37 @@ def _maybe_auto_reply(dealer: str, text: str):
 		return
 
 	try:
-		_create_inquiry(dealer=dealer, item=item["id"], qty=1, source="WhatsApp")
+		inquiry = _create_inquiry(dealer=dealer, item=item["id"], qty=1, source="WhatsApp")
 	except (frappe.PermissionError, frappe.ValidationError):
 		# Not in this dealer's assigned catalog, or no longer sellable -- can't
 		# confidently auto-reply "yes it's available" here either.
 		return
 
 	on_hand = total_stock_for_item(item["id"])
+	is_price_check = classification["intent"] == "price_check"
 	if on_hand > 0:
-		reply = _(
-			"Good news — {0} is back in stock ({1} boxes available). Let us know if you'd like to confirm the order."
-		).format(item["name"], int(on_hand))
+		rate = None
+		if is_price_check and _whatsapp_price_reply_enabled():
+			from dms_erp.pricing.api import get_price_for_dealer
+
+			rate = get_price_for_dealer(item["id"], dealer)
+
+		if rate is not None:
+			reply = _(
+				"{0} is in stock ({1} boxes available) at ₹{2} per box. Let us know if you'd like to confirm the order."
+			).format(item["name"], int(on_hand), f"{rate:,.0f}")
+		else:
+			reply = _(
+				"Good news — {0} is back in stock ({1} boxes available). Let us know if you'd like to confirm the order."
+			).format(item["name"], int(on_hand))
+			if is_price_check:
+				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
 	else:
 		reply = _(
 			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
 		).format(item["name"])
 
-	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
-	sent = send_text_message(phone, reply) if phone and _whatsapp_auto_reply_send_enabled() else False
-	_send_message(dealer, reply, related_type="Inquiry", status="Sent" if sent else "Failed")
+	_dispatch_auto_reply(dealer, reply, related_reference=inquiry["id"])
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
