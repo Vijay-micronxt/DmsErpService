@@ -41,6 +41,20 @@ get_price_for_dealer`, the same function `quotation_api`/`dealer_catalog_api`
 already use) when one is published; otherwise it falls back to the same
 acknowledgment-only wording as off.
 
+A dealer's own "yes"/"proceed"/"haan"/"theek hai" reply to our out-of-stock
+offer ("...let us know if you'd like us to check alternatives.") is
+recognized and answered by `_maybe_follow_up_reply`, checked first, before
+any of the above — `intent.classify_affirmation` (not a fixed word list, for
+the same reason `classify_message` isn't one) classifies the reply, but only
+once a cheap, deterministic check already confirms the immediately-preceding
+message was that exact offer. "Yes" gets a real alternative item when one
+exists (reusing `flow_api._alt_item_suggestion`/`catalog.api._get_alt_item`
+as-is); "no" just gets a short acknowledgment. A reply to anything else — an
+in-stock offer, an older message with something else in between — is left
+alone, not guessed at; this is strict ping-pong (one inbound triggers at most
+one outbound), so "the previous message" and "our last offer" are the same
+thing here.
+
 **WhatsApp Settings** (`doctype/whatsapp_settings`, Single) replaces the old
 home for the auto-reply toggle (it used to live on `DMS Sales Settings`,
 unrelated to everything else there) and also shows live status underneath:

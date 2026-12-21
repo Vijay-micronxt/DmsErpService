@@ -154,6 +154,15 @@ rate (`pricing.api.get_price_for_dealer`). The page also shows live status
 (which of the keys above are actually configured, and what each WhatsApp
 feature is doing right now) — see `dms_erp/comms/README.md`.
 
+A dealer's own "yes"/"proceed"/"haan"/etc. reply to our out-of-stock
+"check alternatives" offer is recognized and answered (a real alternative
+when one exists, an acknowledgment otherwise) via a second, narrower LLM
+call (`intent.classify_affirmation`) — never a fixed word list, since
+dealers answer in far more ways than a plain yes/no — but only once a
+cheap, deterministic check already confirms the message right before this
+one actually was that exact offer. See `dms_erp/comms/README.md` for the
+full reasoning.
+
 BRD C.5's route planning (`dms_erp/purchase/routing_client.py`) sequences and
 measures a multi-stop pickup run with openrouteservice (free plan, key from
 openrouteservice.org, served from `api.heigit.org`):
