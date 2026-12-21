@@ -345,15 +345,30 @@ def webhook_inbound_message(
 
 
 def _whatsapp_auto_reply_send_enabled() -> bool:
-	"""DMS Sales Settings.whatsapp_auto_reply_send_enabled defaults to on (Check,
+	"""WhatsApp Settings.whatsapp_auto_reply_send_enabled defaults to on (Check,
 	default "1"), but frappe.db.get_single_value doesn't apply a field's own schema
 	default until the settings form has actually been saved once on this site -- it
 	just returns None for a never-saved field, which cint() would wrongly read as
 	off. Same trap already hit by Tally Sync's own on/off switches (see
 	warehouse.tally_settings.DIRECTION_SWITCHES) -- an unset value here must read as
 	"on", not "off"."""
-	value = frappe.db.get_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled")
+	value = frappe.db.get_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled")
 	return bool(cint(value)) if value not in (None, "") else True
+
+
+def _whatsapp_price_reply_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_price_reply_enabled -- unlike the auto-reply send
+	toggle above, this defaults OFF: comms.flow_api's own WhatsApp bot
+	(get_item_info) has an explicit, dated client rule never to show a real price
+	over WhatsApp (Oct 2026 -- price depends on order/delivery details that only
+	exist once a quotation is prepared; deliberately overrides even
+	Customer.custom_price_visible there). Turning this on is a per-site, opt-in
+	departure from that policy for this one LLM-driven path specifically, not a
+	reversal of it -- flow_api's own behavior is untouched either way. Because the
+	default is off, a never-saved value reading as cint(None) == 0 is already
+	correct -- no "unset means on" workaround needed here, unlike the toggle
+	above."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled")))
 
 
 def _maybe_auto_reply(dealer: str, text: str):
@@ -366,10 +381,16 @@ def _maybe_auto_reply(dealer: str, text: str):
 	specifically, since this always fires as an immediate reply to the dealer's own
 	just-received inbound message, so it's always inside WhatsApp's free-form
 	session window (see that function's own docstring for why that matters).
-	Gated by DMS Sales Settings.whatsapp_auto_reply_send_enabled (default on) --
+	Gated by WhatsApp Settings.whatsapp_auto_reply_send_enabled (default on) --
 	per this app's white-label convention, a site can turn the real send back off
 	without touching the inquiry/reply logic itself, same as if whats91 were
-	unreachable (logged, status Failed)."""
+	unreachable (logged, status Failed).
+
+	A price_check reply only ever includes a real ₹ number when
+	WhatsApp Settings.whatsapp_price_reply_enabled is also on (default off --
+	see that helper's own docstring for why); off, a price question gets the
+	same stock-only reply as an availability_check, plus one line saying price
+	depends on order details."""
 	from dms_erp.catalog.api import resolve_item_mention
 	from dms_erp.comms.whats91 import send_text_message
 	from dms_erp.sales.inquiry_api import _create_inquiry
@@ -394,10 +415,24 @@ def _maybe_auto_reply(dealer: str, text: str):
 		return
 
 	on_hand = total_stock_for_item(item["id"])
+	is_price_check = classification["intent"] == "price_check"
 	if on_hand > 0:
-		reply = _(
-			"Good news — {0} is back in stock ({1} boxes available). Let us know if you'd like to confirm the order."
-		).format(item["name"], int(on_hand))
+		rate = None
+		if is_price_check and _whatsapp_price_reply_enabled():
+			from dms_erp.pricing.api import get_price_for_dealer
+
+			rate = get_price_for_dealer(item["id"], dealer)
+
+		if rate is not None:
+			reply = _(
+				"{0} is in stock ({1} boxes available) at ₹{2} per box. Let us know if you'd like to confirm the order."
+			).format(item["name"], int(on_hand), f"{rate:,.0f}")
+		else:
+			reply = _(
+				"Good news — {0} is back in stock ({1} boxes available). Let us know if you'd like to confirm the order."
+			).format(item["name"], int(on_hand))
+			if is_price_check:
+				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
 	else:
 		reply = _(
 			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."

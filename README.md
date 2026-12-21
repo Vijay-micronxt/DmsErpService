@@ -141,9 +141,18 @@ response shape.
 `dms_erp_whats91_auth_token` is also shared by the availability/price
 auto-reply's own real send (`comms/api.py`'s `_maybe_auto_reply` ->
 `whats91.send_text_message`, a free-form session message, not a template) —
-toggle that one specifically, independent of the token, with **DMS Sales
-Settings → WhatsApp Auto-Reply → Send the Availability/Price Auto-Reply on
-WhatsApp** (on by default; off falls back to the old log-only behavior).
+toggle that one specifically, independent of the token, with **WhatsApp
+Settings → Send the Availability/Price Auto-Reply on WhatsApp** (on by
+default; off falls back to the old log-only behavior). That same page's
+**Include a Real Price in the Price Auto-Reply** (off by default) is a
+separate, deliberate opt-in: Pacific's other WhatsApp bot (`flow_api.py`)
+never shows a price over WhatsApp at all (price depends on order/delivery
+details that only exist once a quotation is prepared), and this new LLM
+auto-reply follows that same policy by default too — switching it on departs
+from that policy for this one path only, using the dealer's own real tiered
+rate (`pricing.api.get_price_for_dealer`). The page also shows live status
+(which of the keys above are actually configured, and what each WhatsApp
+feature is doing right now) — see `dms_erp/comms/README.md`.
 
 BRD C.5's route planning (`dms_erp/purchase/routing_client.py`) sequences and
 measures a multi-stop pickup run with openrouteservice (free plan, key from

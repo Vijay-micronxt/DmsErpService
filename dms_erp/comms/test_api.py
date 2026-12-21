@@ -256,11 +256,11 @@ class TestCommsAutoReply(FrappeTestCase):
 		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
 		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
 		mock_stock.return_value = 40.0
-		frappe.db.set_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled", 0)
 		try:
 			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
 		finally:
-			frappe.db.set_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled", 1)
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled", 1)
 
 		mock_send_text.assert_not_called()
 		reply = comms_api.last_message(self.dealer)
@@ -272,12 +272,109 @@ class TestCommsAutoReply(FrappeTestCase):
 		# hit by Tally Sync's switches (warehouse.tally_settings.DIRECTION_SWITCHES);
 		# an unset value here must still read as "on".
 		frappe.db.sql(
-			"delete from `tabSingles` where doctype = 'DMS Sales Settings' and field = %s",
+			"delete from `tabSingles` where doctype = 'WhatsApp Settings' and field = %s",
 			("whatsapp_auto_reply_send_enabled",),
 		)
-		self.assertIsNone(frappe.db.get_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled"))
+		self.assertIsNone(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled"))
 		self.assertTrue(comms_api._whatsapp_auto_reply_send_enabled())
-		frappe.db.set_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled", 1)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled", 1)
+
+	@patch("dms_erp.pricing.api.get_price_for_dealer")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_price_check_includes_a_real_price_when_the_setting_is_on(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_price
+	):
+		mock_classify.return_value = {"intent": "price_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+		mock_price.return_value = 360.0
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 price kya hai")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 0)
+
+		mock_price.assert_called_once_with("GVT-6013", self.dealer)
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("₹360", reply["text"])
+
+	@patch("dms_erp.pricing.api.get_price_for_dealer")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_price_check_has_no_price_when_the_setting_is_off(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_price
+	):
+		# Off is the default -- matches flow_api.get_item_info's own "never show
+		# price over WhatsApp" policy until a site explicitly opts in.
+		mock_classify.return_value = {"intent": "price_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 price kya hai")
+
+		mock_price.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertNotIn("₹", reply["text"])
+		self.assertIn("quotation", reply["text"])
+
+	@patch("dms_erp.pricing.api.get_price_for_dealer")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_price_check_falls_back_to_no_price_when_none_is_published(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_price
+	):
+		mock_classify.return_value = {"intent": "price_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+		mock_price.return_value = None
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 price kya hai")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertNotIn("₹", reply["text"])
+		self.assertIn("quotation", reply["text"])
+
+	@patch("dms_erp.pricing.api.get_price_for_dealer")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_price_check_out_of_stock_matches_availability_wording(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_price
+	):
+		# No price to quote on an item that isn't available either way -- out of
+		# stock looks identical whether the question was about price or stock.
+		mock_classify.return_value = {"intent": "price_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 price kya hai")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 0)
+
+		mock_price.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("out of stock", reply["text"])
+		self.assertNotIn("₹", reply["text"])
 
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.comms.api.classify_message")
