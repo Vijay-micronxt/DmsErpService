@@ -659,3 +659,14 @@ container, the following were assumed and are worth confirming:
   6-month-by-calendar-month sum — chosen to be genuinely useful now that
   they're real queries, not because the frontend's mock windows meant
   anything precise (they were fixed-length arrays of made-up numbers).
+
+## Dealer systems: API key + secret
+
+A dealer company's own software can use an ERPNext API key instead of a login token, for items and enquiries only
+(`dms_erp.sales.dealer_portal_api.` get_catalog, get_item, check_availability, raise_inquiry, raise_inquiries,
+list_my_enquiries, get_my_enquiry), and only for items switched on in that dealer's catalogue:
+`Authorization: token <api_key>:<api_secret>`. Make a User for the dealer in Desk (role DMS Dealer, "Dealer" = the Customer), then User > API Access > Generate Keys.
+The role is required: without it the dealer endpoints refuse the key. Give the User no staff role.
+The key's replies carry no price, no stock count (only `inStock` and what is arriving) and no internal field.
+Everything else is refused for the key (`auth.middleware.DEALER_API_KEY_METHODS`); the dealer app's login is unchanged.
+A key cannot be revoked like a login token: generate new keys, or disable the user. There is no call-rate limit yet. Request and response of each API: `docs/dealer-api.md`.

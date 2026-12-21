@@ -8,6 +8,9 @@ whole security boundary a dealer session operates inside.
 
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
+# The two fields matter only on a dealer's account, so a staff User's form does not carry them.
+_DEALER_ONLY = "eval:(doc.roles || []).some(r => r.role === 'DMS Dealer')"
+
 CUSTOM_FIELDS = {
 	"User": [
 		{
@@ -15,7 +18,9 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"label": "Dealer",
 			"options": "Customer",
-			"description": "Set only on dealer-portal accounts (role DMS Dealer). Never set on a staff account.",
+			"insert_after": "user_details_tab",
+			"depends_on": _DEALER_ONLY,
+			"description": "Set only on dealer-portal accounts (role DMS Dealer).",
 		},
 		{
 			"fieldname": "custom_dealer_phone",
@@ -23,6 +28,7 @@ CUSTOM_FIELDS = {
 			"label": "Dealer Phone",
 			"description": "The dealer number this portal account signs in with. Its role decides what the person can do. Empty means the dealer's main number.",
 			"insert_after": "custom_dealer",
+			"depends_on": _DEALER_ONLY,
 			"read_only": 1,
 		},
 	],

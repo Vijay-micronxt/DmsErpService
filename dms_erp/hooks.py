@@ -45,6 +45,8 @@ extend_bootinfo = "dms_erp.catalog.box_qty.add_to_bootinfo"
 jinja = {"methods": ["dms_erp.catalog.box_qty.qty_text", "dms_erp.catalog.dealer_codes.dealer_code_shown"]}
 
 before_request = ["dms_erp.auth.middleware.authenticate_request"]
+# After Frappe has resolved an API key + secret to its User (the dealer-system flow, see auth/middleware.py).
+auth_hooks = ["dms_erp.auth.middleware.confine_dealer_api_key"]
 
 # whats91's "Dealer Portal" Flow already has these bare (dot-free) names baked into
 # each action.api_call node's endpoint_url (/api/method/get_item_info, not

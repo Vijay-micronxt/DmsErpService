@@ -208,3 +208,23 @@ class TestDealerPasswordAuthApi(FrappeTestCase):
 		frappe.set_user("Administrator")
 		with self.assertRaises(frappe.PermissionError):
 			dealer_api.set_my_password(password="SuperSecret123")
+
+	def test_a_user_made_by_hand_for_the_dealers_software_is_not_the_portal_account(self):
+		by_hand = frappe.get_doc(
+			{
+				"doctype": "User",
+				"email": "dealer-software@example.com",
+				"first_name": "Dealer Software",
+				"send_welcome_email": 0,
+				"custom_dealer": self.dealer,
+				"roles": [{"role": "DMS Dealer"}],
+			}
+		).insert(ignore_permissions=True)
+		try:
+			self.assertIsNone(dealer_api._main_portal_user(self.dealer))
+			portal = dealer_api._dealer_portal_user(self.dealer)
+			self.assertNotEqual(portal, by_hand.name)
+			self.assertEqual(dealer_api._main_portal_user(self.dealer), portal)
+			frappe.delete_doc("User", portal, force=True, ignore_permissions=True)
+		finally:
+			frappe.delete_doc("User", by_hand.name, force=True, ignore_permissions=True)

@@ -73,6 +73,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, sbool
 
+from dms_erp.auth.dealer_api import PORTAL_USER_LIKE
 from dms_erp.finance.ledger import party_balances
 from dms_erp.phone_utils import clean_indian_mobile
 from dms_erp.sales import dealer_roles
@@ -552,7 +553,12 @@ def _portal_status_for(customer_names: list[str]) -> dict[str, dict]:
 	# dealer been onboarded" reads off the dealer's own.
 	users = frappe.get_all(
 		"User",
-		filters={"custom_dealer": ["in", customer_names], "custom_dealer_phone": ["is", "not set"]},
+		filters={
+			"custom_dealer": ["in", customer_names],
+			"custom_dealer_phone": ["is", "not set"],
+			# not a User made by hand for the dealer's own software: that is not a portal sign-in
+			"name": ["like", PORTAL_USER_LIKE],
+		},
 		fields=["name", "custom_dealer"],
 	)
 	if not users:
