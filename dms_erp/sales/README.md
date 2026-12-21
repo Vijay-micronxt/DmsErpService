@@ -295,9 +295,12 @@ Pick Tasks; everyone reads.
   (`custom_delivery_risk_flagged_on` on Sales Order Item, never cleared) and
   notifies the dealer's salesperson + Management, same split `reservation.py`
   already uses. "Dealer notification" (BRD's own wording) stays log-only to the
-  salesperson — this app has no real outbound WhatsApp/email send anywhere
-  (`comms/api.py`'s own docstring), and this doesn't add a second pretend-send
-  path for that same unsolved gap. `reports/delivery_risk.py`'s
+  salesperson — the only real outbound send anywhere in this app is
+  `comms/api.py`'s availability/price auto-reply, always a direct reply to
+  the dealer's own just-received WhatsApp message (see that module's own
+  docstring); this delivery-risk notification is a different, staff-facing
+  path with no inbound message behind it to reply to, so it doesn't get a
+  second pretend-send path for that same unsolved gap. `reports/delivery_risk.py`'s
   `delivery_risk_window` is the forecasting/stock-window report over the same
   computation, filterable by customer/item/supplier.
 - **ERP -> Tally sync — DISABLED, in development** (see `hooks.py`: hooks commented out,
@@ -476,11 +479,11 @@ rows at it so GST is charged on goods plus freight.
 - Quotations saved before this carry freight outside their totals. An order made from one adds the
   charge and its GST.
 
-## ERP Desk
-**A delivery note made with ERPNext's own Create button (18 Dec 2026)** is refused on an order that is not yet Dispatched
-(`order_api.guard_native_delivery_note`, a `before_submit` hook): it skipped the advance and picking checks and left the staff app's
-stage at Confirmed. Dispatch on the order (the button `public/js/dms_order_actions.js` adds) posts the same note with those rules;
-`flags.dms_prevalidated` marks that path. A second note on an order already Dispatched, and returns, pass.
+## ERP Desk
+**A delivery note made with ERPNext's own Create button (18 Dec 2026)** is refused on an order that is not yet Dispatched
+(`order_api.guard_native_delivery_note`, a `before_submit` hook): it skipped the advance and picking checks and left the staff app's
+stage at Confirmed. Dispatch on the order (the button `public/js/dms_order_actions.js` adds) posts the same note with those rules;
+`flags.dms_prevalidated` marks that path. A second note on an order already Dispatched, and returns, pass.
 
 
 Sales Order has buttons for the fulfilment steps, advance confirmation, dispatch date and dealer PO

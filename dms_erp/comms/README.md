@@ -24,7 +24,10 @@ message, so it's always inside WhatsApp's free-form session window) now sends
 for real via `whats91.send_text_message`, logging `Sent`/`Failed` based on the
 actual outcome. Every other caller of `_send_message` — staff-triggered sends,
 and the rest of the bot engine in `flow_api.py` — is still log-only, waiting on
-the middleware above.
+the middleware above. A site can turn that one real send back off (falling
+back to the old log-only behavior, still logged as `Failed`) via **DMS Sales
+Settings → WhatsApp Auto-Reply → Send the Availability/Price Auto-Reply on
+WhatsApp**, on by default.
 
 The webhook endpoints are `allow_guest` (no staff JWT — middleware isn't a
 logged-in user) but gated behind a shared secret in `site_config.json`

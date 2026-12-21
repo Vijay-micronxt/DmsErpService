@@ -138,6 +138,13 @@ recorded, but nothing goes out over WhatsApp — this is logged, not raised, so
 a WhatsApp outage or a not-yet-configured site never changes the endpoint's
 response shape.
 
+`dms_erp_whats91_auth_token` is also shared by the availability/price
+auto-reply's own real send (`comms/api.py`'s `_maybe_auto_reply` ->
+`whats91.send_text_message`, a free-form session message, not a template) —
+toggle that one specifically, independent of the token, with **DMS Sales
+Settings → WhatsApp Auto-Reply → Send the Availability/Price Auto-Reply on
+WhatsApp** (on by default; off falls back to the old log-only behavior).
+
 BRD C.5's route planning (`dms_erp/purchase/routing_client.py`) sequences and
 measures a multi-stop pickup run with openrouteservice (free plan, key from
 openrouteservice.org, served from `api.heigit.org`):
