@@ -138,6 +138,13 @@ recorded, but nothing goes out over WhatsApp — this is logged, not raised, so
 a WhatsApp outage or a not-yet-configured site never changes the endpoint's
 response shape.
 
+`dms_erp_whats91_auth_token` is also shared by the availability/price
+auto-reply's own real send (`comms/api.py`'s `_maybe_auto_reply` ->
+`whats91.send_text_message`, a free-form session message, not a template) —
+toggle that one specifically, independent of the token, with **DMS Sales
+Settings → WhatsApp Auto-Reply → Send the Availability/Price Auto-Reply on
+WhatsApp** (on by default; off falls back to the old log-only behavior).
+
 BRD C.5's route planning (`dms_erp/purchase/routing_client.py`) sequences and
 measures a multi-stop pickup run with openrouteservice (free plan, key from
 openrouteservice.org, served from `api.heigit.org`):
@@ -446,7 +453,7 @@ All under `/api/method/dms_erp.comms.api.<method>`. Most require
 | `list_templates` | staff | static canned quick-replies with `{placeholder}` slots |
 | `send_message` | staff, write-restricted | creates an Outbound message, status `Sent` |
 | `mark_read` | staff, write-restricted | Inbound message → `Read` |
-| `webhook_inbound_message` | shared secret | middleware calls this when a dealer sends a message; creates Inbound, status `Delivered` |
+| `webhook_inbound_message` | shared secret | middleware calls this when a dealer sends a message; creates Inbound, status `Delivered`. A phone that doesn't resolve to a known dealer is silently ignored (no record, no error) — the webhook isn't exclusive to dms_erp |
 | `webhook_status_update` | shared secret | middleware calls this with a real delivery receipt for an Outbound message |
 
 ## Master data sheets, MSME, pickup suggestions and quote requests

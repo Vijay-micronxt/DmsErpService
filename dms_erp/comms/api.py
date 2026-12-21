@@ -33,12 +33,15 @@ This is the one exception to the "middleware-side, not-yet-built" framing above:
 since it always fires as an immediate reply to the dealer's own just-received
 message (always inside WhatsApp's free-form session window). Every other reply
 in this app -- `send_message`, and all of comms.flow_api's much larger bot --
-still only ever writes the log row here, with nothing transmitted.
+still only ever writes the log row here, with nothing transmitted. A site can
+turn that real send back off without touching any of the above (DMS Sales
+Settings.whatsapp_auto_reply_send_enabled, on by default -- see
+_whatsapp_auto_reply_send_enabled).
 """
 
 import frappe
 from frappe import _
-from frappe.utils import get_datetime, get_system_timezone, now_datetime
+from frappe.utils import cint, get_datetime, get_system_timezone, now_datetime
 
 from dms_erp.comms.intent import classify_message
 from dms_erp.comms.utils import MESSAGE_TEMPLATES, verify_webhook_secret
@@ -310,15 +313,25 @@ def webhook_inbound_message(
 	`phone` (the raw sender number WhatsApp/whats91/whatever flow tool handed it) —
 	most callers only ever have the phone, since they have no visibility into this
 	app's dealer records, so `phone` is resolved the same normalized way as OTP
-	login (phone_utils.dealer_for_phone). Throws when neither resolves to a known
-	dealer, rather than silently logging an orphan message no one could ever find
-	on a dealer's thread again."""
+	login (phone_utils.dealer_for_phone).
+
+	A `phone` that doesn't resolve to a known dealer is silently ignored -- returns
+	None, logs nothing, no Error Log entry. Not a caller error: the WhatsApp
+	number this webhook sits behind isn't exclusive to dms_erp (confirmed live --
+	the same test number was reused for another project's own testing), so a
+	message from an unrecognized sender is routine, not exceptional, and used to
+	mean every such message got written to the Whats91 Webhook Log as a failure
+	and retried by whats91's own delivery-retry policy for no reason. Neither
+	`dealer` nor `phone` given at all is still a caller/middleware bug (a
+	malformed request, not a message from a stranger), so that still throws."""
 	verify_webhook_secret(secret)
 
-	if not dealer and phone:
+	if not dealer and not phone:
+		frappe.throw(_("Either dealer or phone is required."), frappe.ValidationError)
+	if not dealer:
 		dealer = dealer_for_phone(phone)
 	if not dealer:
-		frappe.throw(_("Could not resolve a dealer for this message (phone {0}).").format(phone), frappe.ValidationError)
+		return None
 
 	message = _log_inbound_message(dealer, text, related_type, related_reference, sent_at)
 	try:
@@ -331,6 +344,18 @@ def webhook_inbound_message(
 	return message
 
 
+def _whatsapp_auto_reply_send_enabled() -> bool:
+	"""DMS Sales Settings.whatsapp_auto_reply_send_enabled defaults to on (Check,
+	default "1"), but frappe.db.get_single_value doesn't apply a field's own schema
+	default until the settings form has actually been saved once on this site -- it
+	just returns None for a never-saved field, which cint() would wrongly read as
+	off. Same trap already hit by Tally Sync's own on/off switches (see
+	warehouse.tally_settings.DIRECTION_SWITCHES) -- an unset value here must read as
+	"on", not "off"."""
+	value = frappe.db.get_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled")
+	return bool(cint(value)) if value not in (None, "") else True
+
+
 def _maybe_auto_reply(dealer: str, text: str):
 	"""See this module's own docstring for the full reasoning. Every early return
 	below means the same thing: "don't guess, leave it for a human" — that's the
@@ -340,7 +365,11 @@ def _maybe_auto_reply(dealer: str, text: str):
 	real send via comms.whats91.send_text_message -- always safe to do here
 	specifically, since this always fires as an immediate reply to the dealer's own
 	just-received inbound message, so it's always inside WhatsApp's free-form
-	session window (see that function's own docstring for why that matters)."""
+	session window (see that function's own docstring for why that matters).
+	Gated by DMS Sales Settings.whatsapp_auto_reply_send_enabled (default on) --
+	per this app's white-label convention, a site can turn the real send back off
+	without touching the inquiry/reply logic itself, same as if whats91 were
+	unreachable (logged, status Failed)."""
 	from dms_erp.catalog.api import resolve_item_mention
 	from dms_erp.comms.whats91 import send_text_message
 	from dms_erp.sales.inquiry_api import _create_inquiry
@@ -375,7 +404,7 @@ def _maybe_auto_reply(dealer: str, text: str):
 		).format(item["name"])
 
 	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
-	sent = send_text_message(phone, reply) if phone else False
+	sent = send_text_message(phone, reply) if phone and _whatsapp_auto_reply_send_enabled() else False
 	_send_message(dealer, reply, related_type="Inquiry", status="Sent" if sent else "Failed")
 
 

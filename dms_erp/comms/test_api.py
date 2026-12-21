@@ -95,9 +95,14 @@ class TestCommsApi(FrappeTestCase):
 		self.assertEqual(message["dealerId"], dealer)
 		self.assertEqual(message["direction"], "Inbound")
 
-	def test_webhook_inbound_message_rejects_an_unresolvable_phone(self):
-		with self.assertRaises(frappe.ValidationError):
-			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, phone="9999999999", text="hi")
+	def test_webhook_inbound_message_silently_ignores_an_unresolvable_phone(self):
+		# Not a caller error -- this webhook's WhatsApp number isn't exclusive to
+		# dms_erp (a shared test number has carried another project's traffic too),
+		# so a phone that isn't any known dealer is routine, not exceptional.
+		before = frappe.db.count("WhatsApp Message")
+		result = comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, phone="9999999999", text="hi")
+		self.assertIsNone(result)
+		self.assertEqual(frappe.db.count("WhatsApp Message"), before)
 
 	def test_webhook_inbound_message_requires_dealer_or_phone(self):
 		with self.assertRaises(frappe.ValidationError):
@@ -239,6 +244,40 @@ class TestCommsAutoReply(FrappeTestCase):
 		mock_send_text.assert_not_called()
 		reply = comms_api.last_message(no_phone_dealer)
 		self.assertEqual(reply["status"], "Failed")
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_does_not_attempt_a_real_send_when_the_site_setting_is_off(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text
+	):
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 40.0
+		frappe.db.set_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled", 0)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
+		finally:
+			frappe.db.set_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled", 1)
+
+		mock_send_text.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertEqual(reply["status"], "Failed")
+
+	def test_setting_defaults_to_enabled_when_never_saved_on_this_site(self):
+		# frappe.db.get_single_value returns None, not the field's own schema default,
+		# for a Single field no one has ever saved -- this is the exact trap already
+		# hit by Tally Sync's switches (warehouse.tally_settings.DIRECTION_SWITCHES);
+		# an unset value here must still read as "on".
+		frappe.db.sql(
+			"delete from `tabSingles` where doctype = 'DMS Sales Settings' and field = %s",
+			("whatsapp_auto_reply_send_enabled",),
+		)
+		self.assertIsNone(frappe.db.get_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled"))
+		self.assertTrue(comms_api._whatsapp_auto_reply_send_enabled())
+		frappe.db.set_single_value("DMS Sales Settings", "whatsapp_auto_reply_send_enabled", 1)
 
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.comms.api.classify_message")
