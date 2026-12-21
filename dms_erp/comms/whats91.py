@@ -1,24 +1,33 @@
-"""Real WhatsApp delivery for the dealer-portal OTP, via whats91's Meta-channel
-template send (https://graph.whats91.com/api/v2/send). This is intentionally
-narrow -- it sends exactly one thing: a Meta Authentication-category template
-carrying the OTP code, with a Copy Code button whose payload is the same code.
-It is not a general messaging transport; comms.api._send_message/webhook_* stay
-the audit-log system of record for every WhatsApp message (per that module's own
-docstring) regardless of whether this actually delivers anything -- this module
-is called *in addition to* that log write, not instead of it.
+"""Real WhatsApp delivery, currently for exactly two things: the dealer-portal
+OTP (`send_otp_template`, a Meta-channel Authentication *template* send via
+https://graph.whats91.com/api/v2/send) and the availability/price auto-reply
+(`send_text_message`, a plain free-form *session* message via whats91's
+separate https://graph.whats91.com/api/v2/chat endpoint -- template and
+free-form text are different whats91 endpoints, not a flag on one call).
+Everything else in comms.flow_api's much larger WhatsApp bot (order status,
+dues, quotations, etc.) still only ever calls comms.api._send_message, which
+stays log-only -- this module is not a general messaging transport for that
+engine, only for these two specific, deliberately-chosen paths. comms.api.
+_send_message/webhook_* stay the audit-log system of record for every
+WhatsApp message (per that module's own docstring) regardless of whether
+something here actually delivers it -- this module is called *in addition to*
+that log write, not instead of it.
 
 Deliberately independent of the erpnext_enhancements app's own (more general)
 whats91 integration and its WhatsApp Settings doctype -- dms_erp must keep
 working on any site whether or not that app happens to be installed, so its own
 credentials live in site_config.json instead:
 
-  dms_erp_whats91_auth_token   -- the whats91 Meta-channel auth token
+  dms_erp_whats91_auth_token   -- the whats91 Meta-channel auth token, shared by
+                                   both send_otp_template and send_text_message
   dms_erp_whats91_otp_template -- the Meta-approved Authentication template name
-                                   (single {{1}} variable: the OTP code)
+                                   (single {{1}} variable: the OTP code);
+                                   send_text_message needs no template name,
+                                   since a free-form session message isn't one
 
-Neither configured -> send_otp_template logs a warning and returns False; it
-never raises, since request_otp's own generic response must not change shape
-just because WhatsApp delivery isn't set up on a given site yet.
+Missing config -> both send functions log a warning and return False; neither
+ever raises, since their respective callers' own responses must not change
+shape just because WhatsApp delivery isn't set up on a given site yet.
 
 `receive_webhook` is the inbound counterpart (https://developers.whats91.com/
 webhooks/examples): whats91's own event envelope --
@@ -57,6 +66,7 @@ import requests
 from dms_erp.phone_utils import clean_indian_mobile
 
 WHATS91_SEND_URL = "https://graph.whats91.com/api/v2/send"
+WHATS91_CHAT_URL = "https://graph.whats91.com/api/v2/chat"
 _REQUEST_TIMEOUT_SECONDS = 30
 WHATS91_WEBHOOK_HEADER_DEFAULT = "X-Whats91-Webhook-Token"
 
@@ -130,6 +140,49 @@ def send_otp_template(phone: str, otp_code: str) -> bool:
 		return False
 
 	frappe.logger().info(f"whats91 OTP template '{template_name}' sent to {clean_phone}")
+	return True
+
+
+def send_text_message(phone: str, text: str) -> bool:
+	"""Sends a plain free-form WhatsApp session message -- the reply half of the
+	availability/price auto-reply (comms.api._maybe_auto_reply), which always
+	fires as an immediate response to that same dealer's own just-received
+	inbound message, so it's always inside WhatsApp's free-form customer-service
+	session window (no approved template required, unlike send_otp_template's
+	Authentication template -- a business-initiated message outside that window
+	would need one, but this never is one). Same never-raises contract as
+	send_otp_template: missing config, a bad phone, a network error, or whats91
+	reporting failure are all logged and return False, never raised -- a WhatsApp
+	outage must never break the webhook that triggered this.
+
+	Not a general-purpose send -- comms.flow_api's much larger bot engine still
+	only ever calls comms.api._send_message (log-only); see this module's own
+	docstring for why only this one path gets a real send."""
+	auth_token = frappe.conf.get("dms_erp_whats91_auth_token")
+	if not auth_token:
+		frappe.logger().warning("whats91 not configured (dms_erp_whats91_auth_token) -- text message was not sent.")
+		return False
+
+	clean_phone = clean_indian_mobile(phone)
+	if not clean_phone:
+		frappe.logger().error(f"whats91 text send skipped -- invalid phone number: {phone!r}")
+		return False
+
+	payload = {"authToken": auth_token, "receiverId": f"91{clean_phone}", "messageText": text}
+
+	try:
+		response = requests.post(
+			WHATS91_CHAT_URL, json=payload, headers={"Content-Type": "application/json"}, timeout=_REQUEST_TIMEOUT_SECONDS
+		)
+	except requests.RequestException as e:
+		frappe.logger().error(f"whats91 text send failed (request error): {e}")
+		return False
+
+	if not _is_send_successful(response):
+		frappe.logger().error(f"whats91 text send failed: HTTP {response.status_code} | {response.text[:500]}")
+		return False
+
+	frappe.logger().info(f"whats91 text message sent to {clean_phone}")
 	return True
 
 

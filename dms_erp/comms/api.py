@@ -27,6 +27,13 @@ dealer's catalog or no longer sellable) is left inbound-unreplied for a human,
 exactly as if this feature didn't exist. Wrapped in its own try/except in the
 webhook so a bug or outage in the auto-reply path can never break logging the
 inbound message itself, which is this module's actual contract.
+
+This is the one exception to the "middleware-side, not-yet-built" framing above:
+`_maybe_auto_reply` also calls comms.whats91.send_text_message for a real send,
+since it always fires as an immediate reply to the dealer's own just-received
+message (always inside WhatsApp's free-form session window). Every other reply
+in this app -- `send_message`, and all of comms.flow_api's much larger bot --
+still only ever writes the log row here, with nothing transmitted.
 """
 
 import frappe
@@ -215,18 +222,29 @@ def list_templates():
 
 
 def _send_message(
-	dealer: str, text: str, related_type: str = "General", related_reference: str | None = None, sent_by: str | None = None
+	dealer: str,
+	text: str,
+	related_type: str = "General",
+	related_reference: str | None = None,
+	sent_by: str | None = None,
+	status: str = "Sent",
 ) -> dict:
 	"""Unguarded core of send_message -- also called directly by auth.dealer_api's OTP
 	delivery, which runs as Guest (no staff session, so _assert_can_manage_comms would
-	reject it) and isn't sent "by" any staff user."""
+	reject it) and isn't sent "by" any staff user.
+
+	`status` defaults to "Sent" for every existing caller (this is still just the
+	audit-log write, per this module's own docstring, regardless of whether anything
+	real was actually transmitted). Only _maybe_auto_reply passes a real outcome here
+	(via comms.whats91.send_text_message's True/False), since it's the one caller
+	that currently has a real send to report on at all."""
 	doc = frappe.get_doc(
 		{
 			"doctype": "WhatsApp Message",
 			"dealer": dealer,
 			"direction": "Outbound",
 			"text": text,
-			"status": "Sent",
+			"status": status,
 			"related_type": related_type,
 			"related_reference": related_reference,
 			"sent_at": now_datetime(),
@@ -316,8 +334,15 @@ def webhook_inbound_message(
 def _maybe_auto_reply(dealer: str, text: str):
 	"""See this module's own docstring for the full reasoning. Every early return
 	below means the same thing: "don't guess, leave it for a human" — that's the
-	expected, routine outcome for most messages, not a failure."""
+	expected, routine outcome for most messages, not a failure.
+
+	Unlike every other _send_message caller (log-only), this one also attempts a
+	real send via comms.whats91.send_text_message -- always safe to do here
+	specifically, since this always fires as an immediate reply to the dealer's own
+	just-received inbound message, so it's always inside WhatsApp's free-form
+	session window (see that function's own docstring for why that matters)."""
 	from dms_erp.catalog.api import resolve_item_mention
+	from dms_erp.comms.whats91 import send_text_message
 	from dms_erp.sales.inquiry_api import _create_inquiry
 	from dms_erp.warehouse.utils import total_stock_for_item
 
@@ -348,7 +373,10 @@ def _maybe_auto_reply(dealer: str, text: str):
 		reply = _(
 			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
 		).format(item["name"])
-	_send_message(dealer, reply, related_type="Inquiry")
+
+	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
+	sent = send_text_message(phone, reply) if phone else False
+	_send_message(dealer, reply, related_type="Inquiry", status="Sent" if sent else "Failed")
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])

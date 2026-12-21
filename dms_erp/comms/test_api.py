@@ -149,6 +149,7 @@ class TestCommsAutoReply(FrappeTestCase):
 		ensure_company()
 		frappe.conf.dms_erp_whatsapp_webhook_secret = TEST_WEBHOOK_SECRET
 		cls.dealer = make_dealer("Comms Auto-Reply Dealer")
+		frappe.db.set_value("Customer", cls.dealer, "custom_phone", "9900011123")
 
 	@classmethod
 	def tearDownClass(cls):
@@ -158,14 +159,18 @@ class TestCommsAutoReply(FrappeTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
+	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
 	@patch("dms_erp.comms.api.classify_message")
-	def test_replies_and_logs_an_inquiry_when_in_stock(self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock):
+	def test_replies_and_logs_an_inquiry_when_in_stock(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text
+	):
 		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
 		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
 		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
 
 		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
 
@@ -174,20 +179,66 @@ class TestCommsAutoReply(FrappeTestCase):
 		self.assertEqual(reply["direction"], "Outbound")
 		self.assertIn("Nordic Oak", reply["text"])
 		self.assertIn("40", reply["text"])
+		# BRD-unrelated, this session's own real finding: _send_message alone never
+		# transmitted anything -- _maybe_auto_reply is the one caller that also
+		# attempts a real send, and logs "Sent" only once that send actually succeeded.
+		mock_send_text.assert_called_once_with("9900011123", reply["text"])
+		self.assertEqual(reply["status"], "Sent")
 
+	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
 	@patch("dms_erp.comms.api.classify_message")
-	def test_replies_out_of_stock_when_on_hand_is_zero(self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock):
+	def test_replies_out_of_stock_when_on_hand_is_zero(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text
+	):
 		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
 		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
 		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
 
 		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 available?")
 
 		reply = comms_api.last_message(self.dealer)
 		self.assertIn("out of stock", reply["text"])
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_logs_the_reply_as_failed_when_the_real_send_fails(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text
+	):
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = False  # whats91 outage, bad number, etc.
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertEqual(reply["status"], "Failed")
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_does_not_attempt_a_real_send_when_the_dealer_has_no_phone_on_file(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text
+	):
+		no_phone_dealer = make_dealer("Comms Auto-Reply Dealer No Phone")
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_stock.return_value = 40.0
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=no_phone_dealer, text="GVT 6013 stock hai kya")
+
+		mock_send_text.assert_not_called()
+		reply = comms_api.last_message(no_phone_dealer)
+		self.assertEqual(reply["status"], "Failed")
 
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.comms.api.classify_message")

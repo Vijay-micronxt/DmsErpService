@@ -18,6 +18,14 @@ middleware to post inbound messages and real delivery receipts back. There's no
 fake "Delivered after 1.2s" timeout like the frontend's UI-only simulation — a
 real status progression can only come from the actual transport layer.
 
+One exception: `_maybe_auto_reply`'s availability/price reply (the only path
+that's always a direct, immediate reply to a dealer's own just-received inbound
+message, so it's always inside WhatsApp's free-form session window) now sends
+for real via `whats91.send_text_message`, logging `Sent`/`Failed` based on the
+actual outcome. Every other caller of `_send_message` — staff-triggered sends,
+and the rest of the bot engine in `flow_api.py` — is still log-only, waiting on
+the middleware above.
+
 The webhook endpoints are `allow_guest` (no staff JWT — middleware isn't a
 logged-in user) but gated behind a shared secret in `site_config.json`
 (`dms_erp_whatsapp_webhook_secret`), the same pattern as Phase 0's JWT signing
