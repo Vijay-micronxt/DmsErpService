@@ -453,7 +453,7 @@ All under `/api/method/dms_erp.comms.api.<method>`. Most require
 | `list_templates` | staff | static canned quick-replies with `{placeholder}` slots |
 | `send_message` | staff, write-restricted | creates an Outbound message, status `Sent` |
 | `mark_read` | staff, write-restricted | Inbound message → `Read` |
-| `webhook_inbound_message` | shared secret | middleware calls this when a dealer sends a message; creates Inbound, status `Delivered` |
+| `webhook_inbound_message` | shared secret | middleware calls this when a dealer sends a message; creates Inbound, status `Delivered`. A phone that doesn't resolve to a known dealer is silently ignored (no record, no error) — the webhook isn't exclusive to dms_erp |
 | `webhook_status_update` | shared secret | middleware calls this with a real delivery receipt for an Outbound message |
 
 ## Master data sheets, MSME, pickup suggestions and quote requests

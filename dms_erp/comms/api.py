@@ -313,15 +313,25 @@ def webhook_inbound_message(
 	`phone` (the raw sender number WhatsApp/whats91/whatever flow tool handed it) —
 	most callers only ever have the phone, since they have no visibility into this
 	app's dealer records, so `phone` is resolved the same normalized way as OTP
-	login (phone_utils.dealer_for_phone). Throws when neither resolves to a known
-	dealer, rather than silently logging an orphan message no one could ever find
-	on a dealer's thread again."""
+	login (phone_utils.dealer_for_phone).
+
+	A `phone` that doesn't resolve to a known dealer is silently ignored -- returns
+	None, logs nothing, no Error Log entry. Not a caller error: the WhatsApp
+	number this webhook sits behind isn't exclusive to dms_erp (confirmed live --
+	the same test number was reused for another project's own testing), so a
+	message from an unrecognized sender is routine, not exceptional, and used to
+	mean every such message got written to the Whats91 Webhook Log as a failure
+	and retried by whats91's own delivery-retry policy for no reason. Neither
+	`dealer` nor `phone` given at all is still a caller/middleware bug (a
+	malformed request, not a message from a stranger), so that still throws."""
 	verify_webhook_secret(secret)
 
-	if not dealer and phone:
+	if not dealer and not phone:
+		frappe.throw(_("Either dealer or phone is required."), frappe.ValidationError)
+	if not dealer:
 		dealer = dealer_for_phone(phone)
 	if not dealer:
-		frappe.throw(_("Could not resolve a dealer for this message (phone {0}).").format(phone), frappe.ValidationError)
+		return None
 
 	message = _log_inbound_message(dealer, text, related_type, related_reference, sent_at)
 	try:

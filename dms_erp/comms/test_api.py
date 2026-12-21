@@ -95,9 +95,14 @@ class TestCommsApi(FrappeTestCase):
 		self.assertEqual(message["dealerId"], dealer)
 		self.assertEqual(message["direction"], "Inbound")
 
-	def test_webhook_inbound_message_rejects_an_unresolvable_phone(self):
-		with self.assertRaises(frappe.ValidationError):
-			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, phone="9999999999", text="hi")
+	def test_webhook_inbound_message_silently_ignores_an_unresolvable_phone(self):
+		# Not a caller error -- this webhook's WhatsApp number isn't exclusive to
+		# dms_erp (a shared test number has carried another project's traffic too),
+		# so a phone that isn't any known dealer is routine, not exceptional.
+		before = frappe.db.count("WhatsApp Message")
+		result = comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, phone="9999999999", text="hi")
+		self.assertIsNone(result)
+		self.assertEqual(frappe.db.count("WhatsApp Message"), before)
 
 	def test_webhook_inbound_message_requires_dealer_or_phone(self):
 		with self.assertRaises(frappe.ValidationError):

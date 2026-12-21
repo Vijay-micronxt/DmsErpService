@@ -37,6 +37,12 @@ actual middleware integration ends up using (Meta's verify-token handshake, an
 HMAC signature, an IP allowlist) once that's built; leaving these endpoints open
 to any anonymous caller wasn't an option.
 
+`webhook_inbound_message`'s own sender check is separate from that secret: a
+`phone` that doesn't resolve to a known dealer is silently ignored (no record,
+no error), not rejected. The WhatsApp number behind this webhook isn't
+exclusive to dms_erp — a shared test number has carried another project's
+traffic too — so an unrecognized sender is routine, not a problem to raise.
+
 Message templates are a static list (`utils.py`), same as the frontend — not a
 doctype, since nothing here needs them editable without a deploy yet.
 
