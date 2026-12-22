@@ -26,14 +26,14 @@
    "in_list_view": 1,
    "label": "Capacity (Boxes)",
    "reqd": 0,
-   "description": "Optional. When set, a pickup run can't exceed this many boxes."
+   "description": "When set, a pickup run can't exceed this many boxes."
   },
   {
    "fieldname": "capacity_tonnes",
    "fieldtype": "Float",
    "in_list_view": 1,
    "label": "Capacity (Tonnes)",
-   "description": "Full-load capacity. A pickup run is checked against it by weight when the item weights are known."
+   "description": "A pickup run is checked against it by weight."
   },
   {
    "fieldname": "mode",

@@ -4,13 +4,15 @@ from unittest.mock import patch
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
+from dms_erp.sales.order_api import guard_native_submit
 from dms_erp.warehouse import tally_settings as S
 from dms_erp.warehouse import tally_vouchers as V
-from dms_erp.warehouse.test_fixtures import ensure_company, keep_drafts, make_supplier
-from dms_erp.warehouse.test_tally_vouchers import ITEM, _item, _row, _voucher
+from dms_erp.warehouse.test_fixtures import ensure_company, keep_drafts, make_dealer, make_supplier
+from dms_erp.warehouse.test_tally_vouchers import CUSTOMER, ITEM, _account, _item, _row, _voucher
 
 SUPPLIER = "TV Test Supplier"
 ORDER = "Purchase Order (Agst Dealer PO)"
+PROFORMA = "Proforma Invoice"
 
 
 def _order(vtype=ORDER, rows=None, **extra):
@@ -95,3 +97,75 @@ class TestTallyPurchaseOrders(FrappeTestCase):
 		for t in S.PURCHASE_ORDER_TYPES:
 			self.assertEqual((by_type[t].enabled, by_type[t].auto_submit), (0, 1))
 			self.assertNotIn(t, S.DEFAULT_IMPORT_TYPES)
+
+
+class TestTallyProforma(FrappeTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		cls.company = ensure_company()
+		_item(ITEM, 1)
+		make_dealer(CUSTOMER)
+		_account(cls.company, "TV Sales", "Income")
+
+	def setUp(self):
+		super().setUp()
+		keep_drafts(self)
+		frappe.db.delete("Tally Sync Log")
+
+	def _run(self, vouchers):
+		with patch.object(V, "TALLY_VOUCHERS_ENABLED", True), patch.object(V, "piece_unit", return_value=("peices", 9)):
+			return V.receive_tally_vouchers(vouchers, company=self.company)
+
+	def _proforma(self, **row):
+		return _voucher(PROFORMA, [_row(godown="", batch="", account="", **row)], party=CUSTOMER)
+
+	def test_a_proforma_is_a_draft_sales_order_and_moves_no_stock(self):
+		before = frappe.db.count("Stock Ledger Entry")
+		voucher = self._proforma()
+		out = self._run([voucher])
+		self.assertEqual(out["unplacedTotal"], 0, out["unplaced"])
+		so = frappe.get_doc("Sales Order", out["created"][0]["name"])
+		self.assertEqual((so.customer, so.docstatus, str(so.transaction_date), str(so.delivery_date)), (CUSTOMER, 0, "2026-08-25", "2026-08-25"))
+		self.assertEqual((so.tally_voucher_type, so.tally_voucher_no, so.tally_guid), (PROFORMA, voucher["number"], voucher["guid"]))
+		self.assertEqual((so.items[0].item_code, so.items[0].qty, so.items[0].amount), (ITEM, 10, 5000))
+		self.assertEqual(frappe.db.count("Stock Ledger Entry"), before)
+
+	def test_the_same_proforma_pulled_twice_is_made_once(self):
+		voucher = self._proforma()
+		first, again = self._run([voucher]), self._run([voucher])
+		self.assertEqual((len(first["created"]), again["created"], again["alreadyInErp"]), (1, [], 1))
+
+	def test_a_proforma_makes_no_item(self):
+		out = self._run([self._proforma(item="TV Item Nobody Has")])
+		self.assertEqual((out["created"], out["unplacedTotal"]), ([], 1))
+		self.assertIn("Item not in the ERP", out["unplaced"][0]["reason"])
+		self.assertFalse(frappe.db.exists("Item", "TV Item Nobody Has"))
+
+	def test_a_pulled_order_is_not_held_to_the_checks_on_a_typed_one(self):
+		"""A typed order with no ship-to address is refused at Submit; Tally's was booked already."""
+		so = frappe.get_doc("Sales Order", self._run([self._proforma()])["created"][0]["name"])
+		so.customer_address = so.shipping_address_name = None
+		guard_native_submit(so)
+		self.assertTrue(so.custom_stage_history)
+
+	def test_a_cancelled_migrated_proforma_invoice_no_longer_hides_the_proforma(self):
+		guid = f"test-{uuid.uuid4()}"
+		held = [frappe._dict(tally_guid=guid, docstatus=2, tally_voucher_type=PROFORMA)]
+		real = frappe.get_all
+
+		def get_all(doctype, *args, **kwargs):
+			return held if doctype == "Sales Invoice" else real(doctype, *args, **kwargs)
+
+		with patch.object(V.frappe, "get_all", get_all):
+			self.assertEqual(V.known_guids([guid]), set())
+			held[0].docstatus = 1
+			self.assertEqual(V.known_guids([guid]), {guid})
+
+	def test_proforma_is_off_until_ticked_and_never_submits_by_itself(self):
+		frappe.db.delete("Tally Sync Import Type", {"parent": S.SETTINGS})
+		doc = frappe.get_doc(S.SETTINGS)
+		doc.ensure_rows()
+		row = next(r for r in doc.import_types if r.voucher_type == PROFORMA)
+		self.assertEqual((row.enabled, row.auto_submit), (0, 0))
+		self.assertNotIn(PROFORMA, S.DEFAULT_IMPORT_TYPES)

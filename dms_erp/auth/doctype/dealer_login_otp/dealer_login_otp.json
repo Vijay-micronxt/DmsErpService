@@ -49,7 +49,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Never the plaintext code -- same hash_token() as Auth Session.refresh_token_hash.",
    "fieldname": "otp_hash",
    "fieldtype": "Data",
    "label": "OTP Hash",
@@ -57,7 +56,6 @@
   },
   {
    "default": "0",
-   "description": "Failed attempts to enter this code. After 5 the code is locked.",
    "fieldname": "attempts",
    "fieldtype": "Int",
    "label": "Attempts"

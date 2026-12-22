@@ -67,6 +67,19 @@ in this module.
   disagrees with itself (600x1200 is both a flat size and on a stand bay's list) a stand bay that lists the size
   stands it. Heights between 4 and 6 ft are not covered and get no instruction. Flat stacking does not change a bay's
   capacity figure: the client has not said how many flat stacks a bay holds. Wall tile arrangements are not built.
+- **Wall bays** -- the space beside an A or B bay (never a buffer bay), where a small lot is stacked starting at the
+  wall. Each main bay has at most one, a sub-bay of its own: a bay of type `wall` whose "Wall Bay Of" field names the main
+  bay (A1W for A1). Its stock is held in its own warehouse (ledger and Tally unchanged) but shown inside the parent:
+  the Desk map has no tile for it, the parent's tile and tooltip say "Wall 6/8", and opening the parent lists the wall
+  lots too; `serialize_bay` gives `wallBay` on the main bay and `wallOf` on the wall bay. "Create Wall Bays" on the Bay
+  Map (`bay_api.create_wall_bays`) makes one for every A and B main bay that has none; it is a button, not a patch, so
+  a migrate never creates a warehouse per bay. A wall bay has no size: its capacity is the "Boxes A Wall Bay
+  Holds" figure on the Bay Configuration row whose Applies To is "wall" (seeded as 8, series A, B, any tile size until
+  the client lists them). A wall bay is only allowed in the series on that row. `suggest_bays` tries wall bays first,
+  then the alternative bays, then buffer (the order in the client's walkthrough); a lot bigger than the limit, or a
+  size not on the row, is never offered one. They are exempt from the small-lot series rule, which sends small lots
+  to C and D and would otherwise leave the wall unused for the very lots it is for. They are ERP-only: no Tally
+  godown is made for them, so stock reaches them by an ERP transfer, not a Tally voucher.
 - **Series rules** (Bay Configuration rows with Applies To "series rule") -- which bay series a lot may go to at all:
   seeded with "tiles under 3 ft" and "lots of 50 boxes or fewer", both C and D only. Suggestions offer nothing else,
   so boxes can come back unplaced (including while C and D have no sizes, since an unsized bay has no room); picking

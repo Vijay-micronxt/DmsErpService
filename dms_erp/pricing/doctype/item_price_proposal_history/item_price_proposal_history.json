@@ -18,7 +18,6 @@
  ],
  "fields": [
   {
-   "description": "Which selling Price List this approval published to. Blank on rows approved before this field existed -- those were all the \"Dealer\" list.",
    "fieldname": "price_list",
    "fieldtype": "Link",
    "in_list_view": 1,

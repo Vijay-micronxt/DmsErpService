@@ -36,14 +36,14 @@
  "fields": [
   {
    "default": "365",
-   "description": "Number of days of sales used to work out each dealer's price tier.",
+   "description": "Days of sales used to work out each dealer's price tier.",
    "fieldname": "dealer_classification_window_days",
    "fieldtype": "Int",
    "label": "Dealer Classification Window (Days)"
   },
   {
    "default": "0",
-   "description": "Discount percentage above which a price or discount change needs Management approval. 0 means any discount needs approval.",
+   "description": "Discounts above this need Management approval. 0 means every discount.",
    "fieldname": "discount_approval_threshold_pct",
    "fieldtype": "Percent",
    "label": "Discount Approval Threshold %"
@@ -53,17 +53,17 @@
    "fieldtype": "Data",
    "label": "Discount Choices %",
    "default": "2, 3, 5",
-   "description": "Discount percentages offered as one-click choices on quotations and orders, separated by commas. Any other percentage can still be typed. Approval rules apply the same way."
+   "description": "Comma-separated percentages offered as quick choices."
   },
   {
    "default": "90",
-   "description": "A dealer with no Sales Order, Sales Invoice, Inquiry or incoming WhatsApp message for this many days is flagged Inactive. Checked daily.",
+   "description": "Dealers with no activity for this many days are flagged Inactive (checked daily).",
    "fieldname": "dealer_inactivity_days",
    "fieldtype": "Int",
    "label": "Dealer Inactivity Threshold (Days)"
   },
   {
-   "description": "Who is told when dealers go inactive, and who gets the monthly active-dealers digest. If empty, every enabled DMS Management user is told.",
+   "description": "Who is told about inactive dealers. Empty: all DMS Management users.",
    "fieldname": "inactive_dealer_notify_user",
    "fieldtype": "Link",
    "label": "Notify on Dealer Inactivity",
@@ -71,14 +71,14 @@
   },
   {
    "default": "14",
-   "description": "An open Sales Order (not yet dispatched, delivered or cancelled) older than this many days is cancelled automatically. Checked daily.",
+   "description": "Open Sales Orders older than this are cancelled automatically.",
    "fieldname": "reservation_max_days",
    "fieldtype": "Int",
    "label": "Reservation Window (Days)"
   },
   {
    "default": "7",
-   "description": "Once an open Sales Order is this many days old, the dealer's salesperson (or Management if there is none) gets one reminder that it will be cancelled on the Reservation Window date unless dispatched. Must be less than the Reservation Window.",
+   "description": "Day the salesperson gets a reminder. Must be less than the Reservation Window.",
    "fieldname": "reservation_reminder_day",
    "fieldtype": "Int",
    "label": "Reservation Reminder Day"
@@ -87,11 +87,11 @@
    "fieldname": "inquiry_drop_reasons",
    "fieldtype": "Small Text",
    "label": "Inquiry Drop Reasons",
-   "description": "One reason per line, offered when staff close or reject an inquiry that has no customer PO. \"Other\" always asks for details. Leave empty to use the standard list."
+   "description": "One per line. Leave empty to use the standard list."
   },
   {
    "default": "50000",
-   "description": "Consignment value above which an e-Way Bill is likely needed (usually ₹50,000, but it varies by state). Shown as an indicator on the order only; nothing is generated from here.",
+   "description": "Shown as an indicator on the order only; nothing is generated.",
    "fieldname": "eway_bill_threshold_amount",
    "fieldtype": "Currency",
    "label": "e-Way Bill Threshold Amount"
@@ -101,10 +101,9 @@
    "fieldname": "require_po_attachment",
    "fieldtype": "Check",
    "label": "Require a Customer PO Before a Dealer Can Place an Order",
-   "description": "When ticked, a dealer converting an enquiry to an order must have attached their PO to that enquiry first (the dealer portal blocks it otherwise). Off by default: nothing changes until a site turns it on. Staff and WhatsApp order paths are not affected."
+   "description": "A dealer must attach their PO before converting an enquiry to an order."
   },
   {
-   "description": "The income account a freight charge on quotations, orders and invoices is posted to.",
    "fieldname": "freight_account",
    "fieldtype": "Link",
    "label": "Freight Account",
@@ -114,7 +113,7 @@
    "fieldname": "dealer_portal_permissions_section",
    "fieldtype": "Section Break",
    "label": "Dealer Portal Permissions",
-   "description": "What each dealer role may do in the dealer portal. A person's role is set on their phone number on the Customer (Phone Role / Additional Phone Numbers)."
+   "description": "A person's role is set on their phone number on the Customer."
   },
   {
    "fieldname": "dealer_accounts_can_see_price",
@@ -189,8 +188,7 @@
    "default": "0",
    "fieldname": "show_dealer_item_code",
    "fieldtype": "Check",
-   "label": "Show Dealer Item Code on Sales Documents",
-   "description": "Shows the dealer's own code next to the item, from enquiry to sales invoice, in ERP Desk and the staff app."
+   "label": "Show Dealer Item Code on Sales Documents"
   },
   {
    "fieldname": "tally_sync_section",
@@ -202,14 +200,14 @@
    "fieldname": "show_tally_to_erp",
    "fieldtype": "Check",
    "label": "Tally to ERP sync",
-   "description": "Shows the Tally to ERP part of Tally Sync Settings. Unticking it also switches that sync off."
+   "description": "Unticking also switches that sync off."
   },
   {
    "default": "0",
    "fieldname": "show_erp_to_tally",
    "fieldtype": "Check",
    "label": "ERP to Tally sync",
-   "description": "Shows the ERP to Tally part of Tally Sync Settings. Unticking it also switches that sync off."
+   "description": "Unticking also switches that sync off."
   }
  ],
  "index_web_pages_for_search": 0,

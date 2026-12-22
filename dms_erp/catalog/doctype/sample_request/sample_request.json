@@ -88,14 +88,12 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "The batch the sample was taken from. For reference only.",
    "fieldname": "batch",
    "fieldtype": "Link",
    "label": "Batch",
    "options": "Batch"
   },
   {
-   "description": "A unique code for this sample. The same item given to two dealers gets two different codes. Set when the sample is issued.",
    "fieldname": "sample_qr_code",
    "fieldtype": "Data",
    "label": "Sample QR Code",

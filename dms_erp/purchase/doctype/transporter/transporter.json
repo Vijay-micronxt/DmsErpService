@@ -28,7 +28,7 @@
    "label": "Contact"
   },
   {
-   "description": "The supplier marked Is Transporter that holds the GST Transporter ID. Copied onto the delivery note and invoice for the e-Way Bill.",
+   "description": "The supplier marked Is Transporter that holds the GST Transporter ID, used on the e-Way Bill.",
    "fieldname": "supplier",
    "fieldtype": "Link",
    "label": "Supplier (for e-Way Bill)",

@@ -77,8 +77,7 @@
   {
    "fieldname": "prev_refresh_token_hash",
    "fieldtype": "Data",
-   "label": "Previous Refresh Token Hash",
-   "description": "Hash of the refresh token that was rotated out. Kept for one generation to detect reuse of an already-rotated token (a sign of token theft)."
+   "label": "Previous Refresh Token Hash"
   }
  ],
  "index_web_pages_for_search": 0,

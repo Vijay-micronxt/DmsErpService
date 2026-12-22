@@ -16,7 +16,7 @@
  "fields": [
   {
    "default": "0",
-   "description": "When unchecked, claim settlement and unloading payment only update status/amount fields, exactly as before this setting existed — the app stays fully usable without a Chart of Accounts decision. When checked, the accounts below must all be configured or the relevant action is rejected with a clear error rather than guessing one.",
+   "description": "Off: claims and unloading payments only update status. On: the accounts below are required.",
    "fieldname": "post_accounting_entries",
    "fieldtype": "Check",
    "label": "Post Accounting Entries"
@@ -28,7 +28,7 @@
    "options": "Company"
   },
   {
-   "description": "Credited when an insurance claim is settled or an unloading charge is marked paid.",
+   "description": "Credited when a claim is settled or an unloading charge is paid.",
    "fieldname": "default_bank_account",
    "fieldtype": "Link",
    "label": "Default Bank Account",
@@ -40,14 +40,14 @@
    "label": "Insurance Claims"
   },
   {
-   "description": "Debited (received against) when a claim is settled.",
+   "description": "Debited when a claim is settled.",
    "fieldname": "insurance_claim_receivable_account",
    "fieldtype": "Link",
    "label": "Insurance Claim Receivable Account",
    "options": "Account"
   },
   {
-   "description": "Optional. Only used when the settled amount differs from the claimed amount, to post the delta rather than silently absorbing it into the receivable account.",
+   "description": "Optional. Used only when the settled amount differs from the claim.",
    "fieldname": "insurance_settlement_variance_account",
    "fieldtype": "Link",
    "label": "Insurance Settlement Variance Account",
@@ -59,7 +59,7 @@
    "label": "Unloading Payment"
   },
   {
-   "description": "Debited when an unloading charge is marked paid.",
+   "description": "Debited when an unloading charge is paid.",
    "fieldname": "unloading_expense_account",
    "fieldtype": "Link",
    "label": "Unloading Expense Account",

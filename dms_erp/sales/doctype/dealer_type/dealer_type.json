@@ -22,7 +22,6 @@
   },
   {
    "default": "1",
-   "description": "Switch off to stop offering this type on the dealer form. Dealers already of this type keep it.",
    "fieldname": "enabled",
    "fieldtype": "Check",
    "in_list_view": 1,
@@ -35,7 +34,7 @@
    "label": "Effect on orders"
   },
   {
-   "description": "When set, every quotation and order for dealers of this type uses this channel whatever the quantity. Leave empty to decide by quantity.",
+   "description": "Every quotation and order for this type uses this channel. Leave empty to decide by quantity.",
    "fieldname": "forces_channel",
    "fieldtype": "Link",
    "in_list_view": 1,

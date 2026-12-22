@@ -58,7 +58,6 @@
   },
   {
    "depends_on": "eval:['UPI','PhonePe','GPay'].includes(doc.payment_mode)",
-   "description": "UPI transaction reference, for UPI, PhonePe or GPay payments.",
    "fieldname": "upi_reference",
    "fieldtype": "Data",
    "label": "UPI Reference"
@@ -107,7 +106,6 @@
    "label": "Paid At"
   },
   {
-   "description": "Set only when DMS Accounting Settings has Post Accounting Entries checked — otherwise marking paid is a pure status update, same as before this field existed.",
    "fieldname": "payment_entry",
    "search_index": 1,
    "fieldtype": "Link",

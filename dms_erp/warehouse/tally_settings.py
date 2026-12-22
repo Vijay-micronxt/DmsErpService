@@ -58,6 +58,7 @@ IMPORT_VOUCHER_TYPES = (
 	"Contra",
 	"Journal",
 	"Stock Journal",
+	"Proforma Invoice",
 	"Purchase Order ( Reorder Form)",
 	"Purchase Order (Agst Dealer PO)",
 	"Purchase Order (Agst Interstate Dealer PO)",
@@ -71,7 +72,9 @@ PURCHASE_ORDER_TYPES = IMPORT_VOUCHER_TYPES[-4:]
 # knocked off a dealer, a correction, a write-off), and it moves party balances. It was added to a Tally pull that sites
 # had already saved, and a type with no saved row reads as ticked, so on-by-default would have pulled and submitted
 # hundreds of adjustments the day this was deployed, with nobody having chosen it.
-OPT_IN_TYPES = ("Journal",) + PURCHASE_ORDER_TYPES
+# A Proforma Invoice (an order booked, not yet billed; it becomes a Sales Order) is opt-in like the Purchase Orders, and
+# is never submitted unless somebody asks: a submitted Sales Order is live work for picking and dispatch.
+OPT_IN_TYPES = ("Journal", "Proforma Invoice") + PURCHASE_ORDER_TYPES
 DEFAULT_IMPORT_TYPES = tuple(t for t in IMPORT_VOUCHER_TYPES if t not in OPT_IN_TYPES)
 
 # Every kind of ERP document that could be sent to Tally, and whether the app can send it yet.
@@ -555,7 +558,7 @@ class TallySyncSettingsController(Document):
 		have = {r.voucher_type for r in self.import_types or []}
 		for t in IMPORT_VOUCHER_TYPES:
 			if t not in have:
-				self.append("import_types", {"voucher_type": t, "enabled": 0 if t in OPT_IN_TYPES else 1, "auto_submit": 1})
+				self.append("import_types", {"voucher_type": t, "enabled": 0 if t in OPT_IN_TYPES else 1, "auto_submit": 0 if t == "Proforma Invoice" else 1})
 		known = {r.document_type: r for r in self.push_types or []}
 		for label, built in PUSH_REGISTRY:
 			row = known.get(label) or self.append("push_types", {"document_type": label, "enabled": 0})

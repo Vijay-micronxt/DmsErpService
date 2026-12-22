@@ -57,7 +57,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Tile size, for example 600x600 mm. Type it in; sizes already used are suggested.",
    "fieldname": "size",
    "fieldtype": "Autocomplete",
    "label": "Size"
@@ -68,13 +67,11 @@
    "label": "Thickness"
   },
   {
-   "description": "Surface finish, for example Matt or Glossy. Type it in; finishes already used are suggested.",
    "fieldname": "finish",
    "fieldtype": "Autocomplete",
    "label": "Finish"
   },
   {
-   "description": "More detail on the finish, for example Rocker, Carving or Stone-Art.",
    "fieldname": "sub_finish",
    "fieldtype": "Autocomplete",
    "label": "Sub Finish"
@@ -87,20 +84,17 @@
   {
    "fieldname": "color",
    "fieldtype": "Data",
-   "label": "Colour",
-   "description": "Optional. Filled into a new item of this series when the item has none."
+   "label": "Colour"
   },
   {
    "fieldname": "base_colour",
    "fieldtype": "Data",
-   "label": "Base Colour",
-   "description": "Optional. Filled into a new item of this series when the item has none."
+   "label": "Base Colour"
   },
   {
    "fieldname": "colour_attribute_1",
    "fieldtype": "Data",
-   "label": "Colour Attribute 1",
-   "description": "Optional. Filled into a new item of this series when the item has none."
+   "label": "Colour Attribute 1"
   },
   {
    "fieldname": "column_break_attributes",
@@ -109,20 +103,17 @@
   {
    "fieldname": "colour_attribute_2",
    "fieldtype": "Data",
-   "label": "Colour Attribute 2",
-   "description": "Optional. Filled into a new item of this series when the item has none."
+   "label": "Colour Attribute 2"
   },
   {
    "fieldname": "design_attribute_1",
    "fieldtype": "Data",
-   "label": "Design Attribute 1",
-   "description": "Optional. Filled into a new item of this series when the item has none."
+   "label": "Design Attribute 1"
   },
   {
    "fieldname": "design_attribute_2",
    "fieldtype": "Data",
-   "label": "Design Attribute 2",
-   "description": "Optional. Filled into a new item of this series when the item has none."
+   "label": "Design Attribute 2"
   },
   {
    "fieldname": "section_break_uom",
@@ -150,13 +141,13 @@
    "label": "Retail / Bulk Thresholds"
   },
   {
-   "description": "Order quantity in boxes at or above which an order line counts as Bulk.",
+   "description": "Order lines of this many boxes or more count as Bulk.",
    "fieldname": "bulk_qty_threshold",
    "fieldtype": "Int",
    "label": "Bulk Qty Threshold (Boxes)"
   },
   {
-   "description": "Order quantity in boxes at or below which an order line counts as Retail.",
+   "description": "Order lines of this many boxes or fewer count as Retail.",
    "fieldname": "retail_qty_threshold",
    "fieldtype": "Int",
    "label": "Retail Qty Threshold (Boxes)"
@@ -165,8 +156,7 @@
    "fieldname": "reorder_frequency",
    "fieldtype": "Select",
    "label": "Reorder Frequency",
-   "options": "\nMonthly\nEvery 2 months\nEvery 3 months",
-   "description": "How often items of this series are reordered. Copied to each new item of the series."
+   "options": "\nMonthly\nEvery 2 months\nEvery 3 months"
   },
   {
    "fieldname": "section_break_withdrawal",
@@ -175,25 +165,25 @@
   },
   {
    "default": "0",
-   "description": "Tick to have the daily job list this series' slow items for withdrawal. Nothing changes until Management confirms an item. All three limits below must be filled in.",
+   "description": "The daily job lists slow items of this series for withdrawal; nothing changes until Management confirms.",
    "fieldname": "withdrawal_automation_enabled",
    "fieldtype": "Check",
    "label": "Enable Withdrawal Automation"
   },
   {
-   "description": "How many months a dealer's display must have been up before it counts towards Min Store Count.",
+   "description": "Months a display must have been up to count towards Min Store Count.",
    "fieldname": "withdrawal_min_display_months",
    "fieldtype": "Int",
    "label": "Min Display Months"
   },
   {
-   "description": "An item is considered for withdrawal only once at least this many dealers have had it on display for Min Display Months.",
+   "description": "Dealers that must have the item on display before it is considered for withdrawal.",
    "fieldname": "withdrawal_min_store_count",
    "fieldtype": "Int",
    "label": "Min Store Count"
   },
   {
-   "description": "An item selling fewer boxes than this in retail invoices over the last 12 months is considered for withdrawal.",
+   "description": "Items selling fewer boxes than this in 12 months are considered for withdrawal.",
    "fieldname": "withdrawal_min_annual_sales_boxes",
    "fieldtype": "Int",
    "label": "Min Annual Sales (Boxes)"
@@ -204,7 +194,6 @@
    "label": "Price List Rates"
   },
   {
-   "description": "The rate for items of this series on each price list.",
    "fieldname": "price_list_rates",
    "fieldtype": "Table",
    "label": "Price List Rates",

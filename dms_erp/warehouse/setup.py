@@ -26,7 +26,7 @@ from dms_erp.warehouse.bay_config import create_default_bay_configs
 # see utils.SERIES_WAREHOUSE). The other two are the earlier placeholders, kept so existing sites keep working.
 PHYSICAL_WAREHOUSES = ["Godown No 256/6 Kalkere", "Godown No 256/7 Kalkere", "Pacific Main — Morbi", "Pacific Buffer — Wankaner"]
 
-BAY_TYPES = ["main", "buffer", "damage", "insurance_claim", "display", "blocked"]
+BAY_TYPES = ["main", "buffer", "wall", "damage", "insurance_claim", "display", "blocked"]
 ALLOWED_PLACEMENTS = ["vertical", "horizontal", "both"]
 BAY_DIMENSIONS = ["36x6", "36x8", "32x6", "32x8"]
 BAY_STATUSES = ["active", "blocked", "reserved"]
@@ -51,14 +51,14 @@ CUSTOM_FIELDS = {
 		},
 		{"fieldname": "custom_bay_code", "fieldtype": "Data", "label": "Bay Code", "unique": 1, "insert_after": "dms_bay_section"},
 		{"fieldname": "custom_bay_type", "fieldtype": "Select", "label": "Bay Type", "options": "\n".join(BAY_TYPES), "insert_after": "custom_bay_code"},
-		{"fieldname": "custom_bay_config", "fieldtype": "Link", "options": "Bay Configuration", "label": "Bay Configuration", "description": "Which tile sizes this bay takes. Left empty, a main bay uses the configuration for its height and a buffer bay the buffer one.", "insert_after": "custom_bay_type"},
+		{"fieldname": "custom_wall_of", "fieldtype": "Link", "options": "Warehouse", "label": "Wall Bay Of", "depends_on": "eval:doc.custom_bay_type=='wall'", "description": "The A or B bay this wall space belongs to.", "insert_after": "custom_bay_type"},
+		{"fieldname": "custom_bay_config", "fieldtype": "Link", "options": "Bay Configuration", "label": "Bay Configuration", "description": "Left empty, a main bay uses the configuration for its height.", "insert_after": "custom_bay_type"},
 		{"fieldname": "custom_bay_status", "fieldtype": "Select", "label": "Bay Status", "options": "\n".join(BAY_STATUSES), "default": "active", "insert_after": "custom_bay_type"},
 		{"fieldname": "dms_bay_column_break", "fieldtype": "Column Break", "insert_after": "custom_bay_status"},
 		{
 			"fieldname": "custom_dimensions",
 			"fieldtype": "Data",
 			"label": "Dimensions",
-			"description": "The bay size as free text, for example 36x8 ft.",
 			"insert_after": "dms_bay_column_break",
 		},
 		{
@@ -66,13 +66,13 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Int",
 			"label": "Capacity (Boxes)",
 			"read_only": 1,
-			"description": "Computed from the bay's size fields below by warehouse.utils.compute_bay_capacity -- never typed in (the old hand-entered figure is gone). Bays created before the size fields existed keep the figure they were saved with until their size is entered.",
+			"description": "Worked out from the bay's size fields; not typed in.",
 			"insert_after": "custom_dimensions",
 		},
 		{"fieldname": "custom_length_mm", "fieldtype": "Float", "label": "Bay Length (mm)", "insert_after": "custom_capacity_boxes"},
-		{"fieldname": "custom_width_mm", "fieldtype": "Float", "label": "Bay Width (mm)", "description": "Depth from the outer edge to the wall -- the 6 in a 40 x 6 ft bay.", "insert_after": "custom_length_mm"},
+		{"fieldname": "custom_width_mm", "fieldtype": "Float", "label": "Bay Width (mm)", "description": "Depth from the outer edge to the wall.", "insert_after": "custom_length_mm"},
 		{"fieldname": "custom_height_mm", "fieldtype": "Float", "label": "Bay Height (mm)", "insert_after": "custom_width_mm"},
-		{"fieldname": "custom_slot_gap_mm", "fieldtype": "Float", "label": "Gap Between Slots (mm)", "description": "Between slots only, never at the two ends of the bay.", "insert_after": "custom_height_mm"},
+		{"fieldname": "custom_slot_gap_mm", "fieldtype": "Float", "label": "Gap Between Slots (mm)", "description": "Between slots only, not at the ends of the bay.", "insert_after": "custom_height_mm"},
 		{"fieldname": "custom_back_margin_boxes", "fieldtype": "Int", "label": "Upper Stack Back Margin (boxes)", "insert_after": "custom_slot_gap_mm"},
 		{"fieldname": "custom_front_margin_boxes", "fieldtype": "Int", "label": "Upper Stack Front Margin (boxes)", "insert_after": "custom_back_margin_boxes"},
 		{"fieldname": "custom_top_clearance_mm", "fieldtype": "Float", "label": "Top Clearance (mm)", "insert_after": "custom_front_margin_boxes"},
@@ -85,7 +85,6 @@ CUSTOM_FIELDS = {
 			"label": "Length Shown In",
 			"options": "mm\ncm\nm\ninch\nft",
 			"default": "ft",
-			"description": "Display only: the unit the bay length was entered in. The size is stored in millimetres.",
 			"insert_after": "custom_top_clearance_mm",
 		},
 		{"fieldname": "custom_width_unit", "fieldtype": "Select", "label": "Width Shown In", "options": "mm\ncm\nm\ninch\nft", "default": "ft", "insert_after": "custom_length_unit"},
@@ -98,7 +97,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_suitable_categories",
 			"fieldtype": "Small Text",
 			"label": "Suitable Categories",
-			"description": "Comma-separated Item Group names this bay is designated for. Empty = any category.",
+			"description": "Comma-separated Item Group names. Empty means any category.",
 			"insert_after": "custom_row",
 		},
 		{
@@ -106,7 +105,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"options": "Warehouse",
 			"label": "Linked Main Bay (old)",
-			"description": "Replaced by the Linked Main Bays table below; any value left here is moved into the table the next time the bay is saved.",
+			"description": "Old field; use the Linked Main Bays table below.",
 			"hidden": 1,
 			"insert_after": "custom_suitable_categories",
 		},
@@ -115,7 +114,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Check",
 			"depends_on": "eval:doc.custom_bay_type=='buffer'",
 			"label": "Door Bay",
-			"description": "A bay at a door. Door bays are buffer bays, as are bays whose code ends in A (B6A, C10A).",
+			"description": "Door bays are buffer bays.",
 			"insert_after": "custom_linked_main_bay",
 		},
 		{
@@ -123,7 +122,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Check",
 			"depends_on": "eval:doc.custom_bay_type=='buffer'",
 			"label": "Takes Small Lots",
-			"description": "Small lots (see DMS Warehouse Settings) are offered to these bays first, then to buffer bays.",
+			"description": "Small lots are offered to these bays first.",
 			"insert_after": "custom_is_door_bay",
 		},
 		{
@@ -132,7 +131,6 @@ CUSTOM_FIELDS = {
 			"label": "Allowed Placement",
 			"options": "\n".join(ALLOWED_PLACEMENTS),
 			"default": "both",
-			"description": "How boxes may be laid in this bay: standing, flat, or either. Recorded now; the flat-storage rules act on it later.",
 			"insert_after": "custom_takes_small_lots",
 		},
 		{
@@ -140,7 +138,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Table",
 			"options": "Linked Main Bay",
 			"label": "Linked Main Bays",
-			"description": "For a buffer bay: the main bays it serves. A lot too big for one of them overflows here. A main bay's nearest buffer is worked out from these lists.",
+			"description": "For a buffer bay: the main bays it serves.",
 			"depends_on": "eval:doc.custom_bay_type=='buffer'",
 			"insert_after": "custom_allowed_placement",
 		},
@@ -165,16 +163,32 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_batch_weight_kg",
 			"fieldtype": "Float",
 			"label": "Weight per Box (Kg)",
-			"description": "This batch's actual weight per box, which can differ from the item's standard weight. Entered at allocation; defaults to the item's weight.",
+			"description": "Can differ from the item's standard weight; defaults to it.",
 			"insert_after": "item",
 		},
 	],
 }
 
 
+# Where a Proforma pulled from Tally keeps who it is. The migration added these to the other documents it loaded but not to
+# Sales Order, and without the voucher id every pull would make the order again. no_copy: a Delivery Note or invoice made
+# from the order is a different voucher in Tally, and carrying the Proforma's id would hide that one from the pull.
+_TALLY_FIELD = {"read_only": 1, "no_copy": 1, "print_hide": 1}
+TALLY_ORDER_FIELDS = {
+	"Sales Order": [
+		{"fieldname": "tally_section", "label": "Tally", "fieldtype": "Section Break", "insert_after": "amended_from", "collapsible": 1},
+		{"fieldname": "tally_voucher_type", "label": "Tally Voucher Type", "fieldtype": "Data", "insert_after": "tally_section", **_TALLY_FIELD},
+		{"fieldname": "tally_voucher_no", "label": "Tally Voucher No", "fieldtype": "Data", "insert_after": "tally_voucher_type", "in_standard_filter": 1, **_TALLY_FIELD},
+		{"fieldname": "tally_reference", "label": "Tally Reference", "fieldtype": "Data", "insert_after": "tally_voucher_no", **_TALLY_FIELD},
+		{"fieldname": "tally_guid", "label": "Tally Voucher Id", "fieldtype": "Data", "insert_after": "tally_reference", "search_index": 1, **_TALLY_FIELD},
+	]
+}
+
+
 def setup_warehouse():
 	create_physical_warehouses()
 	create_custom_fields(CUSTOM_FIELDS, ignore_validate=True)
+	create_custom_fields(TALLY_ORDER_FIELDS, ignore_validate=True)
 	create_default_bay_configs()
 	ensure_items_are_batch_tracked()
 

@@ -48,7 +48,6 @@
    "read_only": 1
   },
   {
-   "description": "A saved copy of the reorder suggestions, one row per item to order, for the team to review and adjust before creating purchase orders.",
    "fieldname": "items",
    "fieldtype": "Table",
    "label": "Items",

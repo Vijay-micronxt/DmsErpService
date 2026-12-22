@@ -25,7 +25,6 @@
  ],
  "fields": [
   {
-   "description": "Lorry receipt (LR) number, the main search key for inward shipments, tagged to the PO.",
    "fieldname": "lr_number",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -42,13 +41,11 @@
    "reqd": 1
   },
   {
-   "description": "Optional snapshot of the registered transporter vehicle's type (e.g. Truck or Container). It is free text because the transporter fleet and the separate box-capacity Vehicle Type master serve different workflows.",
    "fieldname": "vehicle_type",
    "fieldtype": "Data",
    "label": "Vehicle Type"
   },
   {
-   "description": "The truck's vehicle number. Can be used to search inward shipments.",
    "fieldname": "vehicle_number",
    "fieldtype": "Data",
    "label": "Vehicle Number",

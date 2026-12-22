@@ -29,6 +29,7 @@ def _serialize(config: dict, bay_counts: dict[str, int]) -> dict:
 		"series": config.get("series") or "",
 		"tilesUnderMm": config.get("tiles_under_mm") or None,
 		"lotUpToBoxes": config.get("lot_up_to_boxes") or None,
+		"wallMaxBoxes": config.get("wall_max_boxes") or None,
 		"notes": config.get("notes"),
 		"baysChosen": bay_counts.get(config["name"], 0),
 	}
@@ -65,6 +66,7 @@ def create_bay_config(
 	series: str | None = None,
 	tiles_under_mm: float | None = None,
 	lot_up_to_boxes: int | None = None,
+	wall_max_boxes: int | None = None,
 ):
 	_assert_can_manage()
 	frappe.get_doc(
@@ -81,6 +83,7 @@ def create_bay_config(
 			"series": series,
 			"tiles_under_mm": tiles_under_mm or None,
 			"lot_up_to_boxes": lot_up_to_boxes or None,
+			"wall_max_boxes": wall_max_boxes or None,
 		}
 	).insert(ignore_permissions=True)
 	return next(_serialize(c, _counts()) for c in load_configs() if c["name"] == name)
@@ -100,6 +103,7 @@ def update_bay_config(config: str, patch: dict):
 		"series": "series",
 		"tilesUnderMm": "tiles_under_mm",
 		"lotUpToBoxes": "lot_up_to_boxes",
+		"wallMaxBoxes": "wall_max_boxes",
 	}
 	for key, fieldname in field_map.items():
 		if key in patch:

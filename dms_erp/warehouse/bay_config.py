@@ -9,6 +9,11 @@ A "series rule" row is not about one kind of bay: it says which bay series (the 
 lot may go to at all, by tile size or by lot size. The client's two: tiles under 3 ft, and lots of 50 boxes
 or fewer, go to C and D only.
 
+A "wall" row is the strip between two bays in the A and B series, where a small lot is stacked starting at the
+wall. Its capacity is not worked out from a size, it is the box limit on the row: the client counts what the
+strip takes (8 boxes), so that figure is theirs to edit. It is deliberately a row here, not constants, for the
+same reason as the rest of this master.
+
 A main bay finds its configuration from the bay's own pick, else from its height (within 25 mm, a bay is
 measured, not exact). A buffer bay takes its own pick, else the first buffer configuration."""
 
@@ -41,6 +46,11 @@ DEFAULT_CONFIGS = [
 ]
 
 
+# The wall strip. Sizes are left empty, which means any size: the client has not yet said which tiles go there,
+# and refusing everything until they do would be worse than a limit they can tighten from the screen.
+DEFAULT_WALL_CONFIG = ("Wall bay", 8, "A, B")
+
+
 # (name, tiles under mm, lots up to boxes, series).
 DEFAULT_SERIES_RULES = [
 	("Small tiles (under 3 ft)", 914, None, "C, D"),
@@ -66,6 +76,23 @@ def create_default_series_rules():
 		).insert(ignore_permissions=True)
 
 
+def create_default_wall_config():
+	"""Seeded once, by the patch or on an empty site: a client who deletes the row means it."""
+	if frappe.db.count("Bay Configuration", {"applies_to": "wall"}):
+		return
+	name, max_boxes, series = DEFAULT_WALL_CONFIG
+	frappe.get_doc(
+		{
+			"doctype": "Bay Configuration",
+			"config_name": name,
+			"applies_to": "wall",
+			"wall_max_boxes": max_boxes,
+			"series": series,
+			"match_by_height": 0,
+		}
+	).insert(ignore_permissions=True)
+
+
 def series_required(configs: list[dict], dims: tuple[float, float] | None, qty: float) -> tuple[set[str], bool]:
 	"""(the only bay series this lot may go to, whether it is there as a small tile). An empty set means no
 	rule applies. A small tile is kept flat, so the caller does not hold a stand bay's size list against it."""
@@ -86,6 +113,7 @@ def create_default_bay_configs():
 	if frappe.db.count("Bay Configuration"):
 		return
 	create_default_series_rules()
+	create_default_wall_config()
 	for name, applies_to, height, highest, by_height, extra, sizes in DEFAULT_CONFIGS:
 		frappe.get_doc(
 			{
@@ -105,7 +133,7 @@ def load_configs() -> list[dict]:
 	"""Every configuration with its sizes, read once per request by the callers that loop over bays."""
 	rows = frappe.get_all(
 		"Bay Configuration",
-		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "series", "tiles_under_mm", "lot_up_to_boxes", "notes"],
+		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "series", "tiles_under_mm", "lot_up_to_boxes", "wall_max_boxes", "notes"],
 		order_by="creation asc",
 	)
 	sizes: dict[str, list] = {}
@@ -120,6 +148,8 @@ def config_for_bay(bay, configs: list[dict] | None = None) -> dict | None:
 	if picked:
 		return next((c for c in configs if c["name"] == picked and c["applies_to"] != "series rule"), None)
 	bay_type = bay.get("custom_bay_type")
+	if bay_type == "wall":
+		return next((c for c in configs if c["applies_to"] == "wall"), None)
 	if bay_type == "buffer":
 		return next((c for c in configs if c["applies_to"] == "buffer"), None)
 	height = bay.get("custom_height_mm")

@@ -145,6 +145,8 @@ real box qty. `qty` itself is always the box-equivalent; nothing downstream (sto
 invoicing) ever needs to know what unit a line was entered in.
 
 `custom_height_mm`/`custom_width_mm` (Item, Float) capture the physical tile dimensions.
+Tile Width and Height (mm) are filled from the Size text on every Item save (`tile_size.py`): staff see and type the Size, bay allocation reads the numbers, and entered separately they drifted apart.
+
 `custom_box_thickness_mm` is no longer typed: `box_thickness.py` works it out on every Item save as
 tile thickness x pieces per box + the allowance of the item's **Packing Type** + a per-item
 adjustment (negative down to -150 mm, result must stay above 0). Packing Type is a master (cotton 8,

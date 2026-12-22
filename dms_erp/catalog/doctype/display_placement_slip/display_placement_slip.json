@@ -58,7 +58,6 @@
   },
   {
    "default": "Today",
-   "description": "Date the display was placed with the dealer. The monitoring period starts from this date.",
    "fieldname": "placement_date",
    "fieldtype": "Date",
    "label": "Placement Date",
@@ -95,7 +94,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Filled in when the display is pulled back to the warehouse.",
    "fieldname": "pullback_decision",
    "fieldtype": "Select",
    "label": "Pullback Decision",
@@ -107,7 +105,6 @@
    "label": "Monitoring"
   },
   {
-   "description": "Set by the daily monitoring job -- the last configurable reminder interval (3/6/12 months) actually sent, so a cycle is never re-sent.",
    "fieldname": "last_reminder_sent",
    "fieldtype": "Date",
    "label": "Last Reminder Sent"

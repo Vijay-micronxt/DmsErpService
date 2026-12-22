@@ -43,7 +43,6 @@
    "reqd": 1
   },
   {
-   "description": "The quantity being asked about, usually taken from a reorder suggestion.",
    "fieldname": "qty_required",
    "fieldtype": "Float",
    "in_list_view": 1,
@@ -89,14 +88,13 @@
    "label": "Vendor Response"
   },
   {
-   "description": "Whether the material is available from ready stock or has to be produced.",
    "fieldname": "availability",
    "fieldtype": "Select",
    "label": "Availability",
    "options": "\nReady Stock\nMust Produce\nPartial"
   },
   {
-   "description": "Quantity confirmed available from ready stock right now -- the remainder (qty_required minus this) is what must be produced.",
+   "description": "Quantity ready from stock now; the rest must be produced.",
    "fieldname": "ready_qty",
    "fieldtype": "Float",
    "label": "Available Qty (Ready Stock)"
@@ -134,7 +132,6 @@
    "label": "Resulting Purchase Order"
   },
   {
-   "description": "The purchase order raised from this enquiry.",
    "fieldname": "purchase_order",
    "search_index": 1,
    "fieldtype": "Link",

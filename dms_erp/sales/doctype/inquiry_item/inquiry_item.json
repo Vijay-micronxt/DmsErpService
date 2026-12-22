@@ -19,7 +19,7 @@
  ],
  "fields": [
   {
-   "description": "The catalogue item. Empty for a custom style request, which has no catalogue item. Exactly one of Item or Custom requested style must be filled.",
+   "description": "Fill this or Requested Style (Custom), not both.",
    "fieldname": "item",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -27,7 +27,6 @@
    "options": "Item"
   },
   {
-   "description": "A design the dealer describes in their own words because it isn't in the item master (WhatsApp \"Custom Style\"). Filled instead of Item, never together with it.",
    "fieldname": "custom_requested_style",
    "fieldtype": "Data",
    "label": "Requested Style (Custom)",
@@ -41,14 +40,12 @@
    "reqd": 1
   },
   {
-   "description": "The Boxes value the dealer typed when they also gave pieces. Empty when only boxes were entered.",
    "fieldname": "entered_boxes",
    "fieldtype": "Float",
    "label": "Entered Boxes",
    "read_only": 1
   },
   {
-   "description": "The quantity and unit the dealer actually typed, when it wasn't Box. The quantity itself is always kept in boxes; these two are for display only.",
    "fieldname": "entered_qty",
    "fieldtype": "Float",
    "label": "Entered Qty",
@@ -62,7 +59,7 @@
    "read_only": 1
   },
   {
-   "description": "Ticked when the dealer asked specifically for damaged or insurance-claim stock. Carries onto the quotation and order line so picking goes to the Damages Bay.",
+   "description": "Picking goes to the Damages Bay.",
    "default": "0",
    "fieldname": "damaged_stock",
    "fieldtype": "Check",
@@ -70,14 +67,13 @@
    "label": "Damaged Stock"
   },
   {
-   "description": "The batch the dealer chose at inquiry time; carried onto the Sales Order line if it converts. Left empty (\"Auto\"), whichever batches are on hand are used, largest lot first.",
+   "description": "Empty (Auto) uses the batches on hand, largest lot first.",
    "fieldname": "preferred_batch_no",
    "fieldtype": "Link",
    "label": "Preferred Batch",
    "options": "Batch"
   },
   {
-   "description": "Stock position of this item when the inquiry was raised: Available, Partially Available, Out of Stock or Pre-order Required.",
    "default": "Open",
    "fieldname": "availability_status",
    "fieldtype": "Select",
@@ -87,7 +83,6 @@
    "read_only": 1
   },
   {
-   "description": "Ticked when the dealer already has another open inquiry for the same item within the last 24 hours.",
    "default": "0",
    "fieldname": "duplicate_flag",
    "fieldtype": "Check",

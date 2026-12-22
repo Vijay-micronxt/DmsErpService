@@ -235,6 +235,7 @@ VOUCHER_TYPES = (
 	"Payment",
 	"Contra",
 	"Journal",
+	"Proforma Invoice",
 	"Credit Note",
 	"Credit Note ( Purchase)",  # Tally spells it with the space
 	"Debit Note",
@@ -249,7 +250,7 @@ def _pull_rank(voucher_type: str) -> int:
 
 	Sorting by date alone sent a sale ahead of a later-dated purchase that creates its batch, and it came back "Batch
 	not in the ERP" though the purchase was in the same pull."""
-	if voucher_type.startswith("Purchase Order"):
+	if voucher_type.startswith("Purchase Order") or voucher_type == "Proforma Invoice":
 		return 0
 	for rank, types in enumerate(
 		(
@@ -1097,7 +1098,7 @@ def pull_masters(cfg, kinds, dry_run=False, progress=None):
 
 # ------------------------------------------------------------- the service
 
-AGENT_VERSION = "dms tally agent 2026-12-19"
+AGENT_VERSION = "dms tally agent 2026-12-19 proforma"
 # A timetabled run that could not start within this long of its time is dropped, not run late (see service_tick).
 MISSED_AFTER = datetime.timedelta(minutes=10)
 
