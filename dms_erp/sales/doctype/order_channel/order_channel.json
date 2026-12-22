@@ -24,7 +24,6 @@
   },
   {
    "default": "1",
-   "description": "Switch off to stop offering this channel on new quotations and orders. Documents already using it keep it.",
    "fieldname": "enabled",
    "fieldtype": "Check",
    "in_list_view": 1,
@@ -38,7 +37,7 @@
   },
   {
    "default": "0",
-   "description": "Tick for retail-type sales. Only these orders feed reorder suggestions, the demand forecast and the top-dealer and sample lists. Bulk and project orders are left out.",
+   "description": "Only these orders feed reorder suggestions and the demand forecast.",
    "fieldname": "counts_as_retail_demand",
    "fieldtype": "Check",
    "in_list_view": 1,
@@ -46,7 +45,7 @@
   },
   {
    "default": "0",
-   "description": "The channel an ordinary order gets when nothing else decides it. Exactly one channel is the default; ticking this moves the tick off the previous one.",
+   "description": "Used when nothing else decides. Only one channel is the default.",
    "fieldname": "is_default_channel",
    "fieldtype": "Check",
    "in_list_view": 1,
@@ -54,7 +53,7 @@
   },
   {
    "default": "0",
-   "description": "The channel an order gets automatically when a line's quantity reaches its item's bulk threshold (set on the Series). At most one channel has this; ticking it moves the tick off the previous one.",
+   "description": "Applied when a line reaches its item's bulk threshold. Only one channel has this.",
    "fieldname": "is_bulk_quantity_channel",
    "fieldtype": "Check",
    "label": "Used when quantity reaches the bulk threshold"

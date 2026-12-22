@@ -122,6 +122,60 @@ class TestAuthenticateRequestNeverBreaksAnotherAppsBearerTraffic(FrappeTestCase)
 		self.assertEqual(frappe.session.user, "Guest")
 
 
+class TestAnExpiredOrEndedLoginIsAnswered401(FrappeTestCase):
+	"""Answered as Guest it was a 403 ("Login to access"), which the app showed as an error. A 401 is the
+	signal to refresh the token and try again."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		frappe.conf.dms_erp_jwt_keys = {"mw-kid": "middleware-test-secret"}
+		frappe.conf.dms_erp_jwt_active_kid = "mw-kid"
+		cls.user = _make_staff_user("middleware.expiry@pacific.test")
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.conf.pop("dms_erp_jwt_keys", None)
+		frappe.conf.pop("dms_erp_jwt_active_kid", None)
+		super().tearDownClass()
+
+	def setUp(self):
+		frappe.set_user("Guest")
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.local.request = None
+
+	def _session(self):
+		return frappe.get_doc(
+			{"doctype": "Auth Session", "user": self.user, "device_id": "mw-dev", "refresh_token_hash": frappe.generate_hash(length=64),
+			"issued_at": frappe.utils.now_datetime(), "expires_at": frappe.utils.add_days(frappe.utils.now_datetime(), 1)}
+		).insert(ignore_permissions=True)
+
+	def test_an_expired_token_is_a_401(self):
+		session = self._session()
+		with patch("dms_erp.auth.jwt_utils.time.time", return_value=1_000):
+			token, _ttl = jwt_utils.encode_access_token(self.user, session.name)
+		frappe.local.request = _FakeBearerRequest(token)
+		with self.assertRaises(frappe.AuthenticationError):
+			middleware.authenticate_request()
+
+	def test_a_token_of_an_ended_session_is_a_401(self):
+		session = self._session()
+		token, _ttl = jwt_utils.encode_access_token(self.user, session.name)
+		frappe.db.set_value("Auth Session", session.name, "revoked_at", frappe.utils.now_datetime())
+		frappe.local.request = _FakeBearerRequest(token)
+		with self.assertRaises(frappe.AuthenticationError):
+			middleware.authenticate_request()
+
+	def test_a_good_token_still_signs_in(self):
+		session = self._session()
+		token, _ttl = jwt_utils.encode_access_token(self.user, session.name)
+		frappe.local.request = _FakeBearerRequest(token)
+		middleware.authenticate_request()
+		self.assertEqual(frappe.session.user, self.user)
+
+
 class TestDealerApiKeyIsConfinedLikeALoginToken(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):

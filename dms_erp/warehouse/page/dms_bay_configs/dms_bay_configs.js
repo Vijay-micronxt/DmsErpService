@@ -45,6 +45,12 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 			has: (c) => c.appliesTo === "buffer",
 			preset: { appliesTo: "buffer", extraSupport: 0, matchByHeight: 0 },
 		},
+		{
+			key: "wall", title: __("Wall bays"), add: __("Add wall configuration"), show_height: false, show_wall: true,
+			description: __("The strip between two bays in the A and B series, where a small lot is stacked starting at the wall. It holds the number of boxes set here, and takes only the tile sizes listed (none listed: any size). Never a buffer bay."),
+			has: (c) => c.appliesTo === "wall",
+			preset: { appliesTo: "wall", extraSupport: 0, matchByHeight: 0 },
+		},
 	];
 
 	const $body = $('<div style="padding:12px 0"></div>').appendTo(page.body);
@@ -63,19 +69,20 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 							<button class="btn btn-primary btn-sm" data-add="${section.key}">${esc(section.add)}</button>
 						</div>
 						<table class="table table-bordered" style="background:var(--card-bg)">
-							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
+							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}${section.show_wall ? `<th>${__("Boxes held")}</th><th>${__("Series")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
 							<tbody>${
 								rows.length
 									? rows
 											.map(
 												(c) => `<tr><td><b>${esc(c.name)}</b></td>${section.show_height ? `<td>${esc(ft_in(c.bayHeightMm))}</td>` : ""}
+												${section.show_wall ? `<td>${esc(c.wallMaxBoxes ?? "—")}</td><td>${esc(c.series)}</td>` : ""}
 												<td>${c.highestTileMm ? esc(c.highestTileMm) + " mm" : __("No limit")}</td>
 												<td>${c.sizes.length ? c.sizes.map((s) => `<span class="indicator-pill gray" style="margin:2px">${esc(size_text(s))}</span>`).join("") : `<span class="text-muted">${__("Any size")}</span>`}</td>
 												<td>${esc(c.baysChosen)}</td>
 												<td style="white-space:nowrap"><a data-edit="${esc(c.id)}" data-section="${section.key}" style="cursor:pointer">${__("Edit")}</a> · <a data-del="${esc(c.id)}" style="cursor:pointer">${__("Delete")}</a></td></tr>`
 											)
 											.join("")
-									: `<tr><td colspan="6" class="text-muted text-center">${__("None yet.")}</td></tr>`
+									: `<tr><td colspan="8" class="text-muted text-center">${__("None yet.")}</td></tr>`
 							}</tbody></table></div>`;
 				}).join("") + series_rules() + stacking_rules()
 		);
@@ -185,6 +192,12 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 				...(section.show_height
 					? [{ fieldname: "height", fieldtype: "Float", label: __("Bay height (mm)"), reqd: 1, default: config?.bayHeightMm, description: __("7 ft 8 in is 2336.8") }]
 					: []),
+				...(section.show_wall
+					? [
+							{ fieldname: "wall_boxes", fieldtype: "Int", label: __("Boxes one wall bay holds"), reqd: 1, default: config?.wallMaxBoxes || 8 },
+							{ fieldname: "series", fieldtype: "Data", label: __("Series that have a wall bay"), reqd: 1, default: config?.series || "A, B", description: __("For example A, B") },
+						]
+					: []),
 				{ fieldname: "highest", fieldtype: "Float", label: __("Highest tile (mm)"), default: config?.highestTileMm, description: __("The long side. Empty means no limit.") },
 				{
 					fieldname: "sizes", fieldtype: "Table", label: __("Tile sizes this bay takes (width x height, mm)"), cannot_add_rows: false, in_place_edit: true,
@@ -202,7 +215,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 				if (config) {
 					await frappe.xcall(API + "update_bay_config", {
 						config: config.id,
-						patch: { bayHeightMm: height, highestTileMm: v.highest || null, sizes },
+						patch: { bayHeightMm: height, highestTileMm: v.highest || null, sizes, ...(section.show_wall ? { wallMaxBoxes: v.wall_boxes, series: v.series } : {}) },
 					});
 				} else {
 					await frappe.xcall(API + "create_bay_config", {
@@ -213,6 +226,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 						match_by_height: section.preset.matchByHeight,
 						extra_support: section.preset.extraSupport,
 						sizes,
+						...(section.show_wall ? { wall_max_boxes: v.wall_boxes, series: v.series } : {}),
 					});
 				}
 				d.hide();

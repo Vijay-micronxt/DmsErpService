@@ -39,7 +39,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Total weight carried on this shipment, in kg.",
    "fieldname": "weight_kg",
    "fieldtype": "Float",
    "in_list_view": 1,
@@ -47,7 +46,6 @@
    "reqd": 1
   },
   {
-   "description": "What the freight actually cost for the whole shipment, in rupees.",
    "fieldname": "freight_cost",
    "fieldtype": "Currency",
    "in_list_view": 1,
@@ -59,7 +57,6 @@
    "fieldtype": "Section Break"
   },
   {
-   "description": "Vehicle / LR / PO number, so the entry can be traced back to its shipment.",
    "fieldname": "reference",
    "fieldtype": "Data",
    "label": "Reference"

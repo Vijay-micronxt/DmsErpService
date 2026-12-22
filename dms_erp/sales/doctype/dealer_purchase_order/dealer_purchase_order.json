@@ -57,7 +57,6 @@
    "read_only": 1
   },
   {
-   "description": "The PO number printed on the document -- read off it by the automatic check when left empty, or typed by staff.",
    "fieldname": "customer_po_number",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -71,7 +70,7 @@
   },
   {
    "default": "Attached",
-   "description": "Outcome of the background check of the PO against the linked inquiry/quotation/order. Staff-only; never shown to a dealer.",
+   "description": "Result of the automatic PO check. Staff only.",
    "fieldname": "status",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -101,7 +100,6 @@
    "search_index": 1
   },
   {
-   "description": "Set when an order is made from the linked inquiry/quotation; the same file is then linked to that order.",
    "fieldname": "sales_order",
    "fieldtype": "Link",
    "in_standard_filter": 1,
@@ -186,7 +184,6 @@
    "read_only": 1
   },
   {
-   "description": "JSON: what was read off the PO, how each row matched an item, and the review flags.",
    "fieldname": "check_result",
    "fieldtype": "Long Text",
    "hidden": 1,
@@ -204,7 +201,7 @@
    "label": "Follow-up Status",
    "options": "\nOpen\nFollowed up\nNot needed",
    "in_standard_filter": 1,
-   "description": "Opened when the PO asks for less than was enquired for: an item left out, or a lower quantity."
+   "description": "Opened when the PO asks for less than was enquired."
   },
   {
    "fieldname": "missed_summary",

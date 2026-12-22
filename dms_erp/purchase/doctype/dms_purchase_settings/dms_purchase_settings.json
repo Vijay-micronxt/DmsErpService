@@ -29,21 +29,21 @@
  "fields": [
   {
    "default": "3",
-   "description": "How many months of stock to aim for (about three). Reorder suggestions target the average monthly retail sales times this number.",
+   "description": "Reorder suggestions aim for this many months of average retail sales.",
    "fieldname": "target_stock_months",
    "fieldtype": "Int",
    "label": "Target Stock (Months of Avg Sales)"
   },
   {
    "default": "0",
-   "description": "Minimum order quantity used for a reorder suggestion when neither the item nor its supplier has one. 0 means no minimum.",
+   "description": "Used when neither the item nor its supplier has one. 0 means no minimum.",
    "fieldname": "default_moq",
    "fieldtype": "Int",
    "label": "Default MOQ (Boxes)"
   },
   {
    "default": "0",
-   "description": "Minimum order quantity when material has to be produced, used when neither the item nor its supplier has one. 0 means no minimum.",
+   "description": "Used when neither the item nor its supplier has one. 0 means no minimum.",
    "fieldname": "default_production_moq",
    "fieldtype": "Int",
    "label": "Default Production MOQ (Boxes)"
@@ -54,13 +54,11 @@
    "label": "Route Planning"
   },
   {
-   "description": "Name and address of the place every route plan starts from, as shown on route plans.",
    "fieldname": "route_origin_address",
    "fieldtype": "Small Text",
    "label": "Route Start Address"
   },
   {
-   "description": "Latitude of the warehouse where every route plan starts and ends. Used to work out leg distances.",
    "fieldname": "route_origin_latitude",
    "fieldtype": "Float",
    "label": "Route Origin Latitude",
@@ -83,7 +81,7 @@
   },
   {
    "default": "0",
-   "description": "Days past its due date before a Purchase Order line counts as delayed. 0 means delayed from the day after the due date.",
+   "description": "Days past the due date before a PO line counts as delayed.",
    "fieldname": "po_delay_grace_days",
    "fieldtype": "Int",
    "label": "PO Delay Grace Period (Days)"
@@ -94,7 +92,7 @@
   },
   {
    "default": "0",
-   "description": "A Sales Order line is flagged at risk only when its delivery date is this many days away or already past, and the supply for it is delayed.",
+   "description": "A Sales Order line is flagged at risk when its delivery date is this close or past and its supply is delayed.",
    "fieldname": "delivery_risk_eta_buffer_days",
    "fieldtype": "Int",
    "label": "Delivery Risk ETA Buffer (Days)"
@@ -109,21 +107,21 @@
    "fieldtype": "Int",
    "label": "Truck When Needed Within (Days)",
    "default": "12",
-   "description": "Ready material needed in fewer than this many days is suggested for a truck; otherwise for a container."
+   "description": "Material needed sooner than this is suggested for a truck, otherwise a container."
   },
   {
    "fieldname": "combine_suppliers_within_km",
    "fieldtype": "Int",
    "label": "Combine Suppliers Within (km)",
    "default": "100",
-   "description": "Suppliers this close to each other (straight line) can be suggested together as one trip."
+   "description": "Suppliers this close (straight line) can be suggested as one trip."
   },
   {
    "fieldname": "full_load_min_fill_pct",
    "fieldtype": "Int",
    "label": "Full Load Starts At (% of Capacity)",
    "default": "70",
-   "description": "Purchase orders that together weigh at least this much of a transporter's vehicle are suggested as a load for it."
+   "description": "Orders weighing at least this much of a vehicle are suggested as a load."
   },
   {
    "fieldname": "column_break_msme",
@@ -134,7 +132,7 @@
    "fieldtype": "Int",
    "label": "MSME Payment Reminder (Days)",
    "default": "30",
-   "description": "An unpaid purchase invoice from an MSME supplier is flagged this many days after the supplier's invoice date."
+   "description": "Unpaid MSME supplier invoices are flagged this many days after the invoice date."
   },
   {
    "fieldname": "section_break_supplier_enquiry",
@@ -146,14 +144,14 @@
    "fieldname": "supplier_enquiry_threshold_qty",
    "fieldtype": "Float",
    "label": "Order Threshold (Boxes)",
-   "description": "When dealers are waiting for this many boxes or more of an item, no enquiry is sent: order it (the draft purchase order covers it). 0 = always enquire."
+   "description": "Waiting demand at or above this skips the enquiry: order it. 0 = always enquire."
   },
   {
    "default": "0",
    "fieldname": "send_supplier_enquiry_email",
    "fieldtype": "Check",
    "label": "Email Supplier Enquiries",
-   "description": "Off: enquiries are only recorded in Vendor Enquiry. On: they are also emailed to the supplier's email address."
+   "description": "Off: only recorded. On: also emailed to the supplier."
   }
  ],
  "index_web_pages_for_search": 0,

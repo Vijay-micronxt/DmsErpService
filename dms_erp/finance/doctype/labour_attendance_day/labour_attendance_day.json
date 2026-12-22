@@ -21,7 +21,7 @@
   },
   {
    "default": "Day",
-   "description": "Each present shift is paid at the labourer's rate, so a day and a night on one date are two payments.",
+   "description": "Each present shift is paid at the labourer's rate.",
    "fieldname": "shift",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -39,11 +39,9 @@
    "fieldname": "work_done",
    "fieldtype": "Data",
    "in_list_view": 1,
-   "label": "Work Done",
-   "description": "e.g. Unloading, Movement"
+   "label": "Work Done"
   },
   {
-   "description": "The unloading charge this day's work belongs to, if any.",
    "fieldname": "linked_unloading_voucher",
    "fieldtype": "Link",
    "in_list_view": 1,

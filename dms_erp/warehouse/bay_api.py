@@ -7,6 +7,8 @@ the warehouse dashboard need the whole result set, so they call list_all_bays
 (unpaginated, internal-only) instead of the whitelisted endpoint.
 """
 
+import re
+
 import frappe
 from frappe import _
 from frappe.utils import flt, now_datetime
@@ -25,6 +27,7 @@ from dms_erp.warehouse.utils import (
 	DEFAULT_SLOT_GAP_MM,
 	DEFAULT_TOP_CLEARANCE_MM,
 	MM_PER_FT,
+	bay_series,
 	bay_size_label,
 	compute_bay_capacity,
 	default_company,
@@ -246,6 +249,33 @@ def on_warehouse_update(doc, method=None):
 	doc.flags.dms_size_audit = None
 
 
+def _prepare_wall_bay(doc):
+	"""A wall strip is between two bays of a series that has them (A and B), and holds the box limit on its
+	configuration. It has no size of its own to lock or work a capacity from, so it skips the size handling."""
+	from dms_erp.warehouse.bay_config import config_for_bay, load_configs
+
+	config = config_for_bay(doc, load_configs())
+	if not config:
+		frappe.throw(_("Add a wall configuration in Bay Configuration before making a wall bay."), frappe.ValidationError)
+	allowed = {s for s in re.split(r"[\s,]+", (config.get("series") or "").upper()) if s}
+	if allowed and bay_series(doc.custom_bay_code) not in allowed:
+		frappe.throw(
+			_("A wall bay is only in the {0} series. {1} is not.").format(", ".join(sorted(allowed)), doc.custom_bay_code),
+			frappe.ValidationError,
+		)
+	parent = doc.get("custom_wall_of")
+	if not parent:
+		frappe.throw(_("A wall bay belongs to one A or B bay. Choose it in Wall Bay Of."), frappe.ValidationError)
+	main = frappe.db.get_value("Warehouse", parent, ["custom_bay_type", "custom_bay_code"], as_dict=True)
+	if not main or main.custom_bay_type != "main":
+		frappe.throw(_("{0} is not a main bay.").format(parent), frappe.ValidationError)
+	if allowed and bay_series(main.custom_bay_code) not in allowed:
+		frappe.throw(_("Only a bay in the {0} series has a wall bay.").format(", ".join(sorted(allowed))), frappe.ValidationError)
+	if frappe.db.exists("Warehouse", {"custom_wall_of": parent, "name": ["!=", doc.name or ""]}):
+		frappe.throw(_("{0} already has a wall bay.").format(main.custom_bay_code), frappe.ValidationError)
+	doc.custom_capacity_boxes = int(config.get("wall_max_boxes") or 0)
+
+
 def on_warehouse_validate(doc, method=None):
 	"""A bay is a Warehouse record, so ERP Desk saves it without passing through this module. These
 	are the rules create_bay/update_bay apply, repeated at the one point every save goes through --
@@ -287,6 +317,9 @@ def on_warehouse_validate(doc, method=None):
 			_assert_valid_main_bay_link(main)
 	if doc.get("custom_bay_type") == "blocked":
 		doc.custom_bay_status = "blocked"
+	if doc.get("custom_bay_type") == "wall":
+		_prepare_wall_bay(doc)
+		return
 
 	_lock_saved_sizes(doc)
 	sizes = [fieldname for fieldname, _label in GEOMETRY_FIELDS.values()]
@@ -295,6 +328,48 @@ def on_warehouse_validate(doc, method=None):
 	complete = all(flt(doc.get(f)) > 0 for f in ("custom_length_mm", "custom_width_mm", "custom_height_mm"))
 	if complete and any(doc.has_value_changed(f) for f in watched):
 		doc.update(_geometry_values(*[doc.get(f) or 0 for f in sizes]))
+
+
+@frappe.whitelist(methods=["POST"])
+def create_wall_bays():
+	"""One wall bay (A1W for A1) for every active main bay in the series the wall configuration names, that
+	does not have one yet. An explicit action and not a patch: it makes a warehouse per bay, which a site
+	should choose to do, not have done to it by a migrate. Safe to run again."""
+	_assert_can_manage_bays()
+	from dms_erp.warehouse.bay_config import load_configs
+
+	config = next((c for c in load_configs() if c["applies_to"] == "wall"), None)
+	if not config:
+		frappe.throw(_("Add a wall configuration in Bay Configuration first."), frappe.ValidationError)
+	series = {s for s in re.split(r"[\s,]+", (config.get("series") or "").upper()) if s}
+	have = set(frappe.get_all("Warehouse", filters={"custom_wall_of": ["is", "set"]}, pluck="custom_wall_of"))
+	created = []
+	for main in frappe.get_all(
+		"Warehouse",
+		filters={"custom_bay_type": "main", "custom_bay_status": "active", "is_group": 0, "custom_bay_code": ["!=", ""]},
+		fields=["name", "custom_bay_code", "parent_warehouse", "custom_zone", "custom_row"],
+		order_by="custom_bay_code asc",
+	):
+		code = f"{main.custom_bay_code}W"
+		if main.name in have or bay_series(main.custom_bay_code) not in series or frappe.db.exists("Warehouse", {"custom_bay_code": code}):
+			continue
+		frappe.get_doc(
+			{
+				"doctype": "Warehouse",
+				"warehouse_name": f"Wall Bay {code}",
+				"company": default_company(),
+				"parent_warehouse": main.parent_warehouse,
+				"is_group": 0,
+				"custom_bay_code": code,
+				"custom_bay_type": "wall",
+				"custom_bay_status": "active",
+				"custom_wall_of": main.name,
+				"custom_zone": main.custom_zone,
+				"custom_row": main.custom_row,
+			}
+		).insert(ignore_permissions=True)
+		created.append(code)
+	return {"created": created, "count": len(created)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -402,6 +477,7 @@ def create_bay(
 	allowed_placement: str = "both",
 	linked_main_bays: list[str] | str | None = None,
 	bay_config: str | None = None,
+	wall_of: str | None = None,
 ):
 	"""`units` is which unit each size was entered in ({"length": "ft", "width": "ft", "height": "ft",
 	"slotGap": "mm", "topClearance": "mm"}, any subset). Display only: the sizes above are always
@@ -421,8 +497,11 @@ def create_bay(
 	linked = _resolve_main_bays([*(linked_main_bays or []), *([linked_main_bay] if linked_main_bay else [])])
 	if isinstance(suitable_categories, str):
 		suitable_categories = frappe.parse_json(suitable_categories)
-	geometry = _geometry_values(
-		length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm
+	# A wall strip has no size of its own: it holds the box limit on its configuration.
+	geometry = (
+		{}
+		if bay_type == "wall"
+		else _geometry_values(length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm)
 	)
 	unit_values = unit_field_values(clean_units(frappe.parse_json(units) if isinstance(units, str) else units))
 
@@ -445,6 +524,7 @@ def create_bay(
 			"custom_takes_small_lots": 1 if frappe.parse_json(takes_small_lots) else 0,
 			"custom_allowed_placement": allowed_placement or "both",
 			"custom_bay_config": bay_config or None,
+			"custom_wall_of": wall_of or None,
 			"custom_linked_main_bays": [{"main_bay": name} for name in linked],
 		}
 	)

@@ -288,7 +288,7 @@ frappe.provide("dms_erp.warehouse");
 				{ fieldname: "prefix", fieldtype: "Data", label: __("Code Prefix"), reqd: 1, description: __("A gives A-01, A-02…") },
 				{ fieldname: "start_at", fieldtype: "Int", label: __("Start at Number"), reqd: 1, default: 1 },
 				{ fieldname: "count", fieldtype: "Int", label: __("Number of Bays"), reqd: 1, default: 1 },
-				{ fieldname: "bay_type", fieldtype: "Select", label: __("Bay Type"), reqd: 1, default: "main", options: ["main", "buffer", "damage", "insurance_claim", "display", "blocked"] },
+				{ fieldname: "bay_type", fieldtype: "Select", label: __("Bay Type"), reqd: 1, default: "main", options: ["main", "buffer", "wall", "damage", "insurance_claim", "display", "blocked"] },
 				{ fieldname: "zone", fieldtype: "Data", label: __("Zone"), reqd: 1 },
 				{ fieldname: "categories", fieldtype: "MultiSelectList", label: __("Suitable Item Groups"), get_data: (txt) => frappe.db.get_link_options("Item Group", txt) },
 				{ fieldtype: "Column Break" },

@@ -9,9 +9,9 @@ frappe.pages["dms-bay-map"].on_page_load = (wrapper) => {
 	let lots = [];
 
 	const TYPES = {
-		main: "Main", buffer: "Buffer", damage: "Damage", insurance_claim: "Insurance Claim", display: "Display", blocked: "Blocked",
+		main: "Main", buffer: "Buffer", wall: "Wall", damage: "Damage", insurance_claim: "Insurance Claim", display: "Display", blocked: "Blocked",
 	};
-	const TYPE_COLOUR = { main: "#4f46e5", buffer: "#f59e0b", damage: "#e11d48", insurance_claim: "#8b5cf6", display: "#0ea5e9", blocked: "#64748b" };
+	const TYPE_COLOUR = { main: "#4f46e5", buffer: "#f59e0b", wall: "#14b8a6", damage: "#e11d48", insurance_claim: "#8b5cf6", display: "#0ea5e9", blocked: "#64748b" };
 	let view = "plan";
 	let building = "";
 	const FILL = ["Any occupancy", "Empty", "Up to 70% full", "71–90% full", "Over 90% full"];
@@ -33,8 +33,16 @@ frappe.pages["dms-bay-map"].on_page_load = (wrapper) => {
 	page.add_inner_button(__("Receive Stock"), () => wh.receive_stock({}, () => load()));
 	page.add_inner_button(__("Move Stock"), () => wh.move_stock({}, () => load()));
 	page.add_inner_button(__("Create Bays"), () => wh.create_bays({}, () => load()));
+	page.add_inner_button(__("Create Wall Bays"), () => {
+		frappe.confirm(__("Make a wall bay for every A and B bay that has none?"), async () => {
+			const r = await frappe.xcall("dms_erp.warehouse.bay_api.create_wall_bays");
+			frappe.show_alert({ message: __("{0} wall bays made.", [r.count]), indicator: "green" });
+			load();
+		});
+	});
 
-	const lots_in = (bay) => lots.filter((lot) => lot.bayId === bay.id);
+	// A wall bay is not a tile of its own: its stock is shown inside the A or B bay it belongs to.
+	const lots_in = (bay) => lots.filter((lot) => lot.bayId === bay.id || (bay.wallBay && lot.bayId === bay.wallBay.id));
 	const contents = (rows) => dms_erp.qty_text(rows.map((lot) => ({ item: lot.itemCode, qty: lot.boxes })));
 	const colour = (pct) => (pct > 90 ? "#e11d48" : pct > 70 ? "#f59e0b" : "#10b981");
 
@@ -83,7 +91,8 @@ frappe.pages["dms-bay-map"].on_page_load = (wrapper) => {
 		const colour = TYPE_COLOUR[bay.type] || "#64748b";
 		const pct = Math.min(100, bay.occupancyPct || 0);
 		const door = bay.isDoorBay ? `<span style="background:#f59e0b;color:#fff;font-size:8px;font-weight:700;padding:0 3px;border-radius:3px">${__("DOOR")}</span>` : "";
-		const tip = `${bay.code} · ${__(TYPES[bay.type] || bay.type)} · ${pct}% ${__("full")} · ${Math.round(bay.freeBoxes)} ${__("free")}`;
+		const wall = bay.wallBay ? ` · ${__("wall")} ${Math.round(bay.wallBay.occupiedBoxes)}/${bay.wallBay.capacityBoxes}` : "";
+		const tip = `${bay.code} · ${__(TYPES[bay.type] || bay.type)} · ${pct}% ${__("full")} · ${Math.round(bay.freeBoxes)} ${__("free")}${wall}`;
 		return `<div data-bay="${esc(bay.id)}" title="${esc(tip)}" style="width:${columns * 44 + (columns - 1) * 4}px;flex:none;display:flex;flex-direction:${side === "top" ? "column" : "column-reverse"};align-items:center;gap:4px;cursor:pointer;opacity:${on ? 1 : 0.25}">
 			<div style="font-size:11px;font-weight:600;text-align:center;line-height:1.1">${esc(bay.code)}<br>${door}</div>
 			<div style="width:${columns * 44 + (columns - 1) * 4 - 16}px;height:110px;border:2px solid ${colour};border-radius:3px;background:linear-gradient(to top,${colour2(pct)} ${pct}%,transparent ${pct}%)"></div>
@@ -191,7 +200,7 @@ frappe.pages["dms-bay-map"].on_page_load = (wrapper) => {
 			<div style="height:6px;background:var(--control-bg);border-radius:3px;margin:8px 0">
 				<div style="height:6px;border-radius:3px;width:${Math.min(100, bay.occupancyPct)}%;background:${colour(bay.occupancyPct)}"></div></div>
 			<div class="small">${esc(contents(rows))} / ${esc(bay.capacityBoxes || 0)} ${__("boxes")} · ${esc(bay.occupancyPct)}%</div>
-			<div class="small text-muted">${esc(Math.round(bay.freeBoxes * 100) / 100)} ${__("free")}</div>
+			<div class="small text-muted">${esc(Math.round(bay.freeBoxes * 100) / 100)} ${__("free")}${bay.wallBay ? ` · ${__("Wall")} ${esc(Math.round(bay.wallBay.occupiedBoxes))}/${esc(bay.wallBay.capacityBoxes)}` : ""}</div>
 		</div>`;
 	}
 
@@ -231,6 +240,7 @@ frappe.pages["dms-bay-map"].on_page_load = (wrapper) => {
 	async function load() {
 		$body.html(`<p class="text-muted text-center">${__("Loading…")}</p>`);
 		[bays, lots] = await Promise.all([wh.all_bays(), wh.read("stock_api.list_stock")]);
+		bays = bays.filter((bay) => bay.type !== "wall");
 		draw();
 	}
 

@@ -433,7 +433,9 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 	return True
 
 
-def _dispatch_auto_reply(dealer: str, reply: str, related_reference: str | None = None):
+def _dispatch_auto_reply(
+	dealer: str, reply: str, related_reference: str | None = None, related_type: str = "Inquiry"
+):
 	"""The real-send-then-log pair every auto-reply path shares -- see
 	_maybe_auto_reply's own docstring for why only this module's auto-reply
 	paths get a real send at all."""
@@ -441,7 +443,7 @@ def _dispatch_auto_reply(dealer: str, reply: str, related_reference: str | None 
 
 	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
 	sent = send_text_message(phone, reply) if phone and _whatsapp_auto_reply_send_enabled() else False
-	_send_message(dealer, reply, related_type="Inquiry", related_reference=related_reference, status="Sent" if sent else "Failed")
+	_send_message(dealer, reply, related_type=related_type, related_reference=related_reference, status="Sent" if sent else "Failed")
 
 
 def _maybe_auto_reply(dealer: str, text: str):
@@ -468,6 +470,11 @@ def _maybe_auto_reply(dealer: str, text: str):
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
 	docstring."""
+	from dms_erp.catalog.display_monitoring import handle_whatsapp_reply
+
+	# An answer to a display reminder is nothing else, so it is taken first.
+	if handle_whatsapp_reply(dealer, text):
+		return
 	if _maybe_follow_up_reply(dealer, text):
 		return
 

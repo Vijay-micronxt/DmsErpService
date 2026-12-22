@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, today
@@ -222,6 +224,25 @@ class TestQuotationApi(FrappeTestCase):
 	def test_create_quotation_rejects_unpriced_item(self):
 		with self.assertRaises(frappe.ValidationError):
 			self._create_quotation(dealer=self.dealer, lines=[{"item": self.unpriced_item, "qty": 10}], markup_pct=10)
+
+	def test_an_unpriced_item_is_quoted_at_a_typed_rate_with_a_warning(self):
+		quotation = self._create_quotation(dealer=self.dealer, lines=[{"item": self.unpriced_item, "qty": 10, "rate": 500}], markup_pct=10)
+		line = quotation["lines"][0]
+		self.assertEqual((line["rate"], line["priceListRate"], line["noApprovedPrice"]), (500, 0, True))
+		self.assertEqual(quotation["noApprovedPriceItems"], [self.unpriced_item])
+
+	def test_a_draft_with_a_typed_rate_on_an_unpriced_item_submits_and_keeps_that_rate(self):
+		draft = self._create_quotation(dealer=self.dealer, save_as_draft=True, lines=[{"item": self.unpriced_item, "qty": 10, "rate": 500}], markup_pct=10)
+		submitted = quotation_api._submit_draft(draft["id"])
+		self.assertEqual(frappe.db.get_value("Quotation", submitted["id"], "docstatus"), 1)
+		self.assertEqual(submitted["lines"][0]["rate"], 500)
+		self.assertEqual(submitted["noApprovedPriceItems"], [self.unpriced_item])
+
+	def test_a_price_approved_after_the_draft_was_saved_replaces_the_typed_rate(self):
+		draft = self._create_quotation(dealer=self.dealer, save_as_draft=True, lines=[{"item": self.unpriced_item, "qty": 10, "rate": 500}], markup_pct=0)
+		with patch.object(quotation_api, "get_price_for_dealer", return_value=800):
+			submitted = quotation_api._submit_draft(draft["id"])
+		self.assertEqual((submitted["lines"][0]["rate"], submitted["noApprovedPriceItems"]), (800, []))
 
 	def test_create_quotation_rejects_pulled_back_item_even_when_still_visible(self):
 		frappe.db.set_value("Item", self.priced_item, "custom_discontinuation_status", "Pulled Back")

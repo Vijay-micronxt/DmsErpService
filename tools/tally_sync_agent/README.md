@@ -359,3 +359,5 @@ grows, so move it forward now and then.
   2nd or 31st of a month — set `educational_mode = yes` there and the agent moves each
   voucher to the 1st of its month (the real date goes in the narration). Never use it
   against the real, licensed Tally.
+
+**Proforma Invoice** (off until ticked) comes in as a draft Sales Order: no stock or ledger entry, and no item is created. A billed Proforma is not yet told apart from an open one.

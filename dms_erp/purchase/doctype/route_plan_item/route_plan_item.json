@@ -13,7 +13,6 @@
  ],
  "fields": [
   {
-   "description": "Which Route Plan Stop this line is picked up at -- must match one of the parent Route Plan's own stops.",
    "fieldname": "supplier",
    "fieldtype": "Link",
    "in_list_view": 1,

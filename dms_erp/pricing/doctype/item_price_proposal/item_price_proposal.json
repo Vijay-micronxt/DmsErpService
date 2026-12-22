@@ -88,8 +88,7 @@
   {
    "fieldname": "insurance_pct",
    "fieldtype": "Percent",
-   "label": "Insurance %",
-   "description": "Transit insurance as a percentage of the purchase cost."
+   "label": "Insurance %"
   },
   {
    "default": "0",

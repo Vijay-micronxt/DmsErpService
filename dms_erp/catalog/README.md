@@ -145,6 +145,8 @@ real box qty. `qty` itself is always the box-equivalent; nothing downstream (sto
 invoicing) ever needs to know what unit a line was entered in.
 
 `custom_height_mm`/`custom_width_mm` (Item, Float) capture the physical tile dimensions.
+Tile Width and Height (mm) are filled from the Size text on every Item save (`tile_size.py`): staff see and type the Size, bay allocation reads the numbers, and entered separately they drifted apart.
+
 `custom_box_thickness_mm` is no longer typed: `box_thickness.py` works it out on every Item save as
 tile thickness x pieces per box + the allowance of the item's **Packing Type** + a per-item
 adjustment (negative down to -150 mm, result must stay above 0). Packing Type is a master (cotton 8,
@@ -196,3 +198,12 @@ affected: there a dealer only ever sees their own code.
 
 `series_details.py` copies a series' details (supplier, size, thickness, finish, colours, designs, pieces/sqft/weight per box, thresholds, reorder frequency) onto its items, after the fact. Before it, a series only filled an item's blanks when the item was created, so editing a series or linking migrated items to it changed nothing. Same shape as series prices: saving a series changes no item; `preview_series_details` lists each item and field that would change, and `apply_series_details` writes the ticked ones. It fills blanks only unless `overwrite` is set, because migrated items carry hand-entered values (855 differ from their series' finish) that may be right and the series wrong. Overwrites are marked in the preview and each applied item gets a comment recording old and new.
 
+
+## Display reminders (BRD C.10.2 / C.10.3), display_monitoring.py
+
+- **Why a module of its own.** The daily job used to live in `sample_api` with the 3/6/12 months hard-coded. The months and the two channels now sit in DMS Catalog Settings > Display Reminders, so a client changes them in Desk. A bad list in the database falls back to 3, 6, 12 rather than stopping the job.
+- **E-mail answer is two steps on purpose.** The mail links to a page, and the page's buttons POST. Mail scanners and link previews open every link in a message; if the link itself recorded the answer, the scanner would answer for the dealer. The link is signed over the slip and the reminder interval, so it cannot be guessed, is useless for another slip, and stops working once the next reminder is sent.
+- **WhatsApp answer** is only the three phrases, and only when that is the whole message and a reminder is waiting (30 days). Anything longer reaches the normal handling, so "I removed the old one, send me 20 boxes" is not read as an answer. It is checked first in `comms.api._maybe_auto_reply`.
+- **Reminder delivery on WhatsApp is not built.** The reminder is written to the WhatsApp Message log as before. whats91's free-form send only works within 24 hours of the dealer's own message, so a reminder months later needs an approved template first; that is also what real buttons need.
+- **Photo.** `sample_api.attach_placement_photo` takes the file as multipart and checks that it opens as a picture (the browser's word for the type is not trusted). It is a separate call from `issue_sample` because the staff app sends a picture as a file, and because the photo is often taken later at the dealer's.
+- **What staff see (`display_reconciliation.py`).** Three reads for the staff app's Reconciliation tab: the answers on record, the displays reminded with no answer yet, and the put-up list. The put-up list is the other half of `withdrawal_api`'s removal list: that one starts from an item leaving the range, this one from a display coming down for any reason (the dealer said removed or loose, staff marked it "Put-up Replacement", or it was pulled back). Suggestions are other sellable items of the same series (the same size and base colour when there is no series) that the dealer is not already showing, newest first, the mapped alternative before them. A row leaves the list once the dealer has another design of that series on display since it came down. An answer from the dealer that means work for staff (anything but "still displayed") is announced to the display roles; staff's own entries are not.

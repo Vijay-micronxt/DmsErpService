@@ -99,7 +99,7 @@ ITEM_REQUIRED_FOR_COMPLETE = ["custom_series_ref", "custom_size", "custom_finish
 BAY_COLUMNS = [
 	_col("Bay Code", "code", help_text="Required. A code not yet in the ERP creates a new bay."),
 	_col("ERP Bay Name", "erpName", help_text="For a bay that is already in the ERP without a bay code (the bays brought over from Tally): its exact Warehouse name. The code and details are put on that bay, which keeps its stock, instead of creating a new one. Leave blank for a new bay."),
-	_col("Type", "type", help_text="main, buffer, damage, insurance_claim or blocked. Needed for a new bay."),
+	_col("Type", "type", help_text="main, buffer, wall, damage, insurance_claim or blocked. Needed for a new bay."),
 	_col("Parent Warehouse", "warehouse", help_text="A warehouse group. Left blank, it is taken from the code: A and B bays are in Godown No 256/6 Kalkere, C and D in Godown No 256/7 Kalkere.", link="Warehouse"),
 	_col("Zone", "zone"),
 	_col("Row", "row"),

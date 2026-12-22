@@ -21,14 +21,14 @@
    "fieldname": "small_lot_boxes",
    "fieldtype": "Int",
    "label": "Small Lot Limit (boxes)",
-   "description": "A lot of this many boxes or fewer is a small lot: it is offered to the bays marked \"Takes small lots\" first, before any main bay. Left empty or zero, 50 is used."
+   "description": "Lots this size or smaller go first to bays marked Takes Small Lots. Empty uses 50."
   },
   {
    "default": "1219",
    "fieldname": "buffer_max_tile_mm",
    "fieldtype": "Int",
    "label": "Buffer Bay Tile Limit (mm)",
-   "description": "A buffer bay only takes tiles whose longest side is under this (1219 mm = 4 ft), and only small lots. Left empty or zero, 1219.2 is used."
+   "description": "Buffer bays take only tiles shorter than this, and only small lots. Empty uses 1219.2."
   },
   {
    "fieldname": "placement_section",
@@ -40,14 +40,14 @@
    "fieldtype": "Int",
    "label": "Interlock Tiles Under (mm)",
    "default": "610",
-   "description": "Tiles whose longest side is under this are interlocked, standing on edge."
+   "description": "Tiles shorter than this are interlocked, standing on edge."
   },
   {
    "fieldname": "stand_from_mm",
    "fieldtype": "Int",
    "label": "Stand Only From (mm)",
    "default": "1829",
-   "description": "Tiles this tall or taller are only kept in a stand bay."
+   "description": "Tiles this tall or taller are kept only in a stand bay."
   },
   {
    "fieldname": "flat_stack_boxes",
@@ -78,7 +78,7 @@
    "fieldname": "interlock_per_tier",
    "fieldtype": "Small Text",
    "label": "Boxes in One Interlocked Tier",
-   "description": "One per line: width x height = boxes in a tier, as counted at the warehouse. Empty: no tiers are stated."
+   "description": "One per line: width x height = boxes in a tier."
   }
  ],
  "index_web_pages_for_search": 0,

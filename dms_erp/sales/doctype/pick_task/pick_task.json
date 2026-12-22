@@ -44,7 +44,6 @@
    "reqd": 1
   },
   {
-   "description": "Copied from the order line when the pick task is created. It decides the suggested bay (a Damages Bay instead of a normal one), so a picker can see why the task points there.",
    "default": "0",
    "fieldname": "damaged_stock",
    "fieldtype": "Check",

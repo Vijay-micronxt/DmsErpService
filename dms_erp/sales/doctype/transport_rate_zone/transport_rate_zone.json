@@ -23,8 +23,7 @@
    "in_list_view": 1,
    "label": "Zone Name",
    "reqd": 1,
-   "unique": 1,
-   "description": "e.g. \"Chennai South\". One name per rate row."
+   "unique": 1
   },
   {
    "fieldname": "from_pincode",
@@ -54,7 +53,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Vehicle Type",
-   "description": "Optional, e.g. \"Tata 407\" or \"10-wheeler\". Leave blank for a rate that applies to any vehicle."
+   "description": "Leave blank for a rate that applies to any vehicle."
   },
   {
    "fieldname": "rate_basis",
@@ -78,7 +77,7 @@
    "label": "Road Distance (km)",
    "depends_on": "eval:doc.rate_basis=='Per Km'",
    "mandatory_depends_on": "eval:doc.rate_basis=='Per Km'",
-   "description": "Road distance from the warehouse to this zone. Freight = Rate x this distance."
+   "description": "Freight = Rate x this distance."
   },
   {
    "fieldname": "notes",

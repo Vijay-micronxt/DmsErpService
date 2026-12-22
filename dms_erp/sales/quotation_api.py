@@ -109,6 +109,8 @@ def _serialize(doc) -> dict:
 		"customerAddress": doc.customer_address,
 		"shippingAddressName": doc.shipping_address_name,
 		"lines": [_serialize_line(row) for row in doc.items],
+		# Items quoted at a typed rate with no approved dealer price: the apps warn about them.
+		"noApprovedPriceItems": [row.item_code for row in doc.items if _quoted_without_price(row)],
 		# Without the freight charge: the apps show freight on its own line and add it to this.
 		"total": flt(doc.grand_total) - freight_rules.charged(doc),
 		"netTotal": doc.net_total,
@@ -138,6 +140,7 @@ def _serialize_line(row) -> dict:
 		# priceListRate is the pre-discount marked-up rate (dealer_price * (1 +
 		# markup_pct/100)); rate is what's actually quoted after discountPercentage.
 		"priceListRate": row.price_list_rate,
+		"noApprovedPrice": _quoted_without_price(row),
 		"discountPercentage": row.discount_percentage,
 		"rate": row.rate,
 		"amount": row.amount,
@@ -220,8 +223,15 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 		if not is_sellable(status):
 			frappe.throw(_("{0} is {1} and can no longer be quoted.").format(item, status_label(status)), frappe.ValidationError)
 		dealer_price = get_price_for_dealer(item, dealer)
+		own_rate = line.get("rate") if line.get("rate") not in (None, "") else line.get("carried_rate")
 		if dealer_price is None:
-			frappe.throw(_("{0} has no approved dealer price yet.").format(item), frappe.ValidationError)
+			# Staff may quote an item that has no approved dealer price at the rate they typed. It goes out
+			# with a warning (the apps show it from the line's noApprovedPrice flag), never silently, and with
+			# the price list rate left at 0 so the line reads as an unpriced override. No rate: still refused.
+			if own_rate in (None, "") or float(own_rate) <= 0:
+				frappe.throw(_("{0} has no approved dealer price yet.").format(item), frappe.ValidationError)
+			dealer_price = 0
+			line = {**line, "rate": own_rate}
 		# ISS-2026-00712 -- see order_api._priced_order_line's matching check; re-checked
 		# again at actual dispatch time regardless, since stock can move between
 		# quotation and order and dispatch.
@@ -297,6 +307,11 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 	return items
 
 
+def _quoted_without_price(row) -> bool:
+	"""A line saved at a typed rate with no approved dealer price behind it (price list rate left at 0)."""
+	return not flt(row.get("price_list_rate")) and flt(row.get("rate")) > 0
+
+
 def _lines_from_items(rows) -> list[dict]:
 	"""Reconstructs an editable `lines` list from a Quotation's current items --
 	used by add/remove/update_quotation_line_qty before calling _amend_with_lines,
@@ -313,6 +328,9 @@ def _lines_from_items(rows) -> list[dict]:
 			"entered_qty": row.get("custom_entered_qty"),
 			"entered_uom": row.get("custom_entered_uom"),
 			"preferred_batch_no": row.get("custom_preferred_batch_no"),
+			# What staff typed for a line that had no approved price. Used only if there is still none, so a
+			# price approved since takes over and the typed rate never overrides it by accident.
+			"carried_rate": row.rate if _quoted_without_price(row) else None,
 		}
 		for row in rows
 	]

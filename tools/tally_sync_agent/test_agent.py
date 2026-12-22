@@ -208,13 +208,13 @@ class TestSendVouchers(unittest.TestCase):
 
 	def test_types_are_sent_in_the_order_they_depend_on_each_other_whatever_their_dates(self):
 		# the money and the sale are dated before the purchase that makes the sale's batch
-		kinds = ["Bank Receipt", "Sales", "Credit Note", "Delivery Note", "Stock Journal", "Purchase", "Journal", "Purchase Order (Agst Dealer PO)"]
+		kinds = ["Bank Receipt", "Sales", "Credit Note", "Delivery Note", "Stock Journal", "Purchase", "Journal", "Proforma Invoice", "Purchase Order (Agst Dealer PO)"]
 		self.index[:] = [{"guid": f"o{i}", "type": k, "number": str(i), "date": f"202608{10 + i}", "cancelled": False, "optional": False} for i, k in enumerate(kinds)]
 		self.tally = FakeTally(self.index)
 		with mock.patch.object(agent, "tally_voucher_details", side_effect=self.tally.details):
 			agent.send_vouchers(self.cfg, types=kinds)
 		sent = [kinds[int(g[1:])] for batch in self.sent for g in batch]
-		self.assertEqual(sent, ["Purchase Order (Agst Dealer PO)", "Purchase", "Stock Journal", "Delivery Note", "Sales", "Credit Note", "Bank Receipt", "Journal"])
+		self.assertEqual(sent, ["Proforma Invoice", "Purchase Order (Agst Dealer PO)", "Purchase", "Stock Journal", "Delivery Note", "Sales", "Credit Note", "Bank Receipt", "Journal"])
 
 	def test_the_window_start_is_passed_to_tally_and_also_applied_here(self):
 		with mock.patch.object(agent, "tally_voucher_index", side_effect=lambda cfg, since=None: self.index) as idx:

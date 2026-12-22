@@ -74,14 +74,12 @@
   },
   {
    "default": "0",
-   "description": "Boxes ordered but not received.",
    "fieldname": "shortage_qty",
    "fieldtype": "Float",
    "label": "Shortage Qty (Boxes)"
   },
   {
    "default": "0",
-   "description": "Boxes received but damaged on arrival.",
    "fieldname": "damaged_qty",
    "fieldtype": "Float",
    "label": "Damaged Qty (Boxes)"
@@ -91,7 +89,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "The claim raised automatically when a shortage or damage is recorded.",
    "fieldname": "claim",
    "fieldtype": "Link",
    "label": "Claim",

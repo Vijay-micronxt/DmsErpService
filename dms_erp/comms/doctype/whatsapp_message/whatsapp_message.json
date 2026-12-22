@@ -60,8 +60,7 @@
    "fieldname": "sent_by",
    "fieldtype": "Link",
    "label": "Sent By",
-   "options": "User",
-   "description": "Null for Inbound messages — there is no Pacific staff sender."
+   "options": "User"
   },
   {
    "fieldname": "text",
@@ -86,8 +85,7 @@
   {
    "fieldname": "related_reference",
    "fieldtype": "Data",
-   "label": "Related Reference",
-   "description": "The Inquiry/Sales Order/Quotation name this message concerns, when related_type isn't General."
+   "label": "Related Reference"
   }
  ],
  "index_web_pages_for_search": 0,

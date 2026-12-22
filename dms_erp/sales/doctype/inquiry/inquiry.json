@@ -43,7 +43,6 @@
    "reqd": 1
   },
   {
-   "description": "The items the dealer asked about, one row each.",
    "fieldname": "items",
    "fieldtype": "Table",
    "label": "Items",
@@ -51,7 +50,6 @@
    "reqd": 1
   },
   {
-   "description": "Which of the dealer's own staff made this inquiry. Free text, because a dealer can have several people inquiring at once.",
    "fieldname": "contact_name",
    "fieldtype": "Data",
    "label": "Contact Name"
@@ -73,7 +71,6 @@
    "reqd": 1
   },
   {
-   "description": "Where the inquiry stands in the workflow. Stock availability is shown on each item row.",
    "default": "Open",
    "fieldname": "status",
    "fieldtype": "Select",
@@ -106,7 +103,6 @@
    "label": "Follow-up Date"
   },
   {
-   "description": "Set when the dealer presses \"Ask for quotation\" in the dealer portal. Different from the follow-up date, which staff set for themselves. Not cleared automatically; the portal stops offering the button once the status moves to Quoted, Converted, Rejected or Closed.",
    "default": "0",
    "fieldname": "dealer_requested_quote",
    "fieldtype": "Check",
@@ -122,7 +118,6 @@
    "depends_on": "eval:doc.dealer_requested_quote"
   },
   {
-   "description": "When Purchase was asked to check with the factory for the boxes this enquiry asks for beyond what is in stock.",
    "fieldname": "factory_check_requested_at",
    "fieldtype": "Datetime",
    "label": "Factory Check Requested At",
@@ -151,7 +146,6 @@
    "label": "Remarks"
   },
   {
-   "description": "The dealer's own purchase order number, if they gave one.",
    "fieldname": "customer_po",
    "fieldtype": "Data",
    "label": "Customer PO Number"
@@ -159,17 +153,14 @@
   {
    "fieldname": "drop_reason",
    "fieldtype": "Data",
-   "label": "Drop Reason",
-   "description": "Why the inquiry was closed or rejected without becoming an order. Pick from the Inquiry Drop Reasons in DMS Sales Settings."
+   "label": "Drop Reason"
   },
   {
    "fieldname": "drop_reason_note",
    "fieldtype": "Small Text",
-   "label": "Drop Reason Details",
-   "description": "Free text, required when the drop reason is Other."
+   "label": "Drop Reason Details"
   },
   {
-   "description": "The Sales Order this inquiry was converted into. Filled in when the status becomes Converted to Order.",
    "fieldname": "linked_sales_order",
    "search_index": 1,
    "fieldtype": "Link",
@@ -178,7 +169,6 @@
    "read_only": 1
   },
   {
-   "description": "The quotation made from this inquiry. Set once, when the status moves to Quoted. One inquiry becomes one combined quotation covering all its items.",
    "fieldname": "linked_quotation",
    "search_index": 1,
    "fieldtype": "Link",
@@ -187,7 +177,6 @@
    "read_only": 1
   },
   {
-   "description": "The ERPNext Opportunity created from this inquiry, so desk staff have one list to work from. Set once at creation; later status changes on the inquiry don't update it.",
    "fieldname": "linked_opportunity",
    "fieldtype": "Link",
    "label": "Linked Opportunity",

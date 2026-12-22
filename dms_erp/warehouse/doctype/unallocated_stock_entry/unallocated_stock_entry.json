@@ -40,7 +40,7 @@
    "reqd": 1
   },
   {
-   "description": "Free-text note of where this stock was found. Not a real warehouse or bay.",
+   "description": "Free text, not a real bay.",
    "fieldname": "location",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -72,7 +72,6 @@
    "label": "Scanned At"
   },
   {
-   "description": "Set once this entry is allocated to a proper bay (see allocate_unallocated_stock).",
    "fieldname": "resolved_allocation",
    "fieldtype": "Link",
    "label": "Resolved Allocation",
