@@ -21,7 +21,7 @@ so we revoke that session outright instead of issuing new tokens.
 
 import frappe
 from frappe import _
-from frappe.utils import add_to_date, now_datetime
+from frappe.utils import add_to_date, get_datetime, now_datetime
 from frappe.utils.password import check_password
 
 from dms_erp.auth import jwt_utils, staff_otp
@@ -30,6 +30,10 @@ from dms_erp.auth.utils import build_user_profile, generate_opaque_token, hash_t
 # System Manager is included as an admin escape hatch (e.g. MicroNXT support access);
 # every real staff user should hold one of the four DMS roles.
 # The two Accounts roles are ERPNext's own: Accounts staff sign in to review dealers' quote requests.
+# How long after a refresh the token it replaced is still told apart from a stolen one. Two tabs of the
+# same browser share one session and can both hold the old token for a moment.
+REFRESH_REUSE_GRACE_SECONDS = 30
+
 STAFF_ROLES = ["DMS Sales", "DMS Warehouse", "DMS Purchase", "DMS Management", "DMS Finance", "System Manager", "Accounts User", "Accounts Manager"]
 
 
@@ -120,6 +124,16 @@ def refresh_token(refresh_token: str):
 			"name",
 		)
 		if reused_session_name:
+			rotated_at = frappe.db.get_value("Auth Session", reused_session_name, "issued_at")
+			if rotated_at and (now - get_datetime(rotated_at)).total_seconds() <= REFRESH_REUSE_GRACE_SECONDS:
+				# Not a replay: the same person's other tab (or a retried request) still held the token
+				# this one just replaced. Revoking here signed users out of every tab whenever two were
+				# open at 40 minutes. The client re-reads the newest tokens and carries on; only a
+				# token that stays stale past the grace period is treated as stolen.
+				frappe.throw(
+					_("This refresh token was just replaced by another request. Use the newest tokens."),
+					frappe.AuthenticationError,
+				)
 			frappe.db.set_value("Auth Session", reused_session_name, "revoked_at", now)
 			frappe.throw(
 				_("This refresh token has already been used. The session has been revoked for security."),

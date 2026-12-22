@@ -1,5 +1,6 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_to_date, now_datetime
 
 from dms_erp.auth import api
 
@@ -68,10 +69,29 @@ class TestAuthSession(FrappeTestCase):
 		with self.assertRaises(frappe.AuthenticationError):
 			api.refresh_token(refresh_token=old_refresh)
 
+	def test_the_old_token_used_just_after_a_refresh_does_not_end_the_session(self):
+		# Two tabs of one browser: the second still holds the token the first just replaced.
+		tokens = api.login(usr=self.staff_user, pwd=TEST_PASSWORD, device_id="dev-grace")
+		old_refresh = tokens["refresh_token"]
+		rotated = api.refresh_token(refresh_token=old_refresh)
+
+		with self.assertRaises(frappe.AuthenticationError):
+			api.refresh_token(refresh_token=old_refresh)
+
+		# the session survives, so the newest token still works
+		self.assertTrue(api.refresh_token(refresh_token=rotated["refresh_token"])["access_token"])
+
 	def test_refresh_reuse_revokes_session(self):
 		tokens = api.login(usr=self.staff_user, pwd=TEST_PASSWORD, device_id="dev-3")
 		old_refresh = tokens["refresh_token"]
 		rotated = api.refresh_token(refresh_token=old_refresh)
+		# well past the grace period, so this is a replay and not a second tab
+		frappe.db.set_value(
+			"Auth Session",
+			{"user": self.staff_user, "device_id": "dev-3"},
+			"issued_at",
+			add_to_date(now_datetime(), seconds=-api.REFRESH_REUSE_GRACE_SECONDS - 5),
+		)
 
 		with self.assertRaises(frappe.AuthenticationError):
 			api.refresh_token(refresh_token=old_refresh)
