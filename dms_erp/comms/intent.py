@@ -10,12 +10,14 @@ shape differ:
 
   classify_message      -- the main one: free text -> intent + a raw item mention.
                             comms.api._maybe_auto_reply's own entry point.
-  classify_affirmation  -- a short reply to our own last message -> yes/no/unclear.
-                            comms.api._maybe_follow_up_reply's entry point, for a
-                            bare "yes"/"proceed"/"haan"/etc. reply to our out-of-
-                            stock "check alternatives" offer -- same reasoning as
-                            classify_message's own: no hardcoded word list keeps up
-                            with how dealers actually answer.
+  classify_affirmation  -- a dealer's reply after our own out-of-stock message
+                            -> yes/no/unclear. comms.api._maybe_follow_up_reply's
+                            entry point: covers both a "yes"/"proceed"/"haan"/etc.
+                            answer to our own "check alternatives" offer, and the
+                            dealer asking for one unprompted in their own words --
+                            same reasoning as classify_message's own: no
+                            hardcoded word list keeps up with how dealers
+                            actually answer.
 
 Neither classifier answers "is it in stock" or "what's the price" itself, and
 classify_affirmation doesn't decide what an alternative item even is -- that always
@@ -209,15 +211,20 @@ def classify_message(text: str) -> dict | None:
 
 
 _AFFIRMATION_SYSTEM_PROMPT = (
-	"You read a single short WhatsApp reply from a tile dealer to a distributor's own "
-	"previous message, which ended by asking whether the dealer wants something (e.g. "
-	"checking for an alternative item). Reply with ONLY a JSON object, no other text, "
-	'matching exactly this shape: {"answer": "yes" | "no" | "unclear"}. "yes" covers any '
-	'clear affirmative in any language or transliteration (e.g. "yes", "ok", "sure", '
-	'"proceed", "go ahead", "haan", "theek hai", "sahi hai"). "no" covers any clear '
-	'negative ("no", "nahi", "mat karo", "rehne do"). Use "unclear" for anything else '
-	"(a new, unrelated question, a greeting, something ambiguous) -- when in doubt, prefer "
-	'"unclear" rather than guessing. Only ever return the JSON object, nothing else.'
+	"You read a single WhatsApp reply from a tile dealer, sent right after a distributor "
+	"told them an item is out of stock (and sometimes separately offered to check for an "
+	"alternative item). Reply with ONLY a JSON object, no other text, matching exactly this "
+	'shape: {"answer": "yes" | "no" | "unclear"}. "yes" covers two cases: (1) a clear '
+	'affirmative to the distributor\'s own offer, in any language or transliteration (e.g. '
+	'"yes", "ok", "sure", "proceed", "go ahead", "haan", "theek hai", "sahi hai"), and (2) '
+	"the dealer asking on their own, in their own words, whether any alternative/other item "
+	'is available, even if the distributor never explicitly offered one (e.g. "any other '
+	'alternate items?", "kuch aur option hai kya", "do you have something else?", "what else '
+	'is available?"). "no" covers any clear negative or decline, in any language (e.g. "no", '
+	'"nahi", "mat karo", "rehne do", "not needed"). Use "unclear" for anything else -- a '
+	"different, unrelated question, a greeting, a complaint, something ambiguous -- when in "
+	'doubt, prefer "unclear" rather than guessing. Only ever return the JSON object, nothing '
+	"else."
 )
 
 
@@ -233,13 +240,16 @@ def _parse_affirmation_response(raw_text: str) -> str | None:
 
 
 def classify_affirmation(text: str) -> str | None:
-	"""Classifies a short reply to our own last message as affirmative, negative,
-	or neither -- used by comms.api._maybe_follow_up_reply to understand a
-	dealer's "yes"/"proceed"/"haan"/"theek hai"/etc. reply to our out-of-stock
-	"check alternatives" offer. Deliberately not a hardcoded word list: dealers
-	reply in English, Hindi, Hinglish, and with words far beyond a plain
-	yes/no -- "proceed", "go ahead", "sahi hai" -- a fixed list can never keep
-	up, the same reasoning this module's own docstring already gives for not
+	"""Classifies a dealer's reply after our own out-of-stock message as wanting
+	an alternative, not wanting one, or neither -- used by comms.api.
+	_maybe_follow_up_reply. Covers both an explicit "yes"/"proceed"/"haan"/
+	"theek hai"/etc. answer to our own "check alternatives" offer, and the
+	dealer asking for one unprompted in their own words ("any other alternate
+	items?", "kuch aur option hai kya") -- both read as "yes" here, since
+	either way the dealer wants the same thing checked. Deliberately not a
+	hardcoded word list: dealers reply in English, Hindi, Hinglish, and with
+	far more phrasings than a plain yes/no -- a fixed list can never keep up,
+	the same reasoning this module's own docstring already gives for not
 	using a keyword dictionary for the main intent classification either.
 	Returns "yes"/"no"/None (never raises) -- None covers "not configured",
 	"unreachable", "doesn't parse", and a genuine "unclear" answer alike, since

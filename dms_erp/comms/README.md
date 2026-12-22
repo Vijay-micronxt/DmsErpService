@@ -49,16 +49,21 @@ visibility/real-stock check `_alt_item_suggestion` does below — that only
 matters once the dealer says yes, not for deciding whether to invite the
 question.)
 
-A dealer's own "yes"/"proceed"/"haan"/"theek hai" reply to that offer is
-recognized and answered by `_maybe_follow_up_reply`, checked first, before
-any of the above — `intent.classify_affirmation` (not a fixed word list, for
-the same reason `classify_message` isn't one) classifies the reply, but only
-once a cheap, deterministic check already confirms the immediately-preceding
-message was that exact offer (so a reply never gets treated as a follow-up
-when nothing was actually offered to follow up on). "Yes" gets a real
-alternative item when one exists (reusing `flow_api._alt_item_suggestion`/
-`catalog.api._get_alt_item` as-is); "no" just gets a short acknowledgment. A
-reply to anything else — an in-stock offer, an older message with something
+A dealer's reply after that out-of-stock message is recognized and answered
+by `_maybe_follow_up_reply`, checked first, before any of the above —
+`intent.classify_affirmation` (not a fixed word list, for the same reason
+`classify_message` isn't one) classifies the reply, but only once a cheap,
+deterministic check already confirms the immediately-preceding message was
+an out-of-stock reply at all (`_OUT_OF_STOCK_MARKER`, present whether or not
+the "check alternatives" invitation was actually made — so a reply never
+gets treated as a follow-up to a message that doesn't exist, but it isn't
+limited to replies to a question we actually asked either). "Yes" covers a
+clear "yes"/"proceed"/"haan"/"theek hai" answer to our own invitation **and**
+the dealer asking for an alternative entirely unprompted, in their own words
+("any other alternate items?") — both get a real alternative item when one
+exists (reusing `flow_api._alt_item_suggestion`/`catalog.api._get_alt_item`
+as-is); "no" just gets a short acknowledgment. A reply to anything else — an
+in-stock offer, an older message with something
 else in between — is left alone, not guessed at; this is strict ping-pong
 (one inbound triggers at most one outbound), so "the previous message" and
 "our last offer" are the same thing here.

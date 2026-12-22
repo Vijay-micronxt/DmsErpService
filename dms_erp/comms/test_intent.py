@@ -162,6 +162,20 @@ class TestClassifyAffirmation(FrappeTestCase):
 		self.assertEqual(mock_post.call_args[1]["json"]["system"], intent._AFFIRMATION_SYSTEM_PROMPT)
 
 	@patch("dms_erp.comms.intent.requests.post")
+	def test_recognizes_a_self_initiated_alternative_request(self, mock_post):
+		# No yes/no question was ever asked -- the dealer asks for an
+		# alternative entirely on their own initiative, in their own words.
+		# This should still read as "yes" (see the prompt's own two cases).
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		mock_post.return_value = MagicMock(
+			status_code=200,
+			json=lambda: {"content": [{"type": "text", "text": '{"answer": "yes"}'}]},
+		)
+
+		self.assertEqual(intent.classify_affirmation("any other alternate items?"), "yes")
+
+	@patch("dms_erp.comms.intent.requests.post")
 	def test_recognizes_a_hindi_negative_via_gemini(self, mock_post):
 		frappe.conf.dms_erp_llm_provider = "gemini"
 		frappe.conf.dms_erp_gemini_api_key = "test-key"
