@@ -4,7 +4,11 @@
  "doctype": "DocType",
  "engine": "InnoDB",
  "field_order": [
-  "status_labels"
+  "status_labels",
+  "display_reminders_section",
+  "display_reminder_months",
+  "display_reminder_by_email",
+  "display_reminder_by_whatsapp"
  ],
  "fields": [
   {
@@ -13,12 +17,38 @@
    "fieldtype": "Table",
    "label": "Discontinuation Status Labels",
    "options": "DMS Catalog Status Label"
+  },
+  {
+   "fieldname": "display_reminders_section",
+   "fieldtype": "Section Break",
+   "label": "Display Reminders"
+  },
+  {
+   "fieldname": "display_reminder_months",
+   "fieldtype": "Data",
+   "label": "Remind After (Months)",
+   "default": "3, 6, 12",
+   "description": "How long after a sample is placed with a dealer we ask whether it is still on display. Numbers of months separated by commas, for example 3, 6, 12."
+  },
+  {
+   "fieldname": "display_reminder_by_email",
+   "fieldtype": "Check",
+   "label": "Remind by Email",
+   "default": "1",
+   "description": "Needs an email address on the dealer. The email has buttons for the dealer to answer."
+  },
+  {
+   "fieldname": "display_reminder_by_whatsapp",
+   "fieldtype": "Check",
+   "label": "Remind by WhatsApp",
+   "default": "1",
+   "description": "Writes the reminder to the dealer's WhatsApp thread in ERP. It is not yet delivered to the dealer's phone."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-10-25 00:00:00.000000",
+ "modified": "2026-12-22 00:00:00.000000",
  "modified_by": "Administrator",
  "module": "Catalog",
  "name": "DMS Catalog Settings",
