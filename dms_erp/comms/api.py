@@ -487,7 +487,12 @@ def _maybe_auto_reply(dealer: str, text: str):
 	Item resolution tries resolve_item_mention (the dealer's own private code)
 	first, then falls back to resolve_item_by_name's "matched" status only
 	(a confident single hit by code-substring or fuzzy name match) -- see the
-	call site's own comment for why only that one status is trusted here."""
+	call site's own comment for why only that one status is trusted here.
+	Neither resolving at all no longer means total silence, though: a
+	clarifying reply goes out instead (status "General", no Inquiry created,
+	since no item was confidently identified to log one against) -- client
+	feedback: going silent after classify_message was already confident this
+	was a real stock/price question is worse than asking for the exact code."""
 	from dms_erp.catalog.display_monitoring import handle_whatsapp_reply
 
 	# An answer to a display reminder is nothing else, so it is taken first.
@@ -515,11 +520,19 @@ def _maybe_auto_reply(dealer: str, text: str):
 		# in general (item_mention is an LLM's own guess at a phrase inside an
 		# unprompted sentence, and layering a fuzzy name match on top of that
 		# risks compounding two guesses into a confident wrong answer) -- so only
-		# its "matched" status (a single, confident hit) is ever used here;
-		# "ambiguous"/"none" still means "don't guess, leave it for a human",
-		# same as every other early return in this function.
+		# its "matched" status (a single, confident hit) is ever used here.
 		result = resolve_item_by_name(dealer, mention)
 		if result["status"] != "matched":
+			# Still never guesses WHICH item this is (ambiguous candidates are
+			# never silently picked from, same as before) -- but classify_message
+			# was already confident enough that this WAS a stock/price question
+			# to not go silent on it too: asking is better than nothing, client
+			# feedback that prompted this whole branch.
+			reply = _(
+				'We couldn\'t find an exact match for "{0}" in our catalog — could you share the item code, '
+				"or confirm the full product name, so we can check stock for you?"
+			).format(mention)
+			_dispatch_auto_reply(dealer, reply, related_type="General")
 			return
 		item = result["item"]
 

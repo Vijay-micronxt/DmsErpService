@@ -29,6 +29,12 @@ back to the old log-only behavior, still logged as `Failed`) via **WhatsApp
 Settings → Send the Availability/Price Auto-Reply on WhatsApp**, on by
 default.
 
+`classify_message` treats a bare item name/code with no question wording at
+all (a dealer messaging nothing but "SVV Matt Lux Diamond Sky 600x1200 GVT")
+as an `availability_check`, same as an explicit "stock hai kya" — client
+feedback, Dec 2026: going silent on a dealer who only typed a product name is
+worse than assuming they meant to ask about it.
+
 Item resolution tries `catalog.api.resolve_item_mention` first (the dealer's
 own private code), then falls back to `resolve_item_by_name`'s `"matched"`
 status only (a confident single hit by code-substring or fuzzy name match) —
@@ -36,8 +42,13 @@ status only (a confident single hit by code-substring or fuzzy name match) —
 code. Never its `"ambiguous"` candidates list, though, unlike `flow_api.
 get_item_info`'s own use of the same function: there, a close-but-not-
 confident match can ask the dealer to confirm/retype on their next turn; here
-there's no such turn to ask it on, so ambiguous or no match both just mean
-"leave it for a human," same as every other early return in this path.
+there's no such turn to ask it on. But once `classify_message` was already
+confident enough to call this a real stock/price question, failing to resolve
+the item (no match, or only an ambiguous one) no longer means total silence —
+a short clarifying reply goes out instead, asking for the item code or the
+full product name (status `"General"`, no Inquiry created — there's no
+confidently-identified item to log one against). Same client feedback as
+above: asking is better than nothing.
 
 A `price_check` reply never includes an actual ₹ number by default — same
 policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price

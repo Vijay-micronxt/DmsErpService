@@ -9,7 +9,12 @@ _call_gemini) and never-raises contract, only their system prompt and expected J
 shape differ:
 
   classify_message      -- the main one: free text -> intent + a raw item mention.
-                            comms.api._maybe_auto_reply's own entry point.
+                            comms.api._maybe_auto_reply's own entry point. A bare
+                            product name/code with no question wording at all
+                            ("GVT-6013", no "stock hai kya" attached) still counts
+                            as availability_check -- client feedback: going silent
+                            on a dealer who only typed a product name is worse than
+                            assuming they meant to ask about it.
   classify_affirmation  -- a dealer's reply after our own out-of-stock message
                             -> yes/no/unclear. comms.api._maybe_follow_up_reply's
                             entry point: covers both a "yes"/"proceed"/"haan"/etc.
@@ -73,11 +78,17 @@ _SYSTEM_PROMPT = (
 	'{"intent": "availability_check" | "price_check" | "other", "item_mention": string or null}. '
 	'"availability_check" is any question about whether/how much stock is available, in any '
 	'language or transliteration (e.g. Hindi/Hinglish like "stock hai kya", "available h", '
-	'"milega kya"). "price_check" is a question about price/rate. Use "other" for anything else '
-	"(complaints, payment talk, greetings, unrelated chat) — when in doubt, prefer \"other\" "
-	"rather than guessing. item_mention is the exact substring of the message that names the "
-	"item/product/code being asked about, copied verbatim and unmodified, or null if no "
-	"specific item is named. Only ever return the JSON object, nothing else."
+	'"milega kya") -- ALSO classify it as "availability_check" when the message is JUST an item '
+	'name, code, or product description with no question wording at all (e.g. "SVV Matt Lux '
+	'Diamond Sky 600x1200 GVT", "GVT-6013"): a dealer messaging a distributor with nothing but a '
+	'product name is implicitly asking whether it is available, not making idle conversation -- '
+	'going silent on a named product is worse than assuming they meant to ask about it. '
+	'"price_check" is a question about price/rate. Use "other" only when no specific product is '
+	"named at all (complaints, payment talk, greetings, unrelated chat) — when a real product IS "
+	'named, prefer "availability_check" over "other" even without explicit question wording. '
+	"item_mention is the exact substring of the message that names the item/product/code being "
+	"asked about, copied verbatim and unmodified, or null if no specific item is named. Only "
+	"ever return the JSON object, nothing else."
 )
 
 
