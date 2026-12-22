@@ -156,3 +156,36 @@ Three pieces, none of them buildable yet with confidence:
 **Do not start building this until:** the template is submitted and approved by Meta,
 and a real test button-tap has been captured (webhook log or otherwise) to confirm which
 path it actually arrives through. Revisit this section once that's in hand.
+
+**Voice note input** — today a dealer's voice note gets no reply at all. `comms.whats91.
+receive_webhook` only acts on `message.inbound.text`; any other inbound event (voice,
+image, document, location) is still recorded in Whats91 Webhook Log — so it's visible
+that *something* arrived — but nothing is done with it: no transcription, no `WhatsApp
+Message` row, no Inquiry, no reply. It's acknowledged (200) and silently dropped.
+
+Scope, in order of how much new surface each piece needs:
+
+1. **Confirm the real payload shape first** — this module's own history (the
+   `message.inbound.text` nested-`data.text.body` surprise, documented above in
+   `receive_webhook`'s own comment) is exactly why: don't build against whats91's
+   published docs for whatever the voice event is named (`message.inbound.audio`?
+   `message.inbound.voice`?) without a captured real delivery to check it against.
+2. **New inbound handler in `receive_webhook`** for that event — download the media
+   (whats91's payload presumably carries a media URL/id, not the audio inline).
+3. **Speech-to-text** — a new provider call. Candidates: feed the audio directly to
+   Anthropic/Gemini (both accept audio input — would reuse `intent.py`'s existing
+   provider-dispatch/site_config pattern, `dms_erp_llm_provider` etc.) or a dedicated
+   STT API. Needs a real decision on cost/config, not just picked by default.
+4. **Feed the transcript into the existing pipeline** — once text exists, it's the
+   exact same `classify_message` → item-resolution → reply path already built; no new
+   reply logic needed, only new *input* plumbing ahead of it.
+5. **Failure handling, following this app's own honest-stub convention** — a note that
+   fails to transcribe cleanly should fall through to the same "logged, left for a
+   human" outcome a `classify_message` failure already gets today, never a guessed reply.
+6. **Decide what staff see** — should the WhatsApp Message thread show the transcript
+   text itself ("they said: …"), not just a blank audio icon, so a human reviewing an
+   unreplied voice note isn't stuck replaying the audio themselves.
+
+**Do not start building this until:** a real voice note has actually been sent to the
+production number and captured in Whats91 Webhook Log, so step 1 is answered from a
+real payload rather than guessed from docs.
