@@ -28,14 +28,14 @@
   },
   {
    "default": "0",
-   "description": "Ticked once a sample has been issued to this dealer. The dealer sees this item in their catalog only after that.",
+   "description": "The dealer sees this item in their catalog only after a sample is issued.",
    "fieldname": "sample_issued",
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "Sample Issued"
   },
   {
-   "description": "Set automatically when Sample Issued is ticked. Display ageing, monitoring reminders and product withdrawal go by this date, not by when the row was created.",
+   "description": "Set automatically. Display ageing and reminders go by this date.",
    "fieldname": "sample_issued_date",
    "fieldtype": "Date",
    "in_list_view": 1,

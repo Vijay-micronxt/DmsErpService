@@ -61,7 +61,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_advance_pct",
 			"fieldtype": "Percent",
 			"label": "Advance Required (%)",
-			"description": "Percentage of an order's total that must be received before it can move to Ready to Dispatch. 0 means no advance is needed (credit terms).",
+			"description": "Share of the order total received before Ready to Dispatch. 0 means no advance.",
 			"insert_after": "template_name",
 		},
 	],
@@ -77,7 +77,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_freight",
 			"fieldtype": "Currency",
 			"label": "Freight",
-			"description": "Before GST. Added to the taxes table as a charge, with GST on it.",
+			"description": "Before GST.",
 			# The charge row already prints it, among the taxes.
 			"print_hide": 1,
 			"insert_after": "custom_markup_pct",
@@ -86,7 +86,7 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_delivery_pincode",
 			"fieldtype": "Data",
 			"label": "Delivery Pincode",
-			"description": "Delivery pincode. Used to suggest a freight rate from the transport rate zones that cover it; the suggestion is never applied automatically.",
+			"description": "Used to suggest a freight rate; never applied automatically.",
 			"insert_after": "custom_freight",
 		},
 		{"fieldname": "custom_inquiry", "fieldtype": "Link", "label": "Source Inquiry", "options": "Inquiry", "insert_after": "custom_delivery_pincode"},
@@ -128,7 +128,6 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_vehicle",
 			"fieldtype": "Data",
 			"label": "Vehicle",
-			"description": "Lorry number, the main search key for outward shipments.",
 			"search_index": 1,
 			# A Sales Order is submitted (docstatus=1) by the time its vehicle is actually
 			# known -- without this, Frappe's UpdateAfterSubmitError blocks setting it at
@@ -141,7 +140,6 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_driver_mobile",
 			"fieldtype": "Data",
 			"label": "Driver Mobile",
-			"description": "The driver's mobile number. Can be used to search outward shipments, like the vehicle number.",
 			"search_index": 1,
 			"allow_on_submit": 1,
 			"insert_after": "custom_vehicle",
@@ -151,7 +149,6 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Select",
 			"label": "Who Carries It",
 			"options": "\n".join(["", *DELIVERY_MODES]),
-			"description": "Our transporter (picked from the Transporter master) or the dealer collecting with their own vehicle -- without this the order only ever knew a free-text vehicle number.",
 			"allow_on_submit": 1,
 			"insert_after": "custom_driver_mobile",
 		},
@@ -199,7 +196,7 @@ CUSTOM_FIELDS = {
 			# Set only by order_api.confirm_advance_payment (Management only); editable in
 			# Desk it let anyone open the dispatch gate (BRD C.3.4).
 			"read_only": 1,
-			"description": "Ticked by Management to confirm the advance for this order. The order cannot move to Ready to Dispatch until it is ticked.",
+			"description": "The order cannot move to Ready to Dispatch until Management ticks this.",
 			"insert_after": "custom_order_channel",
 		},
 		# ISS-2026-00711 (originally ISS-2026-00635) -- set once each by
@@ -232,7 +229,6 @@ CUSTOM_FIELDS = {
 			"fieldname": "custom_drop_ship_added",
 			"fieldtype": "Check",
 			"label": "Supplier Delivery Added After Submit",
-			"description": "Set when a supplier delivery order was raised for this line, so the line returns to the warehouse if that order is removed.",
 			"read_only": 1,
 			"hidden": 1,
 			"no_copy": 1,
@@ -306,7 +302,7 @@ CUSTOM_FIELDS = {
 			"in_list_view": 1,
 			"in_standard_filter": 1,
 			"insert_after": "due_date",
-			"description": "Retail, Bulk or Project. Copied from the Sales Order when the invoice is made. Invoices brought in from Tally don't have it and count as Retail.",
+			"description": "Copied from the Sales Order. Invoices brought in from Tally count as Retail.",
 		},
 		{
 			"fieldname": "custom_clubbed_orders",
@@ -314,7 +310,7 @@ CUSTOM_FIELDS = {
 			"label": "Clubbed Orders",
 			"options": "Invoice Clubbed Order",
 			"insert_after": "custom_order_channel",
-			"description": "The billing and shipping address of every Sales Order billed together on this invoice. The invoice itself can show only one address, so the others are kept here. Empty for an invoice raised from a single order.",
+			"description": "Addresses of every Sales Order billed together on this invoice.",
 		},
 	],
 	"Quotation Item": [
@@ -365,7 +361,6 @@ CUSTOM_FIELDS = {
 			"options": "Inquiry",
 			"read_only": 1,
 			"insert_after": "customer_name",
-			"description": "The DMS Inquiry this Opportunity was created from. Set once when it is created and not updated afterwards; later changes to the Inquiry's status don't appear here.",
 		},
 	],
 	"Customer": [
@@ -383,7 +378,7 @@ CUSTOM_FIELDS = {
 			"default": DEALER_CLASSIFICATION_STANDARD,
 			"in_list_view": 1,
 			"in_standard_filter": 1,
-			"description": "The dealer's price tier, based on sales volume and recalculated every night. Manual changes are overwritten on the next run.",
+			"description": "Price tier, recalculated every night. Manual changes are overwritten.",
 			"insert_after": "dms_classification_section",
 		},
 		{
@@ -392,7 +387,7 @@ CUSTOM_FIELDS = {
 			"label": "Dealer Type",
 			"options": "Dealer Type",
 			"default": "Retail",
-			"description": "Sets the default order channel for this dealer's quotations and orders when none is chosen. Set by hand; never recalculated.",
+			"description": "Sets the default order channel when none is chosen.",
 			"insert_after": "custom_dealer_classification",
 		},
 		{
@@ -400,14 +395,13 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Link",
 			"label": "Salesperson",
 			"options": "User",
-			"description": "The salesperson who owns this dealer relationship.",
 			"insert_after": "custom_dealer_type",
 		},
 		{
 			"fieldname": "custom_phone",
 			"fieldtype": "Data",
 			"label": "Phone",
-			"description": "The dealer's phone number. Used to log in to the dealer portal (the OTP is sent here).",
+			"description": "Used to log in to the dealer portal (the OTP is sent here).",
 			"insert_after": "custom_salesperson",
 		},
 		{
@@ -415,7 +409,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Select",
 			"label": "Phone Role",
 			"options": "\nDealer Accounts\nDealer Sales",
-			"description": "What the person on the main phone can do in the dealer portal. Empty counts as Dealer Accounts. Each role's permissions are ticked in DMS Sales Settings; extra numbers carry their own role below.",
+			"description": "What this phone may do in the dealer portal. Blank counts as Dealer Accounts.",
 			"insert_after": "custom_phone",
 		},
 		# Client requirement 8.9 -- several people at one dealer enquire from their own
@@ -433,7 +427,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Check",
 			"label": "Show Price in Dealer Portal",
 			"default": "1",
-			"description": "Untick to hide prices from this dealer's catalog and item pages in the dealer portal. Staff screens always show prices.",
+			"description": "Untick to hide prices from this dealer in the portal.",
 			"insert_after": "custom_phone",
 		},
 		{
@@ -441,7 +435,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Data",
 			"options": "Email",
 			"label": "Email",
-			"description": "The dealer's email, used for follow-ups and as a second dealer-portal login once the dealer sets a password. Must be unique across dealers.",
+			"description": "Second dealer-portal login once a password is set. Must be unique.",
 			"insert_after": "custom_price_visible",
 		},
 		{
@@ -449,7 +443,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Check",
 			"label": "Out of Station",
 			"default": "0",
-			"description": "Tick for a dealer far from the warehouse who should get at least Master Dealer pricing. Set by staff.",
+			"description": "Gets at least Master Dealer pricing.",
 			"insert_after": "custom_email",
 		},
 		{
@@ -458,21 +452,18 @@ CUSTOM_FIELDS = {
 			"label": "MSME",
 			"default": "0",
 			"in_standard_filter": 1,
-			"description": "Tick for a dealer registered as an MSME.",
 			"insert_after": "custom_out_of_station",
 		},
 		{
 			"fieldname": "custom_gstin",
 			"fieldtype": "Data",
 			"label": "GSTIN",
-			"description": "Dealer's GST registration number. Free text, not validated against the GSTIN checksum format.",
 			"insert_after": "custom_out_of_station",
 		},
 		{
 			"fieldname": "custom_address",
 			"fieldtype": "Small Text",
 			"label": "Address",
-			"description": "Dealer's business address.",
 			"insert_after": "custom_gstin",
 		},
 		{
@@ -480,7 +471,7 @@ CUSTOM_FIELDS = {
 			"fieldtype": "Date",
 			"label": "Last Activity On",
 			"read_only": 1,
-			"description": "The dealer's latest Sales Order, Sales Invoice (including Tally history), Inquiry or incoming WhatsApp message. Updated daily; not edited by hand.",
+			"description": "Updated daily; not edited by hand.",
 			"insert_after": "custom_address",
 		},
 		{
@@ -491,7 +482,7 @@ CUSTOM_FIELDS = {
 			"read_only": 1,
 			"in_list_view": 1,
 			"in_standard_filter": 1,
-			"description": "Ticked when the dealer has had no activity for the number of days set in DMS Sales Settings (90 by default). It is only a flag: nothing is blocked, and it clears itself the next day the dealer is active.",
+			"description": "A flag only (days set in DMS Sales Settings); nothing is blocked.",
 			"insert_after": "custom_last_activity_on",
 		},
 	],
@@ -510,7 +501,7 @@ TALLY_SYNC_CUSTOM_FIELDS = {
 			"label": "Sync to Tally",
 			"default": "0",
 			"allow_on_submit": 1,
-			"description": "Send this invoice to Tally as a Sales voucher once it is submitted (re-tick after a failure to retry).",
+			"description": "Re-tick after a failure to retry.",
 			"insert_after": "due_date",
 		},
 		{

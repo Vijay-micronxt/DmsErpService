@@ -7,6 +7,7 @@ batch), not a doctype of its own.
 import re
 
 import frappe
+from frappe.utils import flt
 
 from dms_erp.catalog.utils import SQFT_TO_SQM
 from dms_erp.warehouse.bay_config import (
@@ -354,13 +355,21 @@ def item_packing(item_code: str | None) -> dict:
 	}
 
 
-def bay_capacity_for_item(bay, item_code: str | None = None, configs: list[dict] | None = None) -> dict:
+def bay_capacity_for_item(
+	bay, item_code: str | None = None, configs: list[dict] | None = None, packing: dict | None = None
+) -> dict:
 	"""Capacity of this bay for this item, worked out from the bay's own size and the item's packing.
-	With no item, or a bay made before it had sizes, it is the stored figure and approximate."""
+	With no item, or a bay made before it had sizes, it is the stored figure and approximate.
+	`packing` is item_packing(item_code), passed in by a caller that loops over many bays."""
+	if bay.get("custom_bay_type") == "wall":
+		# A wall strip holds what the client counts it to hold (the box limit on its configuration), not a figure
+		# worked out from slots: it has no length of tile-wide slots to divide.
+		wall = config_for_bay(bay, configs) or {}
+		return {"capacityBoxes": int(wall.get("wall_max_boxes") or 0), "boxesPerSlot": None, "slots": None, "stacks": None, "exact": True}
 	length, width = bay.get("custom_length_mm"), bay.get("custom_width_mm")
 	if not item_code or not length or not width:
 		return {"capacityBoxes": bay.custom_capacity_boxes or 0, "boxesPerSlot": None, "slots": None, "stacks": None, "exact": False}
-	packing = item_packing(item_code)
+	packing = packing or item_packing(item_code)
 	slot_gap = bay.get("custom_slot_gap_mm")
 	back = bay.get("custom_back_margin_boxes")
 	front = bay.get("custom_front_margin_boxes")
@@ -386,6 +395,18 @@ def bay_occupancy(bay, item_code: str | None = None, configs: list[dict] | None 
 	capacity = bay_capacity_for_item(bay, item_code, configs)["capacityBoxes"]
 	pct = round((used / capacity) * 100) if capacity else 0
 	return {"current": used, "pct": pct, "free": max(0, capacity - used)}
+
+
+def wall_bay_of(bay) -> dict | None:
+	"""The wall bay that belongs to this main bay, with how much is on it, or None (not a main bay, or none made)."""
+	if bay.get("custom_bay_type") != "main":
+		return None
+	wall = frappe.db.get_value("Warehouse", {"custom_wall_of": bay.name}, ["name", "custom_bay_code", "custom_capacity_boxes"], as_dict=True)
+	if not wall:
+		return None
+	used = bay_used_boxes(wall.name)
+	capacity = int(wall.custom_capacity_boxes or 0)
+	return {"id": wall.name, "code": wall.custom_bay_code, "capacityBoxes": capacity, "occupiedBoxes": used, "freeBoxes": max(0, capacity - used)}
 
 
 def serialize_bay(bay, item_code: str | None = None, configs: list[dict] | None = None) -> dict:
@@ -433,6 +454,10 @@ def serialize_bay(bay, item_code: str | None = None, configs: list[dict] | None 
 		"linkedMainBay": (linked_main_bays(bay) or [bay.custom_linked_main_bay or None])[0],
 		"linkedMainBays": linked_main_bays(bay),
 		"nearestBuffers": nearest_buffers(bay.name) if bay.custom_bay_type == "main" else [],
+		# A wall bay says whose it is; an A or B bay says what is on its wall space, so the stock there is
+		# shown with it and not as a separate bay to hunt for.
+		"wallOf": frappe.db.get_value("Warehouse", bay.custom_wall_of, "custom_bay_code") if bay.get("custom_wall_of") else None,
+		"wallBay": wall_bay_of(bay),
 		"isDoorBay": bool(bay.get("custom_is_door_bay")),
 		"takesSmallLots": bool(bay.get("custom_takes_small_lots")),
 		"allowedPlacement": bay.get("custom_allowed_placement") or "both",
@@ -756,6 +781,9 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	  * A bigger lot goes to the best main bay (one that holds it all, else the roomiest), then other main bays.
 	  * Bay Configuration's series rules limit which bay series a lot may go to (small tiles and small lots:
 	    C and D only). Nothing else is offered, so boxes that don't fit there come back as unplaced.
+	  * A wall bay (the strip between two bays in the A and B series) is tried first, for a lot no bigger than
+	    the boxes its Bay Configuration says a strip holds and a tile size that configuration lists. It is
+	    exempt from the small-lot series rule, which would otherwise send the very lots it is for to C and D.
 	  * A tile 6 ft or taller is offered stand bays only. Each part of the split says how to keep it
 	    (placement.py).
 	Damage and insurance-claim lots split across their own bays only."""
@@ -767,16 +795,28 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	small_lot = kind == "normal" and qty <= limit
 	buffer_ok = small_lot and item_fits_buffer(item)
 
-	def score(bay_row, free):
+	# Read once for all bays. Asked bay by bay (and each bay loaded and serialized in full just to rank it),
+	# one item line cost over a thousand queries and several seconds on a site with a few hundred bays.
+	# Categories come from Bin too: the batch-wise lots add up the whole stock ledger, seconds on a migrated site.
+	used, categories = {}, {}
+	for bay_name, group, boxes in frappe.db.sql(
+		"select b.warehouse, i.item_group, b.actual_qty from `tabBin` b join `tabItem` i on i.name = b.item_code"
+	):
+		used[bay_name] = used.get(bay_name, 0) + float(boxes or 0)
+		if boxes and boxes > 0:
+			categories.setdefault(bay_name, set()).add(group)
+	packing = item_packing(item) if item else None
+
+	def score(bay, free):
 		s = 40
-		if category in bay_row["suitableCategories"]:
+		if category in suitable_categories(bay):
 			s += 45
 		if free >= qty:
 			s += 15
-		existing = list(list_stock_lots(bay=bay_row["id"]))
-		if existing and all(l["category"] == category for l in existing):
+		existing = categories.get(bay.name, set())
+		if existing == {category}:
 			s += 10
-		if any(l["category"] != category for l in existing):
+		if existing - {category}:
 			s -= 20
 		return max(5, min(99, s))
 
@@ -795,29 +835,34 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 		if types:
 			filters["custom_bay_type"] = ["in", types]
 		suggestions = []
-		for name in frappe.get_all("Warehouse", filters=filters, pluck="name"):
-			bay = frappe.get_doc("Warehouse", name)
+		for bay in frappe.get_all("Warehouse", filters=filters, fields=["*"]):
 			# A bay only takes the tile sizes its configuration lists, and nothing above its highest tile.
 			config = config_for_bay(bay, configs)
-			if only_series and bay_series(bay.custom_bay_code) not in only_series:
+			is_wall = bay.custom_bay_type == "wall"
+			# A wall strip answers to its own configuration (its series, its box limit), not to the small-lot
+			# series rule: that rule sends small lots to C and D, and a small lot is exactly what the wall is for.
+			if is_wall and (not config or qty > flt(config.get("wall_max_boxes"))):
+				continue
+			if only_series and not is_wall and bay_series(bay.custom_bay_code) not in only_series:
 				continue
 			# A tile kept lying down is not on a stand bay's list of standing sizes, and needn't be.
 			flat_here = lies_down and config and config["applies_to"] == "stand"
 			if item and not flat_here and not config_allows(config, dims)[0]:
 				continue
 			# Damaged and claim stock goes to its own bays whatever its size.
-			if kind == "normal" and has_stands and placement.needs_stand(dims, config, settings):
+			if kind == "normal" and has_stands and not is_wall and placement.needs_stand(dims, config, settings):
 				continue
-			row = serialize_bay(bay, item, configs)
-			free = row["freeBoxes"]
+			capacity = bay_capacity_for_item(bay, item, configs, packing)["capacityBoxes"]
+			free = max(0, capacity - used.get(bay.name, 0.0))
 			if free <= 0:
 				continue
 			suggestions.append(
 				{
-					"bay": row,
+					"name": bay.name,
+					"config": config,
+					"type": bay.custom_bay_type,
 					"free": free,
-					"pct": row["occupancyPct"],
-					"score": score(row, free),
+					"score": score(bay, free),
 					"reason": "Full quantity fits" if free >= qty else f"Partial fit — {free} boxes free",
 				}
 			)
@@ -825,34 +870,55 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 		return suggestions
 
 	main = build(wanted_types)
+	# The wall strip comes first, then the alternatives, then buffer (the order in the client's walkthrough).
+	wall = build(["wall"]) if kind == "normal" else []
 	buffer = build(["buffer"], {"custom_takes_small_lots": 1}) if buffer_ok else []
-	small = [s for s in build(None, {"custom_takes_small_lots": 1}) if buffer_ok or s["bay"]["type"] != "buffer"] if small_lot else []
+	small = [s for s in build(None, {"custom_takes_small_lots": 1}) if buffer_ok or s["type"] != "buffer"] if small_lot else []
 
+	wall_order = [
+		(s, f"Wall bay of {frappe.db.get_value('Warehouse', frappe.db.get_value('Warehouse', s['name'], 'custom_wall_of'), 'custom_bay_code')} — stack from the wall")
+		for s in wall
+	]
 	if kind != "normal":
 		order = [(s, s["reason"]) for s in main]
 	elif small_lot:
-		order = [(s, "Small lot — takes small lots") for s in small] + _large_lot_order(main, qty)
+		order = wall_order + [(s, "Small lot — takes small lots") for s in small] + _large_lot_order(main, qty)
 	else:
-		order = _large_lot_order(main, qty)
+		order = wall_order + _large_lot_order(main, qty)
+
+	# Only the bays actually answered with are loaded and serialized in full.
+	rows = {}
+
+	def answer(entry):
+		name = entry["name"]
+		if name not in rows:
+			rows[name] = serialize_bay(frappe.get_doc("Warehouse", name), item, configs)
+		return {
+			"bay": rows[name],
+			"free": entry["free"],
+			"pct": rows[name]["occupancyPct"],
+			"score": entry["score"],
+			"reason": entry["reason"],
+		}
 
 	remaining, split, seen = qty, [], set()
 	for entry, reason in order:
-		bay_id = entry["bay"]["id"]
+		bay_id = entry["name"]
 		if remaining <= 0:
 			break
 		if bay_id in seen:
 			continue
 		seen.add(bay_id)
 		take = min(remaining, entry["free"])
-		bay_config = config_for_bay(get_bay(entry["bay"]["code"]), configs)
-		how = placement.plan(dims, take, bay_config, settings) if kind == "normal" else None
-		split.append({"bay": entry["bay"], "qty": take, "reason": reason, "placement": how})
+		how = placement.plan(dims, take, entry["config"], settings) if kind == "normal" else None
+		split.append({"bay": answer(entry)["bay"], "qty": take, "reason": reason, "placement": how})
 		remaining -= take
 
 	return {
-		"main": main[:4],
-		"buffer": buffer[:3],
-		"smallLot": small[:4],
+		"wall": [answer(s) for s in wall[:4]],
+		"main": [answer(s) for s in main[:4]],
+		"buffer": [answer(s) for s in buffer[:3]],
+		"smallLot": [answer(s) for s in small[:4]],
 		"split": split,
 		"unplaced": max(0, remaining),
 		"smallLotLimit": limit,

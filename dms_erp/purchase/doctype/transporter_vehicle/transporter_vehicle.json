@@ -37,7 +37,6 @@
    "reqd": 1
   },
   {
-   "description": "The kind of vehicle, for example Truck or Container.",
    "fieldname": "vehicle_type",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -53,7 +52,7 @@
    "reqd": 1
   },
   {
-   "description": "The load the vehicle can carry, in tonnes (for example 43.5, 40.5 or 31). Leave empty if not known: no overload check is made then.",
+   "description": "Leave empty if not known: no overload check is made.",
    "fieldname": "capacity_tonnes",
    "fieldtype": "Float",
    "in_list_view": 1,
@@ -64,19 +63,16 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Typical transit time in days.",
    "fieldname": "transit_days",
    "fieldtype": "Int",
    "label": "Transit Days"
   },
   {
-   "description": "Standard rate for this vehicle type. It is usually similar across transporters.",
    "fieldname": "standard_rate_basis",
    "fieldtype": "Currency",
    "label": "Standard Rate Basis"
   },
   {
-   "description": "The driver for this pickup. Set on the pickup plan; it is not a permanent link to the vehicle.",
    "fieldname": "driver_name",
    "fieldtype": "Data",
    "label": "Driver Name"

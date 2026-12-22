@@ -11,7 +11,7 @@
  ],
  "fields": [
   {
-   "description": "The 10-digit mobile number, saved without spaces or country code.",
+   "description": "10-digit mobile number, without spaces or country code.",
    "fieldname": "phone",
    "fieldtype": "Data",
    "in_list_view": 1,
@@ -19,14 +19,13 @@
    "reqd": 1
   },
   {
-   "description": "Who at the dealer uses this number, e.g. a salesperson of theirs.",
    "fieldname": "contact_name",
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Contact Name"
   },
   {
-   "description": "What this person may do in the dealer portal. Blank counts as Dealer Accounts. The permissions of each role are ticked in DMS Sales Settings.",
+   "description": "What this person may do in the dealer portal. Blank counts as Dealer Accounts.",
    "fieldname": "role",
    "fieldtype": "Select",
    "in_list_view": 1,

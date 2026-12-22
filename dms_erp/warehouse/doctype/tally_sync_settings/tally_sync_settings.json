@@ -24,7 +24,7 @@
    "fieldtype": "Datetime",
    "label": "Tally last seen",
    "read_only": 1,
-   "description": "The program on the Tally PC checks in about once a minute. If this time is old, Tally is not connected."
+   "description": "If this time is old, Tally is not connected."
   },
   {
    "fieldname": "agent_version",
@@ -43,7 +43,7 @@
    "fieldtype": "Check",
    "label": "Pull vouchers from Tally into the ERP",
    "default": "1",
-   "description": "Makes the documents (delivery notes, invoices, receipts, payments, notes, purchase orders) from the Tally vouchers. A voucher type ticked under Submit automatically is submitted straight away; if the ERP refuses it, it stays a draft for you to check, with the reason in the log."
+   "description": "Makes documents from Tally vouchers. Types ticked Submit automatically are submitted; the rest stay drafts."
   },
   {
    "fieldname": "import_window_section",
@@ -53,8 +53,7 @@
   {
    "fieldname": "import_from_date",
    "fieldtype": "Date",
-   "label": "Read vouchers dated from",
-   "description": "Set to today when first switched on."
+   "label": "Read vouchers dated from"
   },
   {
    "fieldname": "import_window_column_1",
@@ -69,7 +68,7 @@
    "fieldname": "import_masters_section",
    "fieldtype": "Section Break",
    "label": "Masters to create in the ERP",
-   "description": "Missing ones are created before the vouchers of the same run. Nothing already in the ERP is changed.",
+   "description": "Missing ones are created before the vouchers. Nothing already in the ERP is changed.",
    "depends_on": "tally_to_erp_enabled"
   },
   {
@@ -105,7 +104,7 @@
    "fieldtype": "Check",
    "label": "Accounts (ledgers)",
    "default": "0",
-   "description": "Only under a group with the same name as the ledger's Tally group; others are listed in the Tally Sync Log. Check what is created."
+   "description": "Only under a group with the same name as the ledger's Tally group."
   },
   {
    "fieldname": "import_types_section",
@@ -188,8 +187,7 @@
    "fieldname": "import_run_requested_on",
    "fieldtype": "Datetime",
    "label": "Run requested",
-   "read_only": 1,
-   "description": "Set by the Run now button; the agent picks it up within a minute."
+   "read_only": 1
   },
   {
    "fieldname": "import_live_html",
@@ -239,7 +237,7 @@
    "fieldtype": "Check",
    "label": "Send ERP documents to Tally",
    "default": "0",
-   "description": "Off by default. When on, every submitted document of the ticked types below goes to Tally automatically."
+   "description": "Off by default. When on, submitted documents of the ticked types go to Tally."
   },
   {
    "fieldname": "push_range_section",
@@ -250,7 +248,7 @@
    "fieldname": "push_from_date",
    "fieldtype": "Date",
    "label": "Send documents dated from",
-   "description": "Today when first switched on, so older documents never go."
+   "description": "Older documents are never sent."
   },
   {
    "fieldname": "push_range_column",

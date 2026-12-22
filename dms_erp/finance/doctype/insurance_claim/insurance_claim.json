@@ -28,7 +28,6 @@
  "fields": [
   {
    "default": "Insurance",
-   "description": "The kind of claim: Insurance, Transit or Shortage.",
    "fieldname": "claim_type",
    "fieldtype": "Select",
    "in_list_view": 1,
@@ -38,7 +37,6 @@
    "reqd": 1
   },
   {
-   "description": "The supplier the claim is against. Small claims are grouped by supplier before one voucher is raised. Taken from the receipt when possible.",
    "fieldname": "supplier",
    "fieldtype": "Link",
    "in_list_view": 1,
@@ -52,11 +50,9 @@
    "in_list_view": 1,
    "label": "Stock Entry",
    "options": "Stock Entry",
-   "unique": 1,
-   "description": "The damage transfer this claim belongs to. Used for Insurance and Transit claims; a Shortage claim has none."
+   "unique": 1
   },
   {
-   "description": "The goods receipt this claim refers to. The supplier's invoice reference is read from it.",
    "fieldname": "purchase_receipt",
    "search_index": 1,
    "fieldtype": "Link",
@@ -110,7 +106,6 @@
    "label": "Settlement"
   },
   {
-   "description": "How the claim was settled: Insurance, Vendor Credit Note, Partial Settlement or Non-Settlement (write-off).",
    "fieldname": "settlement_mode",
    "fieldtype": "Select",
    "label": "Settlement Mode",
@@ -132,7 +127,6 @@
    "label": "Settled At"
   },
   {
-   "description": "Set only when DMS Accounting Settings has Post Accounting Entries checked — otherwise settlement is a pure status/amount update, same as before this field existed.",
    "fieldname": "settlement_journal_entry",
    "search_index": 1,
    "fieldtype": "Link",

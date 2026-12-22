@@ -8,7 +8,7 @@
  ],
  "fields": [
   {
-   "description": "The wording shown to users for each catalog status (for example \"PDC\" for Partially Discontinued). A status left blank shows its normal name.",
+   "description": "Wording shown to users for each catalog status, for example \"PDC\".",
    "fieldname": "status_labels",
    "fieldtype": "Table",
    "label": "Discontinuation Status Labels",

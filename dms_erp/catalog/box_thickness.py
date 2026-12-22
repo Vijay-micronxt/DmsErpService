@@ -18,6 +18,8 @@ import frappe
 from frappe import _
 from frappe.utils import flt
 
+from dms_erp.catalog.tile_size import apply_tile_size
+
 MIN_ADJUSTMENT_MM = -150
 
 # Item.custom_thickness is free text ("9mm", "8.5mm", "9 mm", or just "9" from a sheet). Anything else,
@@ -79,6 +81,7 @@ def apply_box_thickness(item) -> None:
 
 
 def on_item_validate(doc, method=None):
+	apply_tile_size(doc)
 	apply_box_thickness(doc)
 
 

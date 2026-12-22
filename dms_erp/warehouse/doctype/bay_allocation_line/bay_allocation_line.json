@@ -71,14 +71,12 @@
   {
    "fieldname": "shortage_qty",
    "fieldtype": "Float",
-   "label": "Shortage Qty (Boxes)",
-   "description": "Recorded on the item's first line."
+   "label": "Shortage Qty (Boxes)"
   },
   {
    "fieldname": "damaged_qty",
    "fieldtype": "Float",
-   "label": "Damaged Qty (Boxes)",
-   "description": "Recorded on the item's first line."
+   "label": "Damaged Qty (Boxes)"
   }
  ],
  "index_web_pages_for_search": 0,

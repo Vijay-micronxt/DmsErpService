@@ -45,7 +45,9 @@ TALLY_VOUCHERS_ENABLED = False
 
 MAX_VOUCHERS = 200
 # Doctypes the migration (and this) tag with tally_guid -- a voucher in any of them is already here.
-GUID_DOCTYPES = ("Stock Entry", "Delivery Note", "Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry", "Purchase Order")
+GUID_DOCTYPES = ("Stock Entry", "Delivery Note", "Sales Invoice", "Purchase Invoice", "Payment Entry", "Journal Entry", "Purchase Order", "Sales Order")
+# A sale booked and not yet billed. Tally drops the Proforma once it is billed, so one that is still there is an open order.
+PROFORMA_TYPES = ("Proforma Invoice",)
 
 PURCHASE_TYPES = ("Purchase", "Purchase (New)", "Purchase Transit")
 RECEIPT_TYPES = ("Bank Receipt", "Cash Receipt")
@@ -64,7 +66,7 @@ DEBIT_TYPES = ("Debit Note", "Debit Note (Sales)")
 RETURN_TYPES = CREDIT_TYPES + DEBIT_TYPES
 LEDGER_LINE_ITEM = "TALLY-LEDGER-LINE"
 TAX_ACCOUNT_TYPES = ("Tax", "Round Off")
-HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + JOURNAL_TYPES + PLAIN_JOURNAL_TYPES + PURCHASE_ORDER_TYPES
+HANDLED_TYPES = ("Delivery Note", "Sales") + PURCHASE_TYPES + MONEY_TYPES + RETURN_TYPES + JOURNAL_TYPES + PLAIN_JOURNAL_TYPES + PURCHASE_ORDER_TYPES + PROFORMA_TYPES
 # What Tally puts in a tracking-number slot that tracks nothing.
 NO_TRACKING = {"", "not applicable"}
 FALLBACK_ITEM_GROUP = "Tally Imported"
@@ -163,8 +165,10 @@ def known_guids(guids: list[str]) -> set[str]:
 			chunk = guids[start : start + 1000]
 			# A Stock Journal that only brings stock in is a Material Receipt, tagged "<id>:IN".
 			wanted = chunk + ([g + ":IN" for g in chunk] if doctype == "Stock Entry" else [])
-			held = frappe.get_all(doctype, filters={"tally_guid": ["in", wanted]}, pluck="tally_guid", ignore_permissions=True)
-			found.update(g.removesuffix(":IN") for g in held)
+			held = frappe.get_all(doctype, filters={"tally_guid": ["in", wanted]}, fields=["tally_guid", "docstatus"] + (["tally_voucher_type"] if doctype == "Sales Invoice" else []), ignore_permissions=True)
+			# The migration loaded Proformas as Sales Invoices. Cancelling one is how it is put right, so a cancelled
+			# one no longer counts as held: the Proforma, if Tally still has it, then comes in as a Sales Order.
+			found.update(r.tally_guid.removesuffix(":IN") for r in held if not (r.docstatus == 2 and r.get("tally_voucher_type") in PROFORMA_TYPES))
 	return found
 
 
@@ -640,6 +644,8 @@ def _build_one(voucher: dict, company: str, cache: dict, new_items: list, new_ba
 		return _build_return(voucher, company, cache)
 	if vtype in PURCHASE_ORDER_TYPES:
 		return _build_purchase_order(voucher, company, new_items)
+	if vtype in PROFORMA_TYPES:
+		return _build_sales_order(voucher, company, cache)
 	rows = voucher.get("rows") or []
 	# A sale or purchase with no stock lines is a service or expense bill (mobile maintenance, tile
 	# cutting): as the migration made them, one TALLY-LEDGER-LINE line per ledger, no stock moves.
@@ -769,6 +775,67 @@ def _build_purchase_order(voucher: dict, company: str, new_items: list):
 	}
 	if frappe.get_meta("Purchase Order").has_field("custom_remarks"):
 		doc["custom_remarks"] = f"Tally {voucher['type']} {voucher['number']}. From the Tally voucher import."
+	return _insert(doc)
+
+
+def _build_sales_order(voucher: dict, company: str, cache: dict):
+	"""A Tally Proforma Invoice as an ERPNext Sales Order, inserted as a draft: an order booked and not yet billed,
+	so no stock moves and no ledger is posted. Like a sale, and unlike a purchase order, it makes no item: a dealer
+	cannot be booked for goods the ERP has never had. The batch Tally reserved is not carried, an order has none."""
+	rows = voucher.get("rows") or []
+	if not rows:
+		raise TallyVoucherError(_("The order has no stock lines."))
+	posting = getdate(str(voucher.get("date")))
+	party_name = _clean(voucher.get("party"))
+	customer = _party("Customer", party_name)
+	if not customer:
+		raise TallyVoucherError(_("Customer not in the ERP: {0}").format(party_name or "(blank)"))
+	line_meta = frappe.get_meta("Sales Order Item")
+	lines = []
+	for row in rows:
+		item = _clean(row.get("item"))
+		if not item or not frappe.db.exists("Item", item):
+			raise TallyVoucherError(_("Item not in the ERP: {0}").format(item or "(blank)"))
+		stock_uom = frappe.get_cached_value("Item", item, "stock_uom")
+		qty = parse_tally_qty(_whole_units(row.get("quantity")), item, stock_uom)
+		if qty <= 0:
+			raise TallyVoucherError(_("{0}: quantity {1} is not an order.").format(item, _clean(row.get("quantity"))))
+		godown = _clean(row.get("godown"))
+		warehouse = resolve_warehouse(godown, company, cache) if godown else None
+		if godown and not warehouse:
+			raise TallyVoucherError(_("Godown not in the ERP: {0}").format(godown))
+		line = {
+			"item_code": item,
+			"qty": qty,
+			"uom": stock_uom,
+			"conversion_factor": 1,
+			"warehouse": warehouse,
+			"rate": abs(flt(row.get("amount"))) / qty,
+			"delivery_date": posting,
+			"tally_qty_text": _boxes_and_pieces(row.get("quantity")),
+			"tally_qty_value": qty,
+			**_row_tally_fields(row),
+		}
+		lines.append({k: v for k, v in line.items() if k in ("item_code", "qty", "uom", "conversion_factor", "rate") or line_meta.has_field(k)})
+	doc = {
+		"doctype": "Sales Order",
+		"company": company,
+		"transaction_date": posting,
+		"delivery_date": posting,
+		"order_type": "Sales",
+		"customer": customer,
+		"customer_group": frappe.db.get_value("Customer", customer, "customer_group"),
+		"customer_address": _address("Customer", customer, "Billing"),
+		"shipping_address_name": _address("Customer", customer, "Shipping"),
+		"currency": frappe.get_cached_value("Company", company, "default_currency"),
+		"disable_rounded_total": 1,
+		"ignore_pricing_rule": 1,
+		**_tally_fields(voucher, "Sales Order"),
+		"items": lines,
+		"taxes": _taxes(voucher, company, False),
+	}
+	if frappe.db.exists("Price List", "Standard Selling"):
+		doc["selling_price_list"] = "Standard Selling"
 	return _insert(doc)
 
 
@@ -982,6 +1049,7 @@ _DOCTYPE_OF = (
 	(CONTRA_TYPES, "Journal Entry", {}),
 	(PLAIN_JOURNAL_TYPES, "Journal Entry", {}),
 	(PURCHASE_ORDER_TYPES, "Purchase Order", {}),
+	(PROFORMA_TYPES, "Sales Order", {}),
 	(JOURNAL_TYPES, "Stock Entry", {}),
 )
 
@@ -1043,7 +1111,7 @@ def _same_tally_number(voucher: dict, company: str):
 		party = _party_filter(doctype, voucher, company)
 		if not year or party is None:
 			return None
-		date_field = "transaction_date" if doctype == "Purchase Order" else "posting_date"
+		date_field = "transaction_date" if doctype in ("Purchase Order", "Sales Order") else "posting_date"
 		fields = ["name"] + [f for f in ("tally_voucher_type", "tally_guid") if meta.has_field(f)]
 		rows = frappe.get_all(
 			doctype,
@@ -1227,8 +1295,8 @@ def _submit_drafts(entries: list[dict]) -> None:
 
 	def when(entry):
 		# money entries have no posting time: they go after the invoices of their day, which they may settle
-		date_field = "transaction_date" if entry["doctype"] == "Purchase Order" else "posting_date"
-		fields = [date_field] if entry["doctype"] in ("Payment Entry", "Journal Entry", "Purchase Order") else [date_field, "posting_time"]
+		date_field = "transaction_date" if entry["doctype"] in ("Purchase Order", "Sales Order") else "posting_date"
+		fields = [date_field] if entry["doctype"] in ("Payment Entry", "Journal Entry", "Purchase Order", "Sales Order") else [date_field, "posting_time"]
 		row = frappe.db.get_value(entry["doctype"], entry["name"], fields, as_dict=True)
 		return (str(row.get(date_field)), str(row.get("posting_time") or "23:59:59"), entry["name"])
 

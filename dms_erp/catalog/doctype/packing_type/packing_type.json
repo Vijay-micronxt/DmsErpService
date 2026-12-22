@@ -17,8 +17,7 @@
    "in_list_view": 1,
    "label": "Packing Type",
    "reqd": 1,
-   "unique": 1,
-   "description": "For example Cotton or Thermocol."
+   "unique": 1
   },
   {
    "fieldname": "allowance_mm",
@@ -26,7 +25,7 @@
    "in_list_view": 1,
    "label": "Allowance (mm)",
    "reqd": 1,
-   "description": "How much thickness this packing adds to a box on top of the tiles inside it. Box Thickness = Tile Thickness x Pieces per Box + this allowance."
+   "description": "Added to the box thickness on top of the tiles inside."
   },
   {
    "default": "0",
@@ -34,7 +33,7 @@
    "fieldtype": "Check",
    "in_list_view": 1,
    "label": "Default",
-   "description": "Items with no packing type of their own get this one. Only one packing type can be the default."
+   "description": "Used for items with no packing type. Only one can be the default."
   },
   {
    "fieldname": "description",

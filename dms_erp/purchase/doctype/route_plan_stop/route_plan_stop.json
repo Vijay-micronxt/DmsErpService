@@ -30,7 +30,6 @@
    "reqd": 1
   },
   {
-   "description": "Snapshot of Supplier.custom_latitude at the time this stop was added -- not a live read, so a later correction to the Supplier's GPS pin never silently rewrites a dispatched plan's historical route.",
    "fieldname": "latitude",
    "fieldtype": "Float",
    "label": "Latitude",
@@ -49,7 +48,6 @@
    "fieldtype": "Column Break"
   },
   {
-   "description": "Distance from the previous stop (or the depot origin for the first stop), as of the last optimize/resequence call.",
    "fieldname": "leg_distance_km",
    "fieldtype": "Float",
    "in_list_view": 1,

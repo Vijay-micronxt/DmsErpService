@@ -26,3 +26,6 @@ dms_erp.patches.add_series_warehouses
 dms_erp.patches.add_bay_series_rules
 dms_erp.patches.show_quantities_as_boxes_and_pieces_in_print
 dms_erp.patches.show_tally_to_erp_by_default
+dms_erp.patches.fill_tile_size_from_size
+dms_erp.patches.clear_field_descriptions
+dms_erp.patches.add_wall_bay_configuration

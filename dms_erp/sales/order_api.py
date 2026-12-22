@@ -672,33 +672,36 @@ def guard_native_submit(doc, method=None):
 	if doc.flags.get("dms_prevalidated"):
 		return
 
-	if not doc.customer_address:
-		frappe.throw(_("A bill-to (billing) address is required."), frappe.ValidationError)
-	if not doc.shipping_address_name:
-		frappe.throw(_("A ship-to (shipping) address is required."), frappe.ValidationError)
-	assert_address_belongs_to(doc.customer_address, "Customer", doc.customer)
-	assert_address_belongs_to(doc.shipping_address_name, "Customer", doc.customer)
-	if not doc.delivery_date:
-		frappe.throw(_("Expected Dispatch is required."), frappe.ValidationError)
+	# An order pulled from Tally (a Proforma) was booked and priced there; the checks on what staff type here do
+	# not apply to it. It still gets its stage history below, which picking and dispatch depend on.
+	if not doc.get("tally_guid"):
+		if not doc.customer_address:
+			frappe.throw(_("A bill-to (billing) address is required."), frappe.ValidationError)
+		if not doc.shipping_address_name:
+			frappe.throw(_("A ship-to (shipping) address is required."), frappe.ValidationError)
+		assert_address_belongs_to(doc.customer_address, "Customer", doc.customer)
+		assert_address_belongs_to(doc.shipping_address_name, "Customer", doc.customer)
+		if not doc.delivery_date:
+			frappe.throw(_("Expected Dispatch is required."), frappe.ValidationError)
 
-	from dms_erp.approvals.api import _discount_approval_threshold_pct
+		from dms_erp.approvals.api import _discount_approval_threshold_pct
 
-	threshold = _discount_approval_threshold_pct()
-	for row in doc.items:
-		if flt(row.discount_percentage) > threshold:
+		threshold = _discount_approval_threshold_pct()
+		for row in doc.items:
+			if flt(row.discount_percentage) > threshold:
+				frappe.throw(
+					_("{0}'s discount needs Management approval -- press Discount > Submit for Approval.").format(row.item_code),
+					frappe.ValidationError,
+				)
+
+		default_channel = auto_classify_channel(doc.customer, [{"item": row.item_code, "qty": row.qty} for row in doc.items])
+		if doc.custom_order_channel and doc.custom_order_channel != default_channel:
 			frappe.throw(
-				_("{0}'s discount needs Management approval -- press Discount > Submit for Approval.").format(row.item_code),
+				_("Channel {0} differs from the auto-classified {1} -- channel overrides need to go through the staff app.").format(
+					doc.custom_order_channel, default_channel
+				),
 				frappe.ValidationError,
 			)
-
-	default_channel = auto_classify_channel(doc.customer, [{"item": row.item_code, "qty": row.qty} for row in doc.items])
-	if doc.custom_order_channel and doc.custom_order_channel != default_channel:
-		frappe.throw(
-			_("Channel {0} differs from the auto-classified {1} -- channel overrides need to go through the staff app.").format(
-				doc.custom_order_channel, default_channel
-			),
-			frappe.ValidationError,
-		)
 
 	if not doc.get("custom_stage_history"):
 		now = now_datetime()

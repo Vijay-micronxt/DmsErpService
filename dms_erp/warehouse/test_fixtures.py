@@ -135,7 +135,7 @@ def bay_size_kwargs(dimensions: str = "36x8", height_ft: float = 8) -> dict:
 	}
 
 
-def make_bay(code: str, bay_type: str = "main", dimensions: str = "36x8", zone: str = "Z", row: str = "R1", categories=None, parent_warehouse: str | None = None):
+def make_bay(code: str, bay_type: str = "main", dimensions: str = "36x8", zone: str = "Z", row: str = "R1", categories=None, parent_warehouse: str | None = None, wall_of: str | None = None):
 	ensure_company()
 	setup_warehouse()
 	if frappe.db.exists("Warehouse", {"custom_bay_code": code}):
@@ -149,6 +149,7 @@ def make_bay(code: str, bay_type: str = "main", dimensions: str = "36x8", zone: 
 		zone=zone,
 		row=row,
 		suitable_categories=categories,
+		wall_of=wall_of,
 		**bay_size_kwargs(dimensions),
 	)
 

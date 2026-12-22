@@ -22,7 +22,6 @@
    "reqd": 1
   },
   {
-   "description": "Always saved as the first day of the month.",
    "fieldname": "target_month",
    "fieldtype": "Date",
    "in_list_view": 1,

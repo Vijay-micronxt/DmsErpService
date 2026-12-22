@@ -29,8 +29,7 @@
    "in_standard_filter": 1,
    "label": "Trigger",
    "options": "Channel Override\nCredit Limit Exceeded\nOverdue Outstanding\nPricing Override\nDiscount Over Price List\nAmend Or Cancel Submitted Document\nDuplicate Order\nBay Size Change",
-   "reqd": 1,
-   "description": "The kind of override that needs approval (for example credit limit exceeded, channel override or duplicate order)."
+   "reqd": 1
   },
   {
    "default": "Pending",
@@ -47,8 +46,7 @@
    "fieldtype": "Link",
    "label": "Reference Document Type",
    "options": "DocType",
-   "read_only": 1,
-   "description": "Set once the gated action actually creates/updates a document -- blank while a request is Pending and the action it's gating hasn't happened yet."
+   "read_only": 1
   },
   {
    "fieldname": "reference_name",
@@ -118,8 +116,7 @@
    "fieldtype": "Code",
    "label": "Payload (JSON)",
    "read_only": 1,
-   "reqd": 1,
-   "description": "The gated call's own arguments, captured verbatim as JSON at request time -- what the trigger's applier function replays if/when this request is Approved (see approvals.api.APPLIERS)."
+   "reqd": 1
   }
  ],
  "index_web_pages_for_search": 0,
