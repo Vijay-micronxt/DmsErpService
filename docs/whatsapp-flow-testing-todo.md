@@ -186,6 +186,79 @@ Scope, in order of how much new surface each piece needs:
    text itself ("they said: …"), not just a blank audio icon, so a human reviewing an
    unreplied voice note isn't stuck replaying the audio themselves.
 
+**Configurability, following this app's existing white-label convention (`DMS Sales
+Settings`/`WhatsApp Settings`, read via `frappe.db.get_single_value(...) or DEFAULT`,
+never hardcoded)** — at minimum this needs its own opt-in toggle on **WhatsApp
+Settings**, off by default like every other departure from today's behavior added this
+session (`whatsapp_price_reply_enabled`), plus its own status row on that page's live
+dashboard. Beyond on/off, make configurable whatever this app already treats as
+per-site config for the existing text classifier, rather than hardcoding a choice:
+the STT provider/model itself (new `dms_erp_*` site_config keys, same shape as
+`dms_erp_llm_provider`/`dms_erp_anthropic_model`/`dms_erp_gemini_model` — a client may
+already have a preferred/cheaper STT vendor, or none configured at all, same
+"missing config → feature quietly stays off, never breaks the webhook" contract those
+keys already have), and a max-audio-length/size cutoff (so one long voice note can't
+run up STT cost unexpectedly — mirrors why `dms_erp_anthropic_model` defaults to a
+cheap model for classification, not a frontier one).
+
 **Do not start building this until:** a real voice note has actually been sent to the
 production number and captured in Whats91 Webhook Log, so step 1 is answered from a
 real payload rather than guessed from docs.
+
+**Image/photo input** — same dead end as voice notes today: `receive_webhook` only acts
+on `message.inbound.text`, so a dealer-sent photo is logged in Whats91 Webhook Log and
+otherwise silently dropped — no reply, no Inquiry. But unlike voice notes, this one is
+explicitly in the BRD, as two genuinely different capabilities, not one:
+
+1. **Item identification from a photo of the item/code (BRD C.2.1/C.2.2)** — "often
+   quoting a code or sending an image" is in the BRD's own description of how dealers
+   already message today, and C.2.1 explicitly includes "a product image" alongside the
+   dealer's own code and the company code as valid ways to identify an item — scoped to
+   items the dealer has actually been issued a sample of, same ~85-90% confidence target
+   and "mismatch or multiple candidates → ask, never guess" rule the text fuzzy-match
+   (`resolve_item_by_name`) already follows for a typo. This is the one closest to
+   something we'd build next, since the confirm-don't-guess contract it needs already
+   exists in this codebase for text — an image match would plug into the exact same
+   "matched" vs. "ambiguous" vs. "none" shape, just with a vision-capable model/API
+   doing the classification step instead of `difflib`.
+2. **Customer PO OCR & product matching (BRD C.12.4)** — a photo/scan of a dealer's PO
+   document (not a product photo) read via OCR/AI to extract PO number, items and
+   quantities, with the same auto-match-at-confidence / confirm-on-ambiguity rule. This
+   is a different pipeline from (1): different model task (document OCR, not product
+   image matching), different consumer (an actual PO→Sales Order flow, not an Inquiry).
+   Don't conflate the two just because both arrive as "a dealer sent an image."
+3. **Wave 2 assisted visual search (BRD C.12.5)** — "dealer sends an image, system
+   suggests similar/alternative products by colour, finish, pattern, tone, size, design
+   family" — explicitly Wave 2 in the BRD itself, not Wave 1 scope, and the BRD's own
+   caveat applies: "accuracy depends on image quality and tagging; an enterprise-grade
+   accuracy guarantee is not in scope." Do not fold this into (1) — "identify the exact
+   item in this photo" and "find me something that looks like this" are different
+   problems with different failure tolerances (the first must refuse to guess; the
+   second is inherently a ranked-suggestion feature).
+
+Shared plumbing need, same as voice: `receive_webhook` needs a handler for whatever
+image-bearing inbound event whats91 actually sends (confirm the real payload shape
+before building, same lesson as the voice-note item above and as `message.inbound.text`'s
+own documented-vs-real-payload surprise) and a way to fetch the media itself from
+whats91's media URL/id.
+
+**Configurability** — each of (1)/(2)/(3) is a separate opt-in toggle on **WhatsApp
+Settings**, off by default, with its own status row, same convention as every other
+feature added there this session (`whatsapp_price_reply_enabled` and the voice-note
+toggle above) — a client may want item-photo lookup without PO-OCR, or neither, and
+(3) is a whole separate product decision from (1)/(2) regardless. The vision/OCR
+provider and model are their own `dms_erp_*` site_config keys too, not hardcoded to
+one vendor — same `dms_erp_llm_provider`-shaped pattern, since C.2.1's image match and
+C.12.4's OCR may end up on different providers/models entirely (a vision-capable chat
+model vs. a dedicated OCR API), and a client with neither configured should see the
+feature quietly stay off, never a broken webhook. The confidence bar itself
+(~85-90% per BRD C.2.1/C.12.4) should also be a configurable threshold, not a hardcoded
+constant the way `_CONFIDENT_MATCH_RATIO`/`_AMBIGUOUS_MATCH_GAP` are for text today —
+image/OCR confidence scoring behaves differently enough from `difflib` ratios that a
+fixed number picked once in code is unlikely to be right for every client's catalog
+photography/document quality.
+
+**Do not start building (1) or (2) until:** a real image has been sent to the production
+number and captured in Whats91 Webhook Log to confirm the event name and payload shape.
+**Do not start (3) at all until (1) is built, proven, and the client explicitly asks for
+Wave 2** — the BRD itself scopes it separately and later.
