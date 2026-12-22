@@ -47,6 +47,18 @@ class TestSupplierEnquiry(FrappeTestCase):
 		self.assertEqual(self.mails[0]["recipients"], ["supplier@test.example"])
 		self.assertTrue(frappe.db.get_value("Vendor Enquiry", name, "emailed_on"))
 
+	def test_the_address_entered_in_the_staff_app_is_used(self):
+		self._settings(0, 1)
+		for entered, contact, expected in (
+			("app@test.example", "contact@test.example", "app@test.example"),
+			("app@test.example", None, "app@test.example"),
+			(None, "supplier@test.example", "supplier@test.example"),
+		):
+			frappe.db.delete("Vendor Enquiry", {"item": ITEM})
+			frappe.db.set_value("Supplier", self.supplier, {"custom_email": entered, "email_id": contact})
+			supplier_enquiry.enquire(ITEM)
+			self.assertEqual(self.mails[-1]["recipients"], [expected])
+
 	def test_the_same_item_is_not_asked_twice_in_a_day(self):
 		self.assertTrue(supplier_enquiry.enquire(ITEM))
 		self.assertIsNone(supplier_enquiry.enquire(ITEM))

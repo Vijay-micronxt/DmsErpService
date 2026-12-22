@@ -97,7 +97,10 @@ def enquire(item: str) -> str | None:
 
 def _email(doc):
 	"""Queued, not sent inside the dealer's request. The dealer is never named to the supplier."""
-	address = frappe.db.get_value("Supplier", doc.supplier, "email_id")
+	# The staff app's "Email" is custom_email. ERPNext's email_id is filled only from a primary Contact,
+	# which the staff app never manages, so it is the fallback (live report, 21 Dec 2026: no mail went).
+	own, contact = frappe.db.get_value("Supplier", doc.supplier, ["custom_email", "email_id"]) or (None, None)
+	address = (own or "").strip() or contact
 	if not address:
 		return
 	item_name = frappe.db.get_value("Item", doc.item, "item_name") or doc.item

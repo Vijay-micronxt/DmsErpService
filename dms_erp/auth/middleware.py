@@ -93,6 +93,11 @@ def authenticate_request():
 
 	try:
 		payload = jwt_utils.decode_access_token(token)
+	except pyjwt.ExpiredSignatureError:
+		# The signature was checked first, so this is our own token and only its time ran out. Answered as 401
+		# (it fell through to Guest, which Frappe answers with 403 "Login to access") so the app knows to
+		# refresh and retry instead of showing an error.
+		frappe.throw("Access token expired", frappe.AuthenticationError)
 	except (pyjwt.PyJWTError, jwt_utils.SigningKeyNotConfigured):
 		return
 
@@ -104,8 +109,10 @@ def authenticate_request():
 	session = frappe.db.get_value(
 		"Auth Session", session_name, ["user", "revoked_at"], as_dict=True
 	)
-	if not session or session.user != user or session.revoked_at:
+	if not session or session.user != user:
 		return
+	if session.revoked_at:
+		frappe.throw("This session has ended", frappe.AuthenticationError)
 
 	# frappe.set_user() resets frappe.local.form_dict as a side effect (it's normally
 	# called before the request body/query string has been parsed). This hook runs
