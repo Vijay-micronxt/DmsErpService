@@ -210,6 +210,11 @@ def _invoice_detail(doc) -> dict:
 				"qty": row.qty,
 				"uom": row.uom,
 				"piecesPerBox": item_pieces_per_box(row.item_code),
+				# What the quotation showed: the dealer's list rate and the discount taken off it, so the
+				# rate billed here can be read against what was quoted. Both are 0 on an invoice that came
+				# from Tally with only a net rate; shown as they are, not worked back from the rate.
+				"priceListRate": row.price_list_rate,
+				"discountPercentage": row.discount_percentage,
 				"rate": row.rate,
 				"amount": row.amount,
 				"batchNo": row.get("batch_no"),

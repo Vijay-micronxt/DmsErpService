@@ -228,7 +228,7 @@ class TestQuotationApi(FrappeTestCase):
 	def test_an_unpriced_item_is_quoted_at_a_typed_rate_with_a_warning(self):
 		quotation = self._create_quotation(dealer=self.dealer, lines=[{"item": self.unpriced_item, "qty": 10, "rate": 500}], markup_pct=10)
 		line = quotation["lines"][0]
-		self.assertEqual((line["rate"], line["priceListRate"], line["noApprovedPrice"]), (500, 0, True))
+		self.assertEqual((line["rate"], line["priceListRate"], line["noApprovedPrice"]), (500, 500, True))
 		self.assertEqual(quotation["noApprovedPriceItems"], [self.unpriced_item])
 
 	def test_a_draft_with_a_typed_rate_on_an_unpriced_item_submits_and_keeps_that_rate(self):
@@ -237,6 +237,23 @@ class TestQuotationApi(FrappeTestCase):
 		self.assertEqual(frappe.db.get_value("Quotation", submitted["id"], "docstatus"), 1)
 		self.assertEqual(submitted["lines"][0]["rate"], 500)
 		self.assertEqual(submitted["noApprovedPriceItems"], [self.unpriced_item])
+
+	def test_a_discount_comes_off_the_typed_rate_of_an_unpriced_item_and_survives_save_and_submit(self):
+		"""Typed 500 less 4% must read 480 on the draft, after a re-save, and once submitted -- it used to fall to 0
+		because the discount was applied to the item's price of 0."""
+		line = {"item": self.unpriced_item, "qty": 10, "rate": 500, "discount_percentage": 4}
+		draft = self._create_quotation(dealer=self.dealer, save_as_draft=True, lines=[line], markup_pct=0)
+		self.assertEqual((draft["lines"][0]["rate"], draft["lines"][0]["priceListRate"], draft["lines"][0]["discountPercentage"]), (480, 500, 4))
+		again = quotation_api.update_draft_quotation(draft["id"], lines=[line], markup_pct=0)
+		self.assertEqual((again["lines"][0]["rate"], again["lines"][0]["discountPercentage"]), (480, 4))
+		# A discount above the threshold is approved by Management first; the approval replays the submit like this.
+		submitted = quotation_api._submit_draft(draft["id"], approved_discounts={self.unpriced_item: 4})
+		self.assertEqual((submitted["lines"][0]["rate"], submitted["lines"][0]["discountPercentage"]), (480, 4))
+		self.assertEqual(submitted["noApprovedPriceItems"], [self.unpriced_item])
+
+	def test_a_typed_rate_with_a_discount_is_still_refused_for_a_priced_item(self):
+		with self.assertRaises(frappe.ValidationError):
+			self._create_quotation(dealer=self.dealer, lines=[{"item": self.priced_item, "qty": 10, "rate": 900, "discount_percentage": 4}], markup_pct=0)
 
 	def test_a_price_approved_after_the_draft_was_saved_replaces_the_typed_rate(self):
 		draft = self._create_quotation(dealer=self.dealer, save_as_draft=True, lines=[{"item": self.unpriced_item, "qty": 10, "rate": 500}], markup_pct=0)

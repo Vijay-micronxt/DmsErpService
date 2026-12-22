@@ -64,7 +64,36 @@ class Config:
 # ------------------------------------------------------------------------- ERP
 
 
+# A 403 "Function ... is not whitelisted" is what Frappe answers when a server worker did not take the
+# request as the sync user (one gunicorn worker still on old code, or starting up). The call never ran,
+# so asking again is safe and usually lands on a healthy worker. A genuinely bad key answers 401 and a
+# wrong role answers 403 with a different message; both still surface once the tries are used up.
+ERP_RETRIES = 3
+ERP_RETRY_WAIT = 3
+
+
 def erp_call(cfg, method, http="GET", data=None):
+	for attempt in range(1, ERP_RETRIES + 1):
+		try:
+			return _erp_call_once(cfg, method, http, data)
+		except urllib.error.HTTPError as e:
+			if e.code != 403 or attempt == ERP_RETRIES:
+				raise
+			log.warning("ERP answered 403 for %s (try %s of %s); asking again in %ss", method, attempt, ERP_RETRIES, ERP_RETRY_WAIT)
+			time.sleep(ERP_RETRY_WAIT)
+
+
+def auth_hint(code):
+	"""Say what a 401/403 from the ERP usually means. The old text blamed the key for both, which sent us
+	the wrong way when the real cause was a stale server worker."""
+	if code == 401:
+		return " -- the ERP did not accept the API key/secret in config.ini (check them for typos or spaces)"
+	if code == 403:
+		return " -- the ERP did not take this as the sync user. It may be a server worker that is out of date (restart the ERP) or a wrong/blank key in config.ini"
+	return ""
+
+
+def _erp_call_once(cfg, method, http="GET", data=None):
 	url = f"{cfg.erp_url}/api/method/{method}"
 	body = None
 	if http == "GET" and data:
@@ -1109,7 +1138,7 @@ def fetch_settings(cfg):
 	try:
 		return erp_call(cfg, "dms_erp.warehouse.tally_settings.get_agent_settings", http="POST", data={"agent_version": AGENT_VERSION})
 	except urllib.error.HTTPError as e:
-		hint = " -- the API key/secret in config.ini isn't valid on this ERP site" if e.code in (401, 403) else " -- is the ERP up to date (Tally Sync Settings)?"
+		hint = auth_hint(e.code) or " -- is the ERP up to date (Tally Sync Settings)?"
 		log.error("ERP answered %s when asked for the Tally Sync Settings%s", e.code, hint)
 	except (urllib.error.URLError, OSError) as e:
 		log.warning("ERP not reachable: %s", e)
@@ -1371,7 +1400,7 @@ def main():
 		try:
 			sys.exit(0 if check_masters(cfg, args.out) else 1)
 		except urllib.error.HTTPError as e:
-			hint = " -- the API key/secret in config.ini isn't valid on this ERP site" if e.code in (401, 403) else ""
+			hint = auth_hint(e.code)
 			sys.exit(f"ERP {cfg.erp_url} answered {e.code}{hint}: {e.read()[:300].decode('utf-8', 'replace')}")
 		except (urllib.error.URLError, OSError) as e:
 			sys.exit(f"Could not reach the ERP or Tally: {e}")
@@ -1384,7 +1413,7 @@ def main():
 			types = _canon_types(args.types) if args.types else cfg.voucher_types
 			send_vouchers(cfg, args.dry_run, since, args.limit, types, until=_yyyymmdd(args.until) if args.until else None)
 		except urllib.error.HTTPError as e:
-			hint = " -- the API key/secret in config.ini isn't valid on this ERP site" if e.code in (401, 403) else ""
+			hint = auth_hint(e.code)
 			sys.exit(f"ERP {cfg.erp_url} answered {e.code}{hint}: {e.read()[:300].decode('utf-8', 'replace')}")
 		except (urllib.error.URLError, OSError) as e:
 			sys.exit(f"Could not reach the ERP or Tally: {e}")

@@ -26,6 +26,8 @@ HEIGHT_TOLERANCE_MM = 25
 MM_PER_INCH = 25.4
 
 # (name, applies_to, bay height mm, highest tile mm, apply by height, extra support, sizes (width, height) mm).
+# The 10 ft 3 in row also refuses flat tiles (see REFUSE_FLAT_DEFAULT): the client said a small tile must not
+# be accepted in a tall bay, so a short tile there is refused unless its size is listed.
 # From the client's stand-bay table. Seeded once on a site that has no configuration; after that they are
 # the client's rows to edit. The buffer sizes are the interlocking tiles the client listed for short tiles and
 # are the part still to be confirmed with them.
@@ -49,6 +51,15 @@ DEFAULT_CONFIGS = [
 # The wall strip. Sizes are left empty, which means any size: the client has not yet said which tiles go there,
 # and refusing everything until they do would be worse than a limit they can tighten from the screen.
 DEFAULT_WALL_CONFIG = ("Wall bay", 8, "A, B")
+
+# A floor bay has no stand: short tiles lie flat or interlocked, and tall ones (6 ft and over) never go there. The
+# highest tile is 4 ft; the pile height and boxes a stack are left empty so DMS Warehouse Settings' figures apply
+# until the client gives a bay its own. Picked by hand on the bay (a height can never pick it).
+DEFAULT_FLOOR_CONFIG = ("Floor bay", 1225)
+
+# Stand rows this tall refuse flat tiles unless told otherwise. Not every stand row: with every bay a stand bay,
+# refusing short tiles in the 7 ft 8 in and 6 ft 4 in rows would leave 200x1200 and the like with no bay at all.
+REFUSE_FLAT_MIN_HEIGHT_MM = 3000
 
 
 # (name, tiles under mm, lots up to boxes, series).
@@ -109,11 +120,28 @@ def series_required(configs: list[dict], dims: tuple[float, float] | None, qty: 
 	return series, small_tile
 
 
+def create_default_floor_config():
+	"""Idempotent: also what the migration patch calls on a site that already has its other configurations."""
+	name, highest = DEFAULT_FLOOR_CONFIG
+	if frappe.db.exists("Bay Configuration", name):
+		return
+	frappe.get_doc(
+		{
+			"doctype": "Bay Configuration",
+			"config_name": name,
+			"applies_to": "floor",
+			"highest_tile_mm": highest,
+			"match_by_height": 0,
+		}
+	).insert(ignore_permissions=True)
+
+
 def create_default_bay_configs():
 	if frappe.db.count("Bay Configuration"):
 		return
 	create_default_series_rules()
 	create_default_wall_config()
+	create_default_floor_config()
 	for name, applies_to, height, highest, by_height, extra, sizes in DEFAULT_CONFIGS:
 		frappe.get_doc(
 			{
@@ -124,6 +152,7 @@ def create_default_bay_configs():
 				"highest_tile_mm": highest,
 				"match_by_height": by_height,
 				"extra_support": extra,
+				"refuse_flat_tiles": 1 if applies_to == "stand" and not extra and (height or 0) >= REFUSE_FLAT_MIN_HEIGHT_MM else 0,
 				"sizes": [{"width_mm": w, "height_mm": h} for w, h in sizes],
 			}
 		).insert(ignore_permissions=True)
@@ -133,7 +162,7 @@ def load_configs() -> list[dict]:
 	"""Every configuration with its sizes, read once per request by the callers that loop over bays."""
 	rows = frappe.get_all(
 		"Bay Configuration",
-		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "series", "tiles_under_mm", "lot_up_to_boxes", "wall_max_boxes", "notes"],
+		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "refuse_flat_tiles", "series", "tiles_under_mm", "lot_up_to_boxes", "wall_max_boxes", "floor_max_pile_mm", "floor_stack_boxes", "notes"],
 		order_by="creation asc",
 	)
 	sizes: dict[str, list] = {}

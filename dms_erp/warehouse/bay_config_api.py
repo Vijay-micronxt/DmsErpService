@@ -25,11 +25,14 @@ def _serialize(config: dict, bay_counts: dict[str, int]) -> dict:
 		"highestTileMm": config["highest_tile_mm"] or None,
 		"matchByHeight": bool(config["match_by_height"]),
 		"extraSupport": bool(config["extra_support"]),
+		"refuseFlatTiles": bool(config.get("refuse_flat_tiles")),
 		"sizes": [{"widthMm": w, "heightMm": h} for w, h in config["sizes"]],
 		"series": config.get("series") or "",
 		"tilesUnderMm": config.get("tiles_under_mm") or None,
 		"lotUpToBoxes": config.get("lot_up_to_boxes") or None,
 		"wallMaxBoxes": config.get("wall_max_boxes") or None,
+		"floorMaxPileMm": config.get("floor_max_pile_mm") or None,
+		"floorStackBoxes": config.get("floor_stack_boxes") or None,
 		"notes": config.get("notes"),
 		"baysChosen": bay_counts.get(config["name"], 0),
 	}
@@ -61,12 +64,15 @@ def create_bay_config(
 	highest_tile_mm: float | None = None,
 	match_by_height: int | bool = 1,
 	extra_support: int | bool = 0,
+	refuse_flat_tiles: int | bool = 0,
 	sizes: list | str | None = None,
 	notes: str | None = None,
 	series: str | None = None,
 	tiles_under_mm: float | None = None,
 	lot_up_to_boxes: int | None = None,
 	wall_max_boxes: int | None = None,
+	floor_max_pile_mm: float | None = None,
+	floor_stack_boxes: int | None = None,
 ):
 	_assert_can_manage()
 	frappe.get_doc(
@@ -78,12 +84,15 @@ def create_bay_config(
 			"highest_tile_mm": highest_tile_mm or None,
 			"match_by_height": 1 if frappe.parse_json(match_by_height) else 0,
 			"extra_support": 1 if frappe.parse_json(extra_support) else 0,
+			"refuse_flat_tiles": 1 if frappe.parse_json(refuse_flat_tiles) else 0,
 			"sizes": _sizes(sizes),
 			"notes": notes,
 			"series": series,
 			"tiles_under_mm": tiles_under_mm or None,
 			"lot_up_to_boxes": lot_up_to_boxes or None,
 			"wall_max_boxes": wall_max_boxes or None,
+			"floor_max_pile_mm": floor_max_pile_mm or None,
+			"floor_stack_boxes": floor_stack_boxes or None,
 		}
 	).insert(ignore_permissions=True)
 	return next(_serialize(c, _counts()) for c in load_configs() if c["name"] == name)
@@ -99,11 +108,14 @@ def update_bay_config(config: str, patch: dict):
 		"highestTileMm": "highest_tile_mm",
 		"matchByHeight": "match_by_height",
 		"extraSupport": "extra_support",
+		"refuseFlatTiles": "refuse_flat_tiles",
 		"notes": "notes",
 		"series": "series",
 		"tilesUnderMm": "tiles_under_mm",
 		"lotUpToBoxes": "lot_up_to_boxes",
 		"wallMaxBoxes": "wall_max_boxes",
+		"floorMaxPileMm": "floor_max_pile_mm",
+		"floorStackBoxes": "floor_stack_boxes",
 	}
 	for key, fieldname in field_map.items():
 		if key in patch:

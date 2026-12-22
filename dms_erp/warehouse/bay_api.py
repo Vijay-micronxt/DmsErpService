@@ -52,8 +52,12 @@ GEOMETRY_FIELDS = {
 }
 
 
+def _is_floor_config(name: str | None) -> bool:
+	return bool(name) and frappe.db.get_value("Bay Configuration", name, "applies_to") == "floor"
+
+
 def _geometry_values(
-	length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm
+	length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm, floor: bool = False
 ) -> dict:
 	"""Validate the seven size inputs and turn them into the Warehouse fields to save --
 	including the derived "40x6" label and the computed capacity, which are never typed in.
@@ -61,6 +65,15 @@ def _geometry_values(
 	Every one is required, zero included only where zero is meaningful (a gap, a margin or a
 	clearance can be 0; a length, width or height cannot). A bay saved without them would have
 	no capacity to compute, which is exactly the gap the old hand-entered number papered over."""
+	if floor:
+		# A floor bay has no stand, so no height; the gap, margins and clearance are only there for the capacity
+		# figure (which stays the one every bay gets), so they start at the usual values when left empty.
+		# Zero counts as empty here: an unset number field reads back as 0 from the form.
+		height_mm = height_mm or 0
+		slot_gap_mm = slot_gap_mm or DEFAULT_SLOT_GAP_MM
+		back_margin_boxes = back_margin_boxes or DEFAULT_BACK_MARGIN_BOXES
+		front_margin_boxes = front_margin_boxes or DEFAULT_FRONT_MARGIN_BOXES
+		top_clearance_mm = top_clearance_mm or DEFAULT_TOP_CLEARANCE_MM
 	given = {
 		"lengthMm": length_mm,
 		"widthMm": width_mm,
@@ -82,7 +95,10 @@ def _geometry_values(
 	except (TypeError, ValueError):
 		frappe.throw(_("Bay sizes must be numbers (millimetres; margins in whole boxes)."), frappe.ValidationError)
 
-	if min(length_mm, width_mm, height_mm) <= 0:
+	if floor:
+		if min(length_mm, width_mm) <= 0 or height_mm < 0:
+			frappe.throw(_("Bay length and width must be more than zero."), frappe.ValidationError)
+	elif min(length_mm, width_mm, height_mm) <= 0:
 		frappe.throw(_("Bay length, width and height must be more than zero."), frappe.ValidationError)
 	if min(slot_gap_mm, top_clearance_mm, back_margin_boxes, front_margin_boxes) < 0:
 		frappe.throw(_("Gap, margins and top clearance cannot be negative."), frappe.ValidationError)
@@ -325,9 +341,10 @@ def on_warehouse_validate(doc, method=None):
 	sizes = [fieldname for fieldname, _label in GEOMETRY_FIELDS.values()]
 	watched = [*sizes, "custom_capacity_boxes", "custom_dimensions"]
 	# A bay made before sizes existed has none, and keeps the capacity it was given.
-	complete = all(flt(doc.get(f)) > 0 for f in ("custom_length_mm", "custom_width_mm", "custom_height_mm"))
-	if complete and any(doc.has_value_changed(f) for f in watched):
-		doc.update(_geometry_values(*[doc.get(f) or 0 for f in sizes]))
+	floor = _is_floor_config(doc.get("custom_bay_config"))
+	complete = all(flt(doc.get(f)) > 0 for f in ("custom_length_mm", "custom_width_mm", *(() if floor else ("custom_height_mm",))))
+	if complete and any(doc.has_value_changed(f) for f in watched + ["custom_bay_config"]):
+		doc.update(_geometry_values(*[doc.get(f) or 0 for f in sizes], floor=floor))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -463,11 +480,11 @@ def create_bay(
 	row: str,
 	length_mm: float,
 	width_mm: float,
-	height_mm: float,
-	slot_gap_mm: float,
-	back_margin_boxes: int,
-	front_margin_boxes: int,
-	top_clearance_mm: float,
+	height_mm: float | None,
+	slot_gap_mm: float | None,
+	back_margin_boxes: int | None,
+	front_margin_boxes: int | None,
+	top_clearance_mm: float | None,
 	suitable_categories: list[str] | str | None = None,
 	status: str = "active",
 	linked_main_bay: str | None = None,
@@ -501,7 +518,9 @@ def create_bay(
 	geometry = (
 		{}
 		if bay_type == "wall"
-		else _geometry_values(length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm)
+		else _geometry_values(
+			length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm, floor=_is_floor_config(bay_config)
+		)
 	)
 	unit_values = unit_field_values(clean_units(frappe.parse_json(units) if isinstance(units, str) else units))
 
@@ -613,7 +632,7 @@ def _change_bay_sizes(code: str, sizes: dict) -> dict:
 	Management change runs straight away. Capacity is worked out again from the full set of sizes."""
 	bay = get_bay(code)
 	merged = {key: sizes[key] if key in sizes else bay.get(fieldname) for key, (fieldname, _label) in GEOMETRY_FIELDS.items()}
-	for fieldname, value in _geometry_values(*merged.values()).items():
+	for fieldname, value in _geometry_values(*merged.values(), floor=_is_floor_config(bay.get("custom_bay_config"))).items():
 		bay.set(fieldname, value)
 	bay.flags.dms_size_change = True
 	bay.save(ignore_permissions=True)
@@ -671,7 +690,8 @@ def update_bay(code: str, patch: dict, reason: str | None = None):
 		merged = {
 			key: patch[key] if key in patch else bay.get(fieldname) for key, (fieldname, _label) in GEOMETRY_FIELDS.items()
 		}
-		for fieldname, value in _geometry_values(*merged.values()).items():
+		floor = _is_floor_config(patch["bayConfig"] if "bayConfig" in patch else bay.get("custom_bay_config"))
+		for fieldname, value in _geometry_values(*merged.values(), floor=floor).items():
 			bay.set(fieldname, value)
 	for key, value in patch.items():
 		if key == "suitableCategories":

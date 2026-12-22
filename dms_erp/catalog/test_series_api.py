@@ -76,6 +76,39 @@ class TestSeriesApi(FrappeTestCase):
 		self.assertEqual(updated["bulkQtyThreshold"], 250)
 		self.assertEqual(updated["priceListRates"], [{"priceList": "Standard Selling", "rate": 450}])
 
+	def test_the_staff_app_edit_form_can_set_and_clear_the_withdrawal_rules(self):
+		"""The edit form sends every field it shows: a box the person emptied arrives as null or 0,
+		and has to wipe the stored value rather than be ignored."""
+		series_api.create_series(series_name="Series Test Marbello", size="600x1200mm", thickness="9mm", pieces_per_box=4)
+		turned_on = series_api.update_series(
+			"Series Test Marbello",
+			{
+				"thickness": None,
+				"piecesPerBox": 0,
+				"reorderFrequency": None,
+				"withdrawalAutomationEnabled": True,
+				"withdrawalMinDisplayMonths": 6,
+				"withdrawalMinStoreCount": 5,
+				"withdrawalMinAnnualSalesBoxes": 50,
+			},
+		)
+		self.assertEqual(turned_on["id"], "Series Test Marbello")
+		self.assertEqual(turned_on["size"], "600x1200mm")
+		self.assertFalse(turned_on["thickness"])
+		self.assertEqual(turned_on["piecesPerBox"], 0)
+		self.assertTrue(turned_on["withdrawalAutomationEnabled"])
+		self.assertEqual(
+			(turned_on["withdrawalMinDisplayMonths"], turned_on["withdrawalMinStoreCount"], turned_on["withdrawalMinAnnualSalesBoxes"]),
+			(6, 5, 50),
+		)
+
+		turned_off = series_api.update_series(
+			"Series Test Marbello",
+			{"withdrawalAutomationEnabled": False, "withdrawalMinDisplayMonths": 0, "withdrawalMinStoreCount": 0, "withdrawalMinAnnualSalesBoxes": 0},
+		)
+		self.assertFalse(turned_off["withdrawalAutomationEnabled"])
+		self.assertEqual(turned_off["withdrawalMinStoreCount"], 0)
+
 	def test_create_series_requires_purchase_or_management_role(self):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):

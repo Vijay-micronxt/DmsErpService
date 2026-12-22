@@ -171,15 +171,19 @@ def _serialize_line(row) -> dict:
 	}
 
 
-def _typed_rate(item: str, line: dict, discount_pct: float) -> float | None:
+def _typed_rate(item: str, line: dict, discount_pct: float, unpriced: bool = False) -> float | None:
 	"""A rate typed by staff (BRD C.7.3 / C.11 #3), or None. Gated for approval by
-	approvals.api.gate_discount_over_price_list before any document is created."""
+	approvals.api.gate_discount_over_price_list before any document is created.
+
+	A typed rate replaces the dealer's price, so a discount on top of it is refused -- except for an item
+	with no approved price, where the typed rate IS the price and a discount off it is the only way staff
+	can quote "500 less 4%". Refusing that left the discount applied to a price of 0, so the line read 0."""
 	if line.get("rate") in (None, ""):
 		return None
 	rate = float(line["rate"])
 	if rate <= 0:
 		frappe.throw(_("The rate for {0} must be more than zero.").format(item), frappe.ValidationError)
-	if discount_pct:
+	if discount_pct and not unpriced:
 		frappe.throw(_("Give {0} either a discount or a rate, not both.").format(item), frappe.ValidationError)
 	return round(rate, 2)
 
@@ -193,15 +197,21 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 	for line in lines:
 		item = line["item"]
 		if lenient:
-			dealer_price = get_price_for_dealer(item, dealer) or 0
+			found_price = get_price_for_dealer(item, dealer)
+			dealer_price = found_price or 0
 			discount_pct = float(line.get("discount_percentage") or 0)
 			if not 0 <= discount_pct <= 100:
 				frappe.throw(_("Discount for {0} must be between 0 and 100%.").format(item), frappe.ValidationError)
 			price_list_rate = round(dealer_price * (1 + float(markup_pct) / 100))
 			rate = round(price_list_rate * (1 - discount_pct / 100))
-			typed_rate = _typed_rate(item, line, discount_pct)
+			typed_rate = _typed_rate(item, line, discount_pct, unpriced=found_price is None)
 			if typed_rate is not None:
 				rate = typed_rate
+				if found_price is None:
+					# No approved price: the typed rate is the base the discount comes off. It is kept as the price
+					# list rate so a reload shows the same line instead of repricing it from 0.
+					price_list_rate = typed_rate
+					rate = round(typed_rate * (1 - discount_pct / 100), 2)
 			items.append(
 				{
 					"item_code": item,
@@ -224,10 +234,11 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 			frappe.throw(_("{0} is {1} and can no longer be quoted.").format(item, status_label(status)), frappe.ValidationError)
 		dealer_price = get_price_for_dealer(item, dealer)
 		own_rate = line.get("rate") if line.get("rate") not in (None, "") else line.get("carried_rate")
-		if dealer_price is None:
+		unpriced = dealer_price is None
+		if unpriced:
 			# Staff may quote an item that has no approved dealer price at the rate they typed. It goes out
 			# with a warning (the apps show it from the line's noApprovedPrice flag), never silently, and with
-			# the price list rate left at 0 so the line reads as an unpriced override. No rate: still refused.
+			# the typed rate kept as the line's base (its price list rate) so a discount comes off it. No rate: still refused.
 			if own_rate in (None, "") or float(own_rate) <= 0:
 				frappe.throw(_("{0} has no approved dealer price yet.").format(item), frappe.ValidationError)
 			dealer_price = 0
@@ -271,11 +282,14 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 		if not 0 <= discount_pct <= 100:
 			frappe.throw(_("Discount for {0} must be between 0 and 100%.").format(item), frappe.ValidationError)
 		rate = round(price_list_rate * (1 - discount_pct / 100))
-		typed_rate = _typed_rate(item, line, discount_pct)
+		typed_rate = _typed_rate(item, line, discount_pct, unpriced=unpriced)
 		if typed_rate is not None:
 			# BRD C.11 #3 -- the price list rate stays on the row, so the override is
 			# always visible against what the dealer's price actually was.
 			rate = typed_rate
+			if unpriced:
+				price_list_rate = typed_rate
+				rate = round(typed_rate * (1 - discount_pct / 100), 2)
 		items.append(
 			{
 				"item_code": item,
@@ -308,8 +322,13 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 
 
 def _quoted_without_price(row) -> bool:
-	"""A line saved at a typed rate with no approved dealer price behind it (price list rate left at 0)."""
-	return not flt(row.get("price_list_rate")) and flt(row.get("rate")) > 0
+	"""A line charged at a rate with no approved dealer price behind it. Asked of the price list, not read
+	off the row: the row keeps the typed rate as its price list rate (so a discount can come off it), which
+	makes it look priced, and a price approved later should clear the warning."""
+	if flt(row.get("rate")) <= 0:
+		return False
+	dealer = frappe.db.get_value("Quotation", row.parent, "party_name") if row.get("parent") else None
+	return bool(dealer) and get_price_for_dealer(row.item_code, dealer) is None
 
 
 def _lines_from_items(rows) -> list[dict]:
@@ -330,7 +349,7 @@ def _lines_from_items(rows) -> list[dict]:
 			"preferred_batch_no": row.get("custom_preferred_batch_no"),
 			# What staff typed for a line that had no approved price. Used only if there is still none, so a
 			# price approved since takes over and the typed rate never overrides it by accident.
-			"carried_rate": row.rate if _quoted_without_price(row) else None,
+			"carried_rate": (flt(row.price_list_rate) or flt(row.rate)) if _quoted_without_price(row) else None,
 		}
 		for row in rows
 	]

@@ -127,6 +127,17 @@ def _supplier_invoice_ref(purchase_receipt: str | None) -> dict:
 	return {"supplierInvoiceNo": row.custom_supplier_invoice_no, "supplierInvoiceDate": row.custom_supplier_invoice_date}
 
 
+def _insurer_for(supplier: str | None, insurer: str | None) -> str | None:
+	"""BRD C.1.6: the supplier's insurance holder exists so a claim "routes via the supplier's
+	insurer". Warehouse staff filing a damage claim rarely know who that is and used to have to
+	look it up or type a guess, so a claim filed without an insurer takes the supplier's. An
+	insurer typed on purpose always wins -- a one-off claim may go to a different company."""
+	insurer = (insurer or "").strip()
+	if insurer or not supplier:
+		return insurer or None
+	return frappe.db.get_value("Supplier", supplier, "custom_insurance_holder") or None
+
+
 def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
@@ -318,7 +329,7 @@ def file_claim(
 			"supplier": supplier,
 			"stock_entry": stock_entry,
 			"purchase_receipt": purchase_receipt,
-			"insurer": insurer,
+			"insurer": _insurer_for(supplier, insurer),
 			"claim_amount": claim_amount,
 			"status": "Filed",
 			"filed_at": today(),
