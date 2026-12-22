@@ -17,6 +17,8 @@
   "tiles_under_mm",
   "lot_up_to_boxes",
   "wall_max_boxes",
+  "floor_max_pile_mm",
+  "floor_stack_boxes",
   "notes"
  ],
  "fields": [
@@ -34,8 +36,8 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Applies To",
-   "options": "stand\nbuffer\nwall\nseries rule",
-   "description": "Stand, Buffer, Wall (the strip between two bays) or Series rule (which bay series a lot may go to)."
+   "options": "stand\nbuffer\nwall\nfloor\nseries rule",
+   "description": "Stand, Buffer, Wall (the strip between two bays), Floor (no stand: short tiles lie flat or interlocked) or Series rule (which bay series a lot may go to)."
   },
   {
    "fieldname": "bay_height_mm",
@@ -112,6 +114,20 @@
    "depends_on": "eval:doc.applies_to=='wall'",
    "mandatory_depends_on": "eval:doc.applies_to=='wall'",
    "description": "Most boxes one wall strip takes. A lot bigger than this is never offered a wall bay."
+  },
+  {
+   "fieldname": "floor_max_pile_mm",
+   "fieldtype": "Float",
+   "label": "Highest Pile (mm)",
+   "depends_on": "eval:doc.applies_to=='floor'",
+   "description": "How high boxes may be piled on a floor bay. Empty uses the figure in DMS Warehouse Settings."
+  },
+  {
+   "fieldname": "floor_stack_boxes",
+   "fieldtype": "Int",
+   "label": "Most Boxes In A Stack",
+   "depends_on": "eval:doc.applies_to=='floor'",
+   "description": "Most boxes in one stack on a floor bay, flat or interlocked. Empty uses the figures in DMS Warehouse Settings."
   },
   {
    "fieldname": "lot_up_to_boxes",

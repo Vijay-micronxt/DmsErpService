@@ -31,3 +31,4 @@ dms_erp.patches.fill_tile_size_from_size
 dms_erp.patches.clear_field_descriptions
 dms_erp.patches.add_wall_bay_configuration
 dms_erp.patches.refuse_flat_tiles_on_tall_bays
+dms_erp.patches.add_floor_bay_configuration

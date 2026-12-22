@@ -7,6 +7,7 @@ from dms_erp.warehouse.bay_config import (
 	config_allows,
 	config_for_bay,
 	create_default_bay_configs,
+	create_default_floor_config,
 	create_default_wall_config,
 	load_configs,
 )
@@ -248,6 +249,48 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		self.assertFalse(any("Mixing categories" in i["message"] for i in issues))
 		with mock.patch("dms_erp.warehouse.utils.list_stock_lots", return_value=[]):
 			self.assertFalse(any(i["level"] == "error" for i in validate_allocation("BCF-SL-04", per, "Vitrified", item)))
+
+	# A floor bay has no stand: no height, short tiles only, and its own pile height and boxes a stack.
+	def _floor_bay(self, code, **kwargs):
+		create_default_floor_config()
+		sizes = {**bay_size_kwargs(), "height_mm": 0, "slot_gap_mm": None, "back_margin_boxes": None, "front_margin_boxes": None, "top_clearance_mm": None}
+		return bay_api.create_bay(code=code, bay_type="main", parent_warehouse="", zone="Z", row="R1", bay_config="Floor bay", **{**sizes, **kwargs})
+
+	def test_a_floor_bay_needs_no_height_or_margins(self):
+		bay = self._floor_bay("C91")
+		self.assertEqual(bay["heightMm"], 0)
+		self.assertEqual(bay_api.get_bay_detail("C91")["bayConfigChosen"], "Floor bay")
+
+	def test_a_bay_without_a_floor_configuration_still_needs_its_height(self):
+		with self.assertRaises(frappe.ValidationError):
+			bay_api.create_bay(code="C92", bay_type="main", parent_warehouse="", zone="Z", row="R1", **{**bay_size_kwargs(), "height_mm": 0})
+
+	def test_a_floor_bay_takes_a_short_tile_and_refuses_a_tall_one(self):
+		short, tall = self._item("BCF-FB-1", 300, 600), self._item("BCF-FB-2", 1200, 2400)
+		self._floor_bay("C93")
+		self.assertFalse(any(i["level"] == "error" for i in validate_allocation("C93", 5, "Vitrified", short)))
+		self.assertTrue(any(i["level"] == "error" for i in validate_allocation("C93", 5, "Vitrified", tall)))
+
+	def test_a_floor_bay_is_never_picked_by_height(self):
+		create_default_floor_config()
+		self.assertNotEqual(config_for_bay(self._bay("BCF-FB-03", H_7_8))["name"], "Floor bay")
+
+	def test_a_floor_rows_boxes_a_stack_replace_the_site_figures(self):
+		from dms_erp.warehouse import placement
+
+		settings = {**placement.DEFAULTS, "flat_exceptions": {}, "interlock_per_tier": {}}
+		floor = {"applies_to": "floor", "floor_stack_boxes": 20, "floor_max_pile_mm": None, "sizes": []}
+		self.assertEqual(placement.plan((300, 600), 100, floor, settings)["stacks"], [20] * 5)
+		self.assertEqual(placement.plan((300, 600), 100, None, settings)["stacks"], [25] * 4)
+
+	def test_a_floor_rows_pile_height_limits_the_tiers(self):
+		from dms_erp.warehouse import placement
+
+		settings = {**placement.DEFAULTS, "flat_exceptions": {}, "interlock_stack_boxes": 50, "interlock_per_tier": {(300, 600): 8}}
+		# 300 mm tiers: 1500 mm is 5 tiers of 8 boxes.
+		floor = {"applies_to": "floor", "floor_stack_boxes": None, "floor_max_pile_mm": 1500, "sizes": []}
+		self.assertEqual(placement.plan((300, 600), 40, floor, settings)["stacks"], [40])
+		self.assertEqual(placement.plan((300, 600), 80, floor, settings)["stacks"], [40, 40])
 
 	def test_a_size_listed_twice_is_refused(self):
 		doc = frappe.get_doc("Bay Configuration", "7 ft 8 in stand")

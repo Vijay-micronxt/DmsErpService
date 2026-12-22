@@ -94,6 +94,13 @@ in this module.
   down and so exempt from a stand bay's list, is then refused there unless its size is listed. Ticked by default on
   the 10 ft 3 in row (client report: a 300x1200 tile was accepted into a 10 ft bay with no warning); not on the
   shorter rows, because with every bay a stand bay refusing short tiles everywhere would leave them no bay at all.
+  Floor bays (Applies To: floor): a bay with no stand, for short tiles that lie flat or interlocked (C and D). Picked
+  by hand on the bay, never by height. A bay with this configuration needs no height (create_bay/update_bay accept 0,
+  and a blank gap, margin or clearance starts at the usual value, since the capacity figure is still worked out the
+  same way for every bay). The row's highest tile (4 ft in the seeded row) keeps tall tiles out, its tile list limits
+  the sizes (empty: any short tile), and its Highest Pile and Most Boxes In A Stack replace the DMS Warehouse
+  Settings figures in the placement instruction for those bays (empty: the site-wide figures). Not yet: a capacity
+  rule of its own, which waits on how the client counts a C or D bay.
   Space and categories: a bay designated for another category is still offered (size and free space decide; the
   designation only ranks), but different batches and categories never share a slot or stack. `utils.free_in_new_slots`
   counts the free space for a new lot as the empty slots, plus the unfilled end of the same lot's own slot, rather

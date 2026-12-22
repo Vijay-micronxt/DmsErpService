@@ -94,6 +94,17 @@ def plan(dims: tuple[float, float] | None, qty: float, config: dict | None = Non
 	if not dims:
 		return None
 	settings = settings or placement_settings()
+	if config and config.get("applies_to") == "floor":
+		# A floor row's own pile height and boxes a stack replace the site-wide figures for the bays it is on.
+		settings = {
+			**settings,
+			**({"interlock_max_height_mm": config["floor_max_pile_mm"]} if config.get("floor_max_pile_mm") else {}),
+			**(
+				{"interlock_stack_boxes": config["floor_stack_boxes"], "flat_stack_boxes": config["floor_stack_boxes"]}
+				if config.get("floor_stack_boxes")
+				else {}
+			),
+		}
 	height = max(dims)
 	per_tier = None
 	cap = settings["flat_exceptions"].get(_size_key(*dims))
