@@ -43,7 +43,7 @@ from html import escape as _esc
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, flt, getdate, now_datetime, today
+from frappe.utils import add_months, flt, today
 
 from dms_erp.catalog import dealer_codes
 from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
@@ -60,9 +60,8 @@ SAMPLE_REQUEST_ROLES = {"DMS Sales", "DMS Management", "System Manager"}
 SAMPLE_APPROVE_ROLES = {"DMS Warehouse", "DMS Management", "System Manager"}
 SAMPLE_DISPLAY_ROLES = {"DMS Sales", "DMS Warehouse", "DMS Management", "System Manager"}
 
-# BRD C.10.2's "configurable 3/6/12 month" reminder cadence -- like the withdrawal
-# thresholds on Series, there's no single doctype-level place to configure this yet,
-# so it's a constant here rather than a per-item/series setting.
+# The 3/6/12 month cadence is the default only: DMS Catalog Settings > Display reminders holds the
+# live list (catalog.display_monitoring.reminder_months).
 REMINDER_INTERVALS_MONTHS = (3, 6, 12)
 
 # BRD Figure 12: a dealer's reconciliation reply drives the follow-up action.
@@ -582,7 +581,19 @@ def record_reconciliation(
 	remarks: str | None = None,
 ):
 	_assert_can_manage_display()
+	return _record_reconciliation(placement_slip, response, responded_via, responded_by, action, remarks)
 
+
+def _record_reconciliation(
+	placement_slip: str,
+	response: str,
+	responded_via: str = "Staff",
+	responded_by: str | None = None,
+	action: str | None = None,
+	remarks: str | None = None,
+):
+	"""Unguarded core: also called with no staff session at all, when a dealer answers by e-mail or WhatsApp
+	(catalog.display_monitoring), where the link's signature or the dealer's own number is the authority."""
 	if response not in RESPONSE_DEFAULT_ACTION:
 		frappe.throw(_("Invalid response: {0}").format(response), frappe.ValidationError)
 
@@ -608,8 +619,56 @@ def record_reconciliation(
 	if resolved_action == "Pullback":
 		placement.status = "Removed"
 	placement.save(ignore_permissions=True)
+	_tell_staff_of_answer(placement, response, resolved_action, responded_via)
 
 	return _serialize_reconciliation(recon)
+
+
+def _tell_staff_of_answer(placement, response: str, action: str, responded_via: str):
+	"""A dealer's own answer that means work for staff (anything but "still displayed") reaches them as a notification.
+	Staff's own entries are not announced to themselves, and neither are the answers that need nothing done."""
+	if responded_via == "Staff" or action == "Keep":
+		return
+	from dms_erp.catalog.withdrawal_api import NOTIFY_DISPLAY_ROLES, _notify
+
+	dealer = frappe.db.get_value("Customer", placement.dealer, "customer_name") or placement.dealer
+	item = frappe.db.get_value("Item", placement.item, "item_name") or placement.item
+	_notify(NOTIFY_DISPLAY_ROLES, _("{0} says the {1} display is: {2} ({3}). See Reconciliation.").format(dealer, item, response, action))
+
+
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+
+
+@frappe.whitelist(methods=["POST"])
+def attach_placement_photo(slip: str):
+	"""Multipart upload (field `file`) of a photo of the display, kept on the slip (BRD C.10.2). A separate call
+	from issue_sample, not a parameter of it, because the staff app sends a picture as a file and not as text,
+	and because a photo is often taken later, at the dealer's, and is then added here. Replaces any earlier one."""
+	_assert_can_manage_display()
+	if "file" not in frappe.request.files:
+		frappe.throw(_("Choose a photo to upload."), frappe.ValidationError)
+	uploaded = frappe.request.files["file"]
+	content = uploaded.stream.read()
+	if not content or len(content) > MAX_PHOTO_BYTES:
+		frappe.throw(_("The picture must be under 10 MB."), frappe.ValidationError)
+	# The browser's word for the file type is not evidence; whether it opens as a picture is.
+	try:
+		from io import BytesIO
+
+		from PIL import Image
+
+		Image.open(BytesIO(content)).verify()
+	except Exception:  # noqa: BLE001 -- any file that does not open as a picture
+		frappe.throw(_("The file must be a picture."), frappe.ValidationError)
+
+	from frappe.utils.file_manager import save_file
+
+	placement = frappe.get_doc("Display Placement Slip", slip)
+	file_doc = save_file(uploaded.filename or f"{placement.name}.jpg", content, "Display Placement Slip", placement.name, is_private=0)
+	placement.photo = file_doc.file_url
+	placement.flags.dms_action = True
+	placement.save(ignore_permissions=True)
+	return _serialize_placement(placement)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -637,51 +696,9 @@ def pullback_display(placement_slip: str, condition: str, decision: str):
 
 
 def send_display_monitoring_reminders() -> int:
-	"""Daily scheduled job (BRD C.10.2). For every Active Display Placement Slip,
-	once its age crosses the next configured interval (3/6/12 months) not already
-	reminded for, sends a WhatsApp nudge asking the dealer to confirm the display's
-	status -- see this module's docstring for why it's plain text, not real buttons.
-	Returns the number of reminders sent, so callers/tests don't have to re-query."""
-	slips = frappe.get_all(
-		"Display Placement Slip",
-		filters={"status": "Active"},
-		fields=["name", "dealer", "item", "placement_date", "last_reminder_interval_months"],
-	)
+	"""Daily scheduled job (BRD C.10.2). The work lives in catalog.display_monitoring (intervals and channels come
+	from DMS Catalog Settings); this name stays because the scheduler and its tests call it. Returns the number of
+	displays reminded."""
+	from dms_erp.catalog.display_monitoring import send_reminders
 
-	sent = 0
-	for slip in slips:
-		due_interval = None
-		for interval in REMINDER_INTERVALS_MONTHS:
-			if getdate(today()) >= getdate(add_months(slip.placement_date, interval)) and interval > (
-				slip.last_reminder_interval_months or 0
-			):
-				due_interval = interval
-
-		if due_interval is None:
-			continue
-
-		item_name = frappe.db.get_value("Item", slip.item, "item_name") or slip.item
-		text = (
-			f"Quick check on your {item_name} display (placed {due_interval} month(s) ago) -- "
-			"reply STILL DISPLAYED, REMOVED, or LOOSE/NOT SHOWN so we can keep it current."
-		)
-		frappe.get_doc(
-			{
-				"doctype": "WhatsApp Message",
-				"dealer": slip.dealer,
-				"direction": "Outbound",
-				"text": text,
-				"status": "Sent",
-				"related_type": "Display Placement Slip",
-				"related_reference": slip.name,
-				"sent_at": now_datetime(),
-			}
-		).insert(ignore_permissions=True)
-
-		frappe.db.set_value(
-			"Display Placement Slip",
-			slip.name,
-			{"last_reminder_sent": today(), "last_reminder_interval_months": due_interval},
-		)
-		sent += 1
-	return sent
+	return send_reminders()

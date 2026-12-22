@@ -64,7 +64,7 @@
    "fieldname": "responded_via",
    "fieldtype": "Select",
    "label": "Responded Via",
-   "options": "WhatsApp\nStaff"
+   "options": "WhatsApp\nEmail\nStaff"
   },
   {
    "fieldname": "responded_by",

@@ -1560,3 +1560,34 @@ note too, since it may mean partial work landed since this guide was last update
 | TC-KEY-08 | Role forgotten | Create a User with "Dealer" set but no DMS Dealer role, generate keys, call `dealer_portal_api.get_catalog`. | 403 "This account is not set up as a dealer account." |
 | TC-KEY-09 | Own catalogue only | With the key call get_catalog (also with `scope=other`), then get_item, check_availability and raise_inquiry for a sellable item not switched on for this dealer. Repeat in the dealer app. | The key lists only the dealer's catalogue items and the other calls get 403 "... is not a valid item."; the app still shows every sellable item, the others enquire-only. |
 | TC-KEY-10 | No price or company detail | With the key call all seven APIs, including an enquiry staff have quoted. | No price, stock count, supplier, MOQ, staff name or linked quotation anywhere; items show inStock and inTransitQty/inTransitEta; check_availability shows available / shortfall and when more arrives. The dealer app is unchanged. |
+
+
+## 35. Display reminders: when, how, and the dealer's answer (BRD C.10.2 / C.10.3)
+
+DMS Catalog Settings > Display Reminders holds the months (default `3, 6, 12`) and two boxes, Remind by Email and Remind by WhatsApp (both on by default).
+
+| ID | Case | Steps | Expected |
+|---|---|---|---|
+| TC-DSP-01 | Months are a setting | Set Remind After to `2, 5`. Place a sample 2 months ago (change the Placement Date on its slip). Run the daily job (Scheduled Job Type > run now). | The dealer is reminded at 2 months, not 3. Saving `soon`, `0`, `3, 3` or more than 6 numbers is refused with a plain message. |
+| TC-DSP-02 | Email reminder | Dealer has an email on the Customer. Run the job for a slip that is due. | An email is queued (Email Queue) with one "Tell us now" button; the slip shows Last Reminder Sent. |
+| TC-DSP-03 | Switching a channel off | Untick Remind by Email, run again for a new due slip; then tick it and untick WhatsApp. | Only the ticked channel is used. Both unticked: nothing sent and the slip is not marked as reminded. |
+| TC-DSP-04 | Dealer without email | Clear the dealer's email and run the job. | The WhatsApp reminder is still written; no email; no error. |
+| TC-DSP-05 | Answer by email | Open the button's link in a browser, press "Removed". | A thank-you page. A Sample Display Reconciliation is created (Responded Via Email, Action Pullback) and the slip becomes Removed. |
+| TC-DSP-06 | Opening the link is not an answer | Open the link and close the page. | Nothing is recorded; opening it again still shows the three buttons. |
+| TC-DSP-07 | Link used twice, or altered | Press a button, go back and press another. Change one letter of the link's signature. | The second press says the answer is already recorded and adds nothing; the altered link shows "Link not valid". |
+| TC-DSP-08 | Old link | After the next reminder is sent, open the previous reminder's link. | "Link out of date". |
+| TC-DSP-09 | Answer by WhatsApp | Dealer replies `REMOVED`, `Still displayed` or `Loose / not shown` after a reminder. | The reconciliation is recorded (Responded Via WhatsApp) and the dealer gets a thank-you that names the item. |
+| TC-DSP-10 | Other messages | After a reminder, the dealer writes `I removed the old one, send 20 boxes of CRM-20`. With no reminder pending, the dealer writes `REMOVED`. | Both are handled as any ordinary message; nothing is recorded. |
+| TC-DSP-11 | Several displays waiting | Two displays reminded, dealer replies `REMOVED`. | The most recently reminded one is recorded; the thank-you names it and says one more is waiting. |
+| TC-DSP-12 | Photo when issuing | In the staff app, Sample Requests > open an Approved request > Issue sample > choose a photo > Issue. | Issued; the Display Placements tab shows "View photo" for it. A file that is not a picture, or over 10 MB, is refused with a clear message. |
+| TC-DSP-13 | Photo later | Display Placements > open a slip > Add photo (or Replace photo). | The photo is saved and shown. |
+
+| TC-DSP-14 | Reconciliation tab | Staff app > Samples & Display > Reconciliation. | Three lists: Waiting for an answer, Put-up list, Answers on record. |
+| TC-DSP-15 | Waiting for an answer | Run the reminder job for a due display; do not answer. Then answer it. | While unanswered it is listed with the days waiting and the dealer's phone and email; once answered it leaves the list. |
+| TC-DSP-16 | Answers on record | Answer one display by email, one by WhatsApp, one as staff (Log reconciliation). Use the filter buttons. | Each appears with its source (Email, WhatsApp, or the staff member's name); the filters show only that answer; Load more shows the next 20. A placement's own page lists its answers too. |
+| TC-DSP-17 | Put-up list | Mark a display Removed (dealer answer), another "Put-up Replacement", pull a third back. | All three are listed with the reason and up to 5 newer designs of the same series the dealer is not already showing (the mapped alternative first). A design the dealer already shows is not suggested. |
+| TC-DSP-18 | Replaced | Issue a sample of another design of that series to the same dealer. | That row leaves the put-up list. |
+| TC-DSP-19 | Staff are told | A dealer answers Removed or Loose / not shown (email or WhatsApp). | Sales, Warehouse and Management get a notification naming the dealer, item and answer. "Still displayed", and answers staff enter themselves, send none. |
+| TC-DSP-20 | Who may look | Open the same three lists as a user with none of the Sales, Warehouse or Management roles. | Refused. |
+
+Not covered here: the WhatsApp reminder reaching the dealer's phone. It is only written to the WhatsApp thread in ERP until a Meta-approved message template exists.
