@@ -482,7 +482,12 @@ def _maybe_auto_reply(dealer: str, text: str):
 
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
-	docstring."""
+	docstring.
+
+	Item resolution tries resolve_item_mention (the dealer's own private code)
+	first, then falls back to resolve_item_by_name's "matched" status only
+	(a confident single hit by code-substring or fuzzy name match) -- see the
+	call site's own comment for why only that one status is trusted here."""
 	from dms_erp.catalog.display_monitoring import handle_whatsapp_reply
 
 	# An answer to a display reminder is nothing else, so it is taken first.
@@ -491,7 +496,7 @@ def _maybe_auto_reply(dealer: str, text: str):
 	if _maybe_follow_up_reply(dealer, text):
 		return
 
-	from dms_erp.catalog.api import resolve_item_mention
+	from dms_erp.catalog.api import resolve_item_by_name, resolve_item_mention
 	from dms_erp.sales.inquiry_api import _create_inquiry
 	from dms_erp.warehouse.utils import total_stock_for_item
 
@@ -504,7 +509,19 @@ def _maybe_auto_reply(dealer: str, text: str):
 
 	item = resolve_item_mention(dealer, mention)
 	if not item:
-		return
+		# Not every dealer remembers/uses their own private code -- "do you have
+		# <full item name>?" is at least as common. resolve_item_by_name's own
+		# docstring says it's deliberately NOT meant for this free-text LLM path
+		# in general (item_mention is an LLM's own guess at a phrase inside an
+		# unprompted sentence, and layering a fuzzy name match on top of that
+		# risks compounding two guesses into a confident wrong answer) -- so only
+		# its "matched" status (a single, confident hit) is ever used here;
+		# "ambiguous"/"none" still means "don't guess, leave it for a human",
+		# same as every other early return in this function.
+		result = resolve_item_by_name(dealer, mention)
+		if result["status"] != "matched":
+			return
+		item = result["item"]
 
 	try:
 		inquiry = _create_inquiry(dealer=dealer, item=item["id"], qty=1, source="WhatsApp")

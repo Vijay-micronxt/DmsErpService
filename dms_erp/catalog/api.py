@@ -1161,12 +1161,17 @@ def resolve_item_by_name(dealer: str, text: str) -> dict:
 	   Every plausible name is ranked (not just the single best), so a close runner-up
 	   is never silently thrown away -- see _CONFIDENT_MATCH_RATIO/_AMBIGUOUS_MATCH_GAP.
 
-	Deliberately NOT used by the free-text LLM path (comms/api.py's _maybe_auto_reply):
-	there, item_mention is an arbitrary phrase pulled out of a longer, unprompted
-	sentence, where either strategy above risks confidently resolving to the wrong
-	item. Here the dealer's entire reply is a single, deliberate answer to a single
-	question, so a close match is worth ranking at all -- though per BRD C.2.1, still
-	not worth guessing on when it isn't close enough.
+	comms/api.py's _maybe_auto_reply (the free-text LLM path) only trusts this
+	function's "matched" status, as a fallback once resolve_item_mention's exact
+	private-code match has failed -- never "ambiguous"/its ranked candidates,
+	since there's no dealer turn to ask them to confirm/retype against (unlike
+	the menu-driven flow.get_item_info below, which can). There, item_mention is
+	an arbitrary phrase pulled out of a longer, unprompted sentence, so even a
+	single "matched" hit already carries one LLM guess underneath it; stacking
+	ambiguous-candidate guessing on top of that would be guessing twice. Here in
+	get_item_info, the dealer's entire reply is a single, deliberate answer to a
+	single question, so a close match is worth ranking at all -- though per BRD
+	C.2.1, still not worth guessing on when it isn't close enough.
 
 	Returns one of three shapes, discriminated by "status":
 	  {"status": "matched", "item": {...}}          -- confident enough to answer directly.

@@ -431,16 +431,74 @@ class TestCommsAutoReply(FrappeTestCase):
 
 		mock_create_inquiry.assert_not_called()
 
+	@patch("dms_erp.catalog.api.resolve_item_by_name")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.comms.api.classify_message")
-	def test_does_nothing_when_the_item_mention_does_not_resolve(self, mock_classify, mock_create_inquiry, mock_resolve):
+	def test_does_nothing_when_neither_code_nor_name_resolves(
+		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name
+	):
 		mock_classify.return_value = {"intent": "availability_check", "item_mention": "NO-SUCH-CODE"}
 		mock_resolve.return_value = None
+		mock_resolve_by_name.return_value = {"status": "none"}
 
 		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="NO-SUCH-CODE available?")
 
 		mock_create_inquiry.assert_not_called()
+
+	@patch("dms_erp.catalog.api.resolve_item_by_name")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_does_nothing_when_the_name_match_is_ambiguous(
+		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name
+	):
+		# BRD C.2.1 -- a mismatch or multiple candidates means "ask the dealer to
+		# confirm", never "guess the first one". There's no dealer turn to ask
+		# that here, so this just stays unanswered for a human, same as "none".
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "Royal"}
+		mock_resolve.return_value = None
+		mock_resolve_by_name.return_value = {
+			"status": "ambiguous",
+			"candidates": [{"id": "ROYAL-GLOSSY", "name": "Royal Glossy"}, {"id": "ROYAL-MATT", "name": "Royal Matt"}],
+			"total": 2,
+		}
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="Royal available?")
+
+		mock_create_inquiry.assert_not_called()
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.catalog.api.resolve_item_by_name")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_falls_back_to_a_confident_name_match_when_no_dealer_code_matches(
+		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name, mock_stock, mock_send_text
+	):
+		# "do you have <full item name>?" -- a dealer asking by name, not by
+		# their own private code, is at least as common in practice.
+		mock_classify.return_value = {
+			"intent": "availability_check",
+			"item_mention": "SVV Matt Lux Diamond Sky 600x1200 GVT",
+		}
+		mock_resolve.return_value = None
+		mock_resolve_by_name.return_value = {
+			"status": "matched",
+			"item": {"id": "GVT-6013", "name": "SVV Matt Lux Diamond Sky 600x1200 GVT 03 Pcs"},
+		}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+
+		comms_api.webhook_inbound_message(
+			secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="do you have SVV Matt Lux Diamond Sky 600x1200 GVT ?"
+		)
+
+		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=1, source="WhatsApp")
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("SVV Matt Lux Diamond Sky 600x1200 GVT 03 Pcs", reply["text"])
 
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
