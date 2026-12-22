@@ -29,6 +29,16 @@ back to the old log-only behavior, still logged as `Failed`) via **WhatsApp
 Settings → Send the Availability/Price Auto-Reply on WhatsApp**, on by
 default.
 
+Item resolution tries `catalog.api.resolve_item_mention` first (the dealer's
+own private code), then falls back to `resolve_item_by_name`'s `"matched"`
+status only (a confident single hit by code-substring or fuzzy name match) —
+"do you have `<full item name>`?" is at least as common as typing a private
+code. Never its `"ambiguous"` candidates list, though, unlike `flow_api.
+get_item_info`'s own use of the same function: there, a close-but-not-
+confident match can ask the dealer to confirm/retype on their next turn; here
+there's no such turn to ask it on, so ambiguous or no match both just mean
+"leave it for a human," same as every other early return in this path.
+
 A `price_check` reply never includes an actual ₹ number by default — same
 policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price
 depends on order/delivery details that only exist once a quotation is
