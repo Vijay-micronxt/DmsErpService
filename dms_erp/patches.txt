@@ -29,3 +29,4 @@ dms_erp.patches.show_tally_to_erp_by_default
 dms_erp.patches.fill_tile_size_from_size
 dms_erp.patches.clear_field_descriptions
 dms_erp.patches.add_wall_bay_configuration
+dms_erp.patches.move_whatsapp_settings_off_sales_settings

@@ -87,6 +87,72 @@ class TestWhats91(FrappeTestCase):
 			self.assertFalse(whats91.send_otp_template("9900011122", "123456"))
 
 
+class TestWhats91SendTextMessage(FrappeTestCase):
+	"""send_text_message mirrors send_otp_template's own test coverage above --
+	same never-raises contract, just a different whats91 endpoint/payload shape
+	(no template name, since a free-form session message isn't one)."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		frappe.conf.dms_erp_whats91_auth_token = TEST_AUTH_TOKEN
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.conf.pop("dms_erp_whats91_auth_token", None)
+		super().tearDownClass()
+
+	def test_unconfigured_site_returns_false_without_raising(self):
+		frappe.conf.pop("dms_erp_whats91_auth_token", None)
+		try:
+			self.assertFalse(whats91.send_text_message("9900011122", "hello"))
+		finally:
+			frappe.conf.dms_erp_whats91_auth_token = TEST_AUTH_TOKEN
+
+	def test_invalid_phone_returns_false_without_calling_whats91(self):
+		with patch("dms_erp.comms.whats91.requests.post") as mock_post:
+			self.assertFalse(whats91.send_text_message("12345", "hello"))
+			mock_post.assert_not_called()
+
+	def test_sends_the_expected_text_payload_to_the_chat_endpoint(self):
+		with patch("dms_erp.comms.whats91.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(200, {"success": True})
+			result = whats91.send_text_message("9900011122", "WT-3030 is in stock")
+
+		self.assertTrue(result)
+		mock_post.assert_called_once()
+		args, kwargs = mock_post.call_args
+		self.assertEqual(args[0], whats91.WHATS91_CHAT_URL)
+		self.assertEqual(
+			kwargs["json"],
+			{"authToken": TEST_AUTH_TOKEN, "receiverId": "919900011122", "messageText": "WT-3030 is in stock"},
+		)
+
+	def test_strips_a_leading_91_country_code_before_re_adding_it(self):
+		with patch("dms_erp.comms.whats91.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(200, {"success": True})
+			whats91.send_text_message("919900011122", "hello")
+
+		_args, kwargs = mock_post.call_args
+		self.assertEqual(kwargs["json"]["receiverId"], "919900011122")
+
+	def test_whats91_reported_failure_returns_false(self):
+		with patch("dms_erp.comms.whats91.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(200, {"success": False, "error": "unknown receiver"})
+			self.assertFalse(whats91.send_text_message("9900011122", "hello"))
+
+	def test_non_200_http_status_returns_false(self):
+		with patch("dms_erp.comms.whats91.requests.post") as mock_post:
+			mock_post.return_value = _FakeResponse(500, text="Internal Server Error")
+			self.assertFalse(whats91.send_text_message("9900011122", "hello"))
+
+	def test_network_error_returns_false_without_raising(self):
+		import requests
+
+		with patch("dms_erp.comms.whats91.requests.post", side_effect=requests.ConnectionError("boom")):
+			self.assertFalse(whats91.send_text_message("9900011122", "hello"))
+
+
 TEST_WEBHOOK_TOKEN = "unit-test-w91-webhook-token"
 TEST_WEBHOOK_SECRET = "unit-test-webhook-secret"
 

@@ -111,3 +111,71 @@ class TestClassifyMessage(FrappeTestCase):
 		)
 
 		self.assertIsNone(intent.classify_message("hi"))
+
+
+class TestParseAffirmationResponse(FrappeTestCase):
+	def test_parses_yes(self):
+		self.assertEqual(intent._parse_affirmation_response('{"answer": "yes"}'), "yes")
+
+	def test_parses_no(self):
+		self.assertEqual(intent._parse_affirmation_response('{"answer": "no"}'), "no")
+
+	def test_unclear_becomes_none(self):
+		self.assertIsNone(intent._parse_affirmation_response('{"answer": "unclear"}'))
+
+	def test_rejects_invalid_json(self):
+		self.assertIsNone(intent._parse_affirmation_response("not json at all"))
+
+	def test_rejects_an_unknown_answer(self):
+		self.assertIsNone(intent._parse_affirmation_response('{"answer": "maybe"}'))
+
+
+class TestClassifyAffirmation(FrappeTestCase):
+	"""Mirrors TestClassifyMessage's own coverage -- same provider dispatch
+	(_call_llm), same never-raises contract, just a different system prompt and
+	expected JSON shape."""
+
+	def tearDown(self):
+		for key in ("dms_erp_llm_provider", "dms_erp_anthropic_api_key", "dms_erp_gemini_api_key"):
+			frappe.conf.pop(key, None)
+
+	def test_returns_none_when_no_provider_configured(self):
+		self.assertIsNone(intent.classify_affirmation("yes"))
+
+	def test_returns_none_for_blank_text(self):
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		self.assertIsNone(intent.classify_affirmation(""))
+
+	@patch("dms_erp.comms.intent.requests.post")
+	def test_recognizes_a_non_literal_affirmative_via_anthropic(self, mock_post):
+		# The whole point of using the LLM here instead of a word list --
+		# "proceed" is nowhere close to a literal "yes".
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		mock_post.return_value = MagicMock(
+			status_code=200,
+			json=lambda: {"content": [{"type": "text", "text": '{"answer": "yes"}'}]},
+		)
+
+		self.assertEqual(intent.classify_affirmation("proceed"), "yes")
+		self.assertEqual(mock_post.call_args[1]["json"]["system"], intent._AFFIRMATION_SYSTEM_PROMPT)
+
+	@patch("dms_erp.comms.intent.requests.post")
+	def test_recognizes_a_hindi_negative_via_gemini(self, mock_post):
+		frappe.conf.dms_erp_llm_provider = "gemini"
+		frappe.conf.dms_erp_gemini_api_key = "test-key"
+		mock_post.return_value = MagicMock(
+			status_code=200,
+			json=lambda: {"candidates": [{"content": {"parts": [{"text": '{"answer": "no"}'}]}}]},
+		)
+
+		self.assertEqual(intent.classify_affirmation("nahi chahiye"), "no")
+
+	@patch("dms_erp.comms.intent.requests.post")
+	def test_returns_none_on_network_error_never_raises(self, mock_post):
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		mock_post.side_effect = requests.ConnectionError("boom")
+
+		self.assertIsNone(intent.classify_affirmation("yes"))

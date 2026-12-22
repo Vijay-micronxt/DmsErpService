@@ -1,17 +1,30 @@
-"""LLM-based intent classification for inbound WhatsApp messages — deliberately not a
+"""LLM-based classification for inbound WhatsApp messages — deliberately not a
 hand-maintained keyword dictionary. Dealer messages are free-form and often Hinglish/
 transliterated ("stock hai kya", "milega kya", "available h?"), and no fixed keyword
 list keeps up with real phrasing; an LLM classification call generalizes across
 phrasing the way a dictionary never can.
 
-This module's only job is turning free text into a small structured intent + the raw
-substring the message seems to name — it never itself answers "is it in stock" or
-"what's the price". That always stays a deterministic DB lookup in comms.api's
-auto-reply path (catalog.api.resolve_item_mention + warehouse.utils.
-total_stock_for_item), the same way sales.inquiry_api._create_inquiry derives status
-from real on-hand qty rather than guessing. A classification mistake here means "the
-bot didn't understand" (the message is left inbound-unreplied for a human), never
-"the bot told a dealer something confidently wrong" — see _parse_intent_response's
+Two classifiers share the same provider dispatch (_call_llm/_call_anthropic/
+_call_gemini) and never-raises contract, only their system prompt and expected JSON
+shape differ:
+
+  classify_message      -- the main one: free text -> intent + a raw item mention.
+                            comms.api._maybe_auto_reply's own entry point.
+  classify_affirmation  -- a short reply to our own last message -> yes/no/unclear.
+                            comms.api._maybe_follow_up_reply's entry point, for a
+                            bare "yes"/"proceed"/"haan"/etc. reply to our out-of-
+                            stock "check alternatives" offer -- same reasoning as
+                            classify_message's own: no hardcoded word list keeps up
+                            with how dealers actually answer.
+
+Neither classifier answers "is it in stock" or "what's the price" itself, and
+classify_affirmation doesn't decide what an alternative item even is -- that always
+stays a deterministic DB lookup in comms.api's own auto-reply path (catalog.api.
+resolve_item_mention/_get_alt_item + warehouse.utils.total_stock_for_item), the same
+way sales.inquiry_api._create_inquiry derives status from real on-hand qty rather
+than guessing. A classification mistake here means "the bot didn't understand" (the
+message is left inbound-unreplied for a human), never "the bot told a dealer
+something confidently wrong" — see _parse_intent_response/_parse_affirmation_response's
 strict validation, which refuses anything that doesn't match the expected shape
 rather than trying to salvage a partial/malformed response.
 
@@ -87,7 +100,13 @@ def _parse_intent_response(raw_text: str) -> dict | None:
 	return {"intent": intent, "item_mention": item_mention}
 
 
-def _classify_with_anthropic(text: str, api_key: str, model: str) -> dict | None:
+def _call_anthropic(text: str, api_key: str, model: str, system_prompt: str) -> str | None:
+	"""Raw call only -- returns the model's raw text reply, or None for every
+	"can't trust this" case (request error, non-200, unexpected response shape).
+	Parsing that raw text into a structured result is each caller's own job
+	(_parse_intent_response / _parse_affirmation_response) -- shared here because
+	the HTTP mechanics are identical across every classifier in this module, only
+	the system prompt and the expected JSON shape differ."""
 	try:
 		response = requests.post(
 			"https://api.anthropic.com/v1/messages",
@@ -99,57 +118,83 @@ def _classify_with_anthropic(text: str, api_key: str, model: str) -> dict | None
 			json={
 				"model": model,
 				"max_tokens": 200,
-				"system": _SYSTEM_PROMPT,
+				"system": system_prompt,
 				"messages": [{"role": "user", "content": text}],
 			},
 			timeout=_REQUEST_TIMEOUT_SECONDS,
 		)
 	except requests.RequestException as e:
-		frappe.logger().error(f"Anthropic intent classification failed (request error): {e}")
+		frappe.logger().error(f"Anthropic classification failed (request error): {e}")
 		return None
 
 	if response.status_code != 200:
-		frappe.logger().error(f"Anthropic intent classification failed: HTTP {response.status_code} | {response.text[:500]}")
+		frappe.logger().error(f"Anthropic classification failed: HTTP {response.status_code} | {response.text[:500]}")
 		return None
 
 	try:
 		body = response.json()
-		raw_text = next(block["text"] for block in body["content"] if block.get("type") == "text")
+		return next(block["text"] for block in body["content"] if block.get("type") == "text")
 	except (ValueError, KeyError, StopIteration):
-		frappe.logger().error(f"Anthropic intent classification: unexpected response shape | {response.text[:500]}")
+		frappe.logger().error(f"Anthropic classification: unexpected response shape | {response.text[:500]}")
 		return None
 
-	return _parse_intent_response(raw_text)
 
-
-def _classify_with_gemini(text: str, api_key: str, model: str) -> dict | None:
+def _call_gemini(text: str, api_key: str, model: str, system_prompt: str) -> str | None:
+	"""Raw call only -- see _call_anthropic's own docstring for why."""
 	try:
 		response = requests.post(
 			f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
 			headers={"x-goog-api-key": api_key, "content-type": "application/json"},
 			json={
-				"systemInstruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
+				"systemInstruction": {"parts": [{"text": system_prompt}]},
 				"contents": [{"role": "user", "parts": [{"text": text}]}],
 				"generationConfig": {"responseMimeType": "application/json"},
 			},
 			timeout=_REQUEST_TIMEOUT_SECONDS,
 		)
 	except requests.RequestException as e:
-		frappe.logger().error(f"Gemini intent classification failed (request error): {e}")
+		frappe.logger().error(f"Gemini classification failed (request error): {e}")
 		return None
 
 	if response.status_code != 200:
-		frappe.logger().error(f"Gemini intent classification failed: HTTP {response.status_code} | {response.text[:500]}")
+		frappe.logger().error(f"Gemini classification failed: HTTP {response.status_code} | {response.text[:500]}")
 		return None
 
 	try:
 		body = response.json()
-		raw_text = body["candidates"][0]["content"]["parts"][0]["text"]
+		return body["candidates"][0]["content"]["parts"][0]["text"]
 	except (ValueError, KeyError, IndexError):
-		frappe.logger().error(f"Gemini intent classification: unexpected response shape | {response.text[:500]}")
+		frappe.logger().error(f"Gemini classification: unexpected response shape | {response.text[:500]}")
 		return None
 
-	return _parse_intent_response(raw_text)
+
+def _call_llm(text: str, system_prompt: str) -> str | None:
+	"""Shared provider dispatch for every LLM-based classifier in this module --
+	same config keys, same never-raises contract, whatever the system prompt.
+	Returns the model's raw text, or None for every "can't trust this" case
+	(provider not configured, unreachable, bad response shape)."""
+	provider = frappe.conf.get("dms_erp_llm_provider")
+
+	if provider == "anthropic":
+		api_key = frappe.conf.get("dms_erp_anthropic_api_key")
+		if not api_key:
+			frappe.logger().warning("dms_erp_llm_provider is 'anthropic' but dms_erp_anthropic_api_key is not configured.")
+			return None
+		model = frappe.conf.get("dms_erp_anthropic_model") or "claude-haiku-4-5"
+		return _call_anthropic(text, api_key, model, system_prompt)
+
+	if provider == "gemini":
+		api_key = frappe.conf.get("dms_erp_gemini_api_key")
+		if not api_key:
+			frappe.logger().warning("dms_erp_llm_provider is 'gemini' but dms_erp_gemini_api_key is not configured.")
+			return None
+		model = frappe.conf.get("dms_erp_gemini_model") or "gemini-2.5-flash"
+		return _call_gemini(text, api_key, model, system_prompt)
+
+	# Not configured at all -- every inbound message just waits for a human, same as
+	# before this module existed. Not an error: a site with no LLM key set is a
+	# perfectly valid, deliberate configuration.
+	return None
 
 
 def classify_message(text: str) -> dict | None:
@@ -159,26 +204,47 @@ def classify_message(text: str) -> dict | None:
 	human", never as "no item mentioned"."""
 	if not text or not text.strip():
 		return None
+	raw_text = _call_llm(text, _SYSTEM_PROMPT)
+	return _parse_intent_response(raw_text) if raw_text is not None else None
 
-	provider = frappe.conf.get("dms_erp_llm_provider")
 
-	if provider == "anthropic":
-		api_key = frappe.conf.get("dms_erp_anthropic_api_key")
-		if not api_key:
-			frappe.logger().warning("dms_erp_llm_provider is 'anthropic' but dms_erp_anthropic_api_key is not configured.")
-			return None
-		model = frappe.conf.get("dms_erp_anthropic_model") or "claude-haiku-4-5"
-		return _classify_with_anthropic(text, api_key, model)
+_AFFIRMATION_SYSTEM_PROMPT = (
+	"You read a single short WhatsApp reply from a tile dealer to a distributor's own "
+	"previous message, which ended by asking whether the dealer wants something (e.g. "
+	"checking for an alternative item). Reply with ONLY a JSON object, no other text, "
+	'matching exactly this shape: {"answer": "yes" | "no" | "unclear"}. "yes" covers any '
+	'clear affirmative in any language or transliteration (e.g. "yes", "ok", "sure", '
+	'"proceed", "go ahead", "haan", "theek hai", "sahi hai"). "no" covers any clear '
+	'negative ("no", "nahi", "mat karo", "rehne do"). Use "unclear" for anything else '
+	"(a new, unrelated question, a greeting, something ambiguous) -- when in doubt, prefer "
+	'"unclear" rather than guessing. Only ever return the JSON object, nothing else.'
+)
 
-	if provider == "gemini":
-		api_key = frappe.conf.get("dms_erp_gemini_api_key")
-		if not api_key:
-			frappe.logger().warning("dms_erp_llm_provider is 'gemini' but dms_erp_gemini_api_key is not configured.")
-			return None
-		model = frappe.conf.get("dms_erp_gemini_model") or "gemini-2.5-flash"
-		return _classify_with_gemini(text, api_key, model)
 
-	# Not configured at all -- every inbound message just waits for a human, same as
-	# before this module existed. Not an error: a site with no LLM key set is a
-	# perfectly valid, deliberate configuration.
-	return None
+def _parse_affirmation_response(raw_text: str) -> str | None:
+	try:
+		parsed = json.loads((raw_text or "").strip())
+	except ValueError:
+		return None
+	if not isinstance(parsed, dict):
+		return None
+	answer = parsed.get("answer")
+	return answer if answer in ("yes", "no") else None
+
+
+def classify_affirmation(text: str) -> str | None:
+	"""Classifies a short reply to our own last message as affirmative, negative,
+	or neither -- used by comms.api._maybe_follow_up_reply to understand a
+	dealer's "yes"/"proceed"/"haan"/"theek hai"/etc. reply to our out-of-stock
+	"check alternatives" offer. Deliberately not a hardcoded word list: dealers
+	reply in English, Hindi, Hinglish, and with words far beyond a plain
+	yes/no -- "proceed", "go ahead", "sahi hai" -- a fixed list can never keep
+	up, the same reasoning this module's own docstring already gives for not
+	using a keyword dictionary for the main intent classification either.
+	Returns "yes"/"no"/None (never raises) -- None covers "not configured",
+	"unreachable", "doesn't parse", and a genuine "unclear" answer alike, since
+	a caller must treat all of those as "don't guess" the same way."""
+	if not text or not text.strip():
+		return None
+	raw_text = _call_llm(text, _AFFIRMATION_SYSTEM_PROMPT)
+	return _parse_affirmation_response(raw_text) if raw_text is not None else None

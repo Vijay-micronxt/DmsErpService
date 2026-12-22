@@ -18,6 +18,54 @@ middleware to post inbound messages and real delivery receipts back. There's no
 fake "Delivered after 1.2s" timeout like the frontend's UI-only simulation — a
 real status progression can only come from the actual transport layer.
 
+One exception: `_maybe_auto_reply`'s availability/price reply (the only path
+that's always a direct, immediate reply to a dealer's own just-received inbound
+message, so it's always inside WhatsApp's free-form session window) now sends
+for real via `whats91.send_text_message`, logging `Sent`/`Failed` based on the
+actual outcome. Every other caller of `_send_message` — staff-triggered sends,
+and the rest of the bot engine in `flow_api.py` — is still log-only, waiting on
+the middleware above. A site can turn that one real send back off (falling
+back to the old log-only behavior, still logged as `Failed`) via **WhatsApp
+Settings → Send the Availability/Price Auto-Reply on WhatsApp**, on by
+default.
+
+A `price_check` reply never includes an actual ₹ number by default — same
+policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price
+depends on order/delivery details that only exist once a quotation is
+prepared). **WhatsApp Settings → Include a Real Price in the Price
+Auto-Reply** (off by default) is a deliberate, per-site, opt-in departure from
+that policy for this one LLM-driven path specifically — `flow_api.py`'s own
+behavior is untouched either way. On, an in-stock `price_check` reply
+includes the dealer's own tiered/approved rate (`pricing.api.
+get_price_for_dealer`, the same function `quotation_api`/`dealer_catalog_api`
+already use) when one is published; otherwise it falls back to the same
+acknowledgment-only wording as off.
+
+A dealer's own "yes"/"proceed"/"haan"/"theek hai" reply to our out-of-stock
+offer ("...let us know if you'd like us to check alternatives.") is
+recognized and answered by `_maybe_follow_up_reply`, checked first, before
+any of the above — `intent.classify_affirmation` (not a fixed word list, for
+the same reason `classify_message` isn't one) classifies the reply, but only
+once a cheap, deterministic check already confirms the immediately-preceding
+message was that exact offer. "Yes" gets a real alternative item when one
+exists (reusing `flow_api._alt_item_suggestion`/`catalog.api._get_alt_item`
+as-is); "no" just gets a short acknowledgment. A reply to anything else — an
+in-stock offer, an older message with something else in between — is left
+alone, not guessed at; this is strict ping-pong (one inbound triggers at most
+one outbound), so "the previous message" and "our last offer" are the same
+thing here.
+
+**WhatsApp Settings** (`doctype/whatsapp_settings`, Single) replaces the old
+home for the auto-reply toggle (it used to live on `DMS Sales Settings`,
+unrelated to everything else there) and also shows live status underneath:
+which `site_config.json` keys are actually set (whats91 token, OTP template,
+webhook secret/token, LLM provider+key — presence only, never the values
+themselves) and what each feature is doing right now (dealer identification,
+dealer-specific availability, dealer-specific price, plus forward-looking
+"Planned" rows for logistics/delivery status). `comms/whatsapp_settings.py`
+computes that status; the doctype's own `.js` renders it, same split
+`warehouse/tally_settings.py` uses for Tally Sync Settings' dashboard.
+
 The webhook endpoints are `allow_guest` (no staff JWT — middleware isn't a
 logged-in user) but gated behind a shared secret in `site_config.json`
 (`dms_erp_whatsapp_webhook_secret`), the same pattern as Phase 0's JWT signing
@@ -25,6 +73,12 @@ keys. That's a placeholder, not the real auth scheme — swap it for whatever th
 actual middleware integration ends up using (Meta's verify-token handshake, an
 HMAC signature, an IP allowlist) once that's built; leaving these endpoints open
 to any anonymous caller wasn't an option.
+
+`webhook_inbound_message`'s own sender check is separate from that secret: a
+`phone` that doesn't resolve to a known dealer is silently ignored (no record,
+no error), not rejected. The WhatsApp number behind this webhook isn't
+exclusive to dms_erp — a shared test number has carried another project's
+traffic too — so an unrecognized sender is routine, not a problem to raise.
 
 Message templates are a static list (`utils.py`), same as the frontend — not a
 doctype, since nothing here needs them editable without a deploy yet.

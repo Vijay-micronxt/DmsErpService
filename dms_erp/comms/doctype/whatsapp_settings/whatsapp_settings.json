@@ -1,0 +1,72 @@
+{
+ "actions": [],
+ "creation": "2026-12-21 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "whatsapp_auto_reply_send_enabled",
+  "whatsapp_price_reply_enabled",
+  "status_section",
+  "status_html"
+ ],
+ "fields": [
+  {
+   "default": "1",
+   "fieldname": "whatsapp_auto_reply_send_enabled",
+   "fieldtype": "Check",
+   "label": "Send the Availability/Price Auto-Reply on WhatsApp",
+   "description": "When ticked, a dealer's availability/price question gets a real WhatsApp message back (via whats91), not just a logged reply. Unticking it keeps the inquiry/reply logic unchanged but stops the real send -- the reply is still logged, marked Failed, same as whats91 itself being unreachable."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_price_reply_enabled",
+   "fieldtype": "Check",
+   "label": "Include a Real Price in the Price Auto-Reply",
+   "description": "Off by default: Pacific's own WhatsApp bot (the numbered-menu one) deliberately never shows a price over WhatsApp (price depends on order/delivery details that only exist once a quotation is prepared) -- this keeps that same policy for the availability/price auto-reply above. Ticking it is a deliberate, per-site departure from that policy: a price question that resolves to an in-stock item gets the dealer's own real rate instead of just an acknowledgement."
+  },
+  {
+   "fieldname": "status_section",
+   "fieldtype": "Section Break",
+   "label": "Status"
+  },
+  {
+   "fieldname": "status_html",
+   "fieldtype": "HTML",
+   "label": "Status"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-21 17:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Comms",
+ "name": "WhatsApp Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "DMS Management",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

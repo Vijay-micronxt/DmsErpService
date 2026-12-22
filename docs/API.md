@@ -1860,7 +1860,8 @@ _No parameters._
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `secret` | string | required |  |
-| `dealer` | string | required |  |
+| `dealer` | string | one of dealer/phone required | Customer id, if the caller already resolved it |
+| `phone` | string | one of dealer/phone required | raw sender number; resolved to a dealer the same way as OTP login |
 | `text` | string | required |  |
 | `related_type` | string | default "General" |  |
 | `related_reference` | string | optional |  |
@@ -1871,6 +1872,8 @@ _No parameters._
 ```json
 (same shape as one list_messages row, direction "Inbound")
 ```
+
+A `phone` that doesn't resolve to a known dealer returns `null` silently — no record, no error — since this webhook's WhatsApp number isn't exclusive to dms_erp.
 
 
 #### POST `dms_erp.comms.api.webhook_status_update` · `guest` (no Bearer token required)

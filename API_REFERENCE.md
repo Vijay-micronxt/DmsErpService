@@ -704,6 +704,7 @@ POST /api/method/dms_erp.comms.api.webhook_inbound_message
 ```json
 { "message": { "id": "n5phhrpr9e", "direction": "Inbound", "status": "Delivered" } }
 ```
+Called with `phone` instead of `dealer` (the usual case — middleware rarely knows the dealer id) and that phone doesn't resolve to a known dealer: `{ "message": null }`, no record, no error — this webhook's WhatsApp number isn't exclusive to dms_erp.
 
 **`webhook_status_update`** — POST, `allow_guest` — ✅
 ```json
