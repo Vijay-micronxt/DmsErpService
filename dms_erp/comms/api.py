@@ -371,21 +371,26 @@ def _whatsapp_price_reply_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled")))
 
 
-# Must match the out-of-stock reply's own wording below -- this is our own
-# generated text, never dealer input, so string-matching it here is safe.
-_OUT_OF_STOCK_OFFER_MARKER = "check alternatives"
+# Must match BOTH out-of-stock reply variants below -- with or without the
+# "check alternatives" invitation (that part is conditional on an alternative
+# actually being mapped) -- a dealer can ask for an alternative on their own
+# initiative even when we never invited it. This is our own generated text,
+# never dealer input, so string-matching it here is safe.
+_OUT_OF_STOCK_MARKER = "is currently out of stock"
 
 
 def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 	"""Handles a dealer's reply to our own immediately-preceding out-of-stock
-	"check alternatives" offer -- "yes"/"proceed"/"haan"/"theek hai"/etc., never
-	a fixed word list (see comms.intent.classify_affirmation's own docstring for
-	why: dealers answer in far more ways than a plain yes/no, in English, Hindi
-	and Hinglish, the same problem classify_message already solves for the main
-	intent). True when handled (the caller must not also run the normal
-	classify-and-reply path on the same message); False otherwise -- most
-	inbound messages aren't a reply to anything and must reach that path
-	unaffected.
+	reply -- an explicit agreement to our own "check alternatives" invitation
+	when we made one ("yes"/"proceed"/"haan"/"theek hai"/etc.), or the dealer
+	asking for one unprompted in their own words ("any other alternate
+	items?", "kuch aur option hai kya") -- never a fixed word list (see
+	comms.intent.classify_affirmation's own docstring for why: dealers answer
+	in far more ways than a plain yes/no, in English, Hindi and Hinglish, the
+	same problem classify_message already solves for the main intent). True
+	when handled (the caller must not also run the normal classify-and-reply
+	path on the same message); False otherwise -- most inbound messages
+	aren't a reply to anything and must reach that path unaffected.
 
 	Checks the previous message (cheap, deterministic, no LLM call) before ever
 	calling classify_affirmation -- most messages aren't following an
@@ -400,7 +405,7 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 	if len(thread) < 2:
 		return False
 	previous = thread[-2]
-	if previous["direction"] != "Outbound" or _OUT_OF_STOCK_OFFER_MARKER not in previous["text"]:
+	if previous["direction"] != "Outbound" or _OUT_OF_STOCK_MARKER not in previous["text"]:
 		return False
 	if previous["relatedType"] != "Inquiry" or not previous["relatedRef"]:
 		return False
@@ -529,8 +534,10 @@ def _maybe_auto_reply(dealer: str, text: str):
 				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
 	elif item.get("altItemId"):
 		# Only invite the question when there's actually a mapped alternative to
-		# answer it with -- _maybe_follow_up_reply's own _OUT_OF_STOCK_OFFER_MARKER
-		# match depends on this phrase only appearing when it's a real offer.
+		# answer it with. A dealer can still ask for one unprompted even without
+		# this invitation -- _maybe_follow_up_reply's own _OUT_OF_STOCK_MARKER
+		# matches either reply, since both share the "is currently out of stock"
+		# wording.
 		reply = _(
 			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
 		).format(item["name"])

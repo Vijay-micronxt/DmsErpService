@@ -503,6 +503,46 @@ class TestCommsFollowUpReply(FrappeTestCase):
 		)
 		return inquiry
 
+	def _give_an_out_of_stock_offer_without_invitation(self):
+		"""Same as above, but the shorter reply _maybe_auto_reply sends when no
+		alternative is mapped at all -- a dealer can still ask for one
+		unprompted, and that must still be recognized as a follow-up."""
+		from dms_erp.sales.inquiry_api import _create_inquiry
+
+		inquiry = _create_inquiry(dealer=self.dealer, item=self.item_code, qty=1, source="WhatsApp")
+		comms_api._send_message(
+			self.dealer,
+			"Nordic Oak is currently out of stock. We'll notify you as soon as it's back.",
+			related_type="Inquiry",
+			related_reference=inquiry["id"],
+		)
+		return inquiry
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
+	@patch("dms_erp.catalog.api._get_alt_item")
+	@patch("dms_erp.comms.api.classify_affirmation")
+	def test_asking_for_an_alternative_unprompted_still_gets_a_real_answer(
+		self, mock_affirmation, mock_get_alt, mock_alt_suggestion, mock_send_text
+	):
+		# No "check alternatives" invitation was ever made (no alt was mapped
+		# at the time), but a real one exists by the time the dealer asks on
+		# their own -- classify_affirmation is what decides this counts as
+		# "yes" (see its own docstring), not any wording we sent.
+		self._give_an_out_of_stock_offer_without_invitation()
+		mock_affirmation.return_value = "yes"
+		mock_get_alt.return_value = "ALT-CODE"
+		mock_alt_suggestion.return_value = "Nordic Ash (ALT-CODE)"
+		mock_send_text.return_value = True
+
+		comms_api.webhook_inbound_message(
+			secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="any other alternate items?"
+		)
+
+		mock_affirmation.assert_called_once_with("any other alternate items?")
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("Nordic Ash (ALT-CODE)", reply["text"])
+
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
 	@patch("dms_erp.catalog.api._get_alt_item")
