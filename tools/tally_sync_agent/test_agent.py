@@ -428,6 +428,45 @@ def _settings(**over):
 	return base
 
 
+class TestErpRetry(unittest.TestCase):
+	"""A worker that answers 403 "not whitelisted" must not stop a sync: the call never ran, so ask again."""
+
+	def _http_error(self, code):
+		return urllib.error.HTTPError("http://erp/x", code, "err", {}, None)
+
+	def test_a_403_is_retried_until_a_healthy_worker_answers(self):
+		answers = [self._http_error(403), self._http_error(403), {"ok": 1}]
+
+		def once(*a, **k):
+			r = answers.pop(0)
+			if isinstance(r, Exception):
+				raise r
+			return r
+
+		with mock.patch.object(agent, "_erp_call_once", side_effect=once) as call, mock.patch.object(agent.time, "sleep") as sleep:
+			self.assertEqual(agent.erp_call(None, "m"), {"ok": 1})
+		self.assertEqual(call.call_count, 3)
+		self.assertEqual(sleep.call_count, 2)
+
+	def test_a_403_that_never_clears_is_raised_after_the_last_try(self):
+		with mock.patch.object(agent, "_erp_call_once", side_effect=self._http_error(403)) as call, mock.patch.object(agent.time, "sleep"):
+			with self.assertRaises(urllib.error.HTTPError):
+				agent.erp_call(None, "m")
+		self.assertEqual(call.call_count, agent.ERP_RETRIES)
+
+	def test_a_401_is_not_retried(self):
+		with mock.patch.object(agent, "_erp_call_once", side_effect=self._http_error(401)) as call, mock.patch.object(agent.time, "sleep") as sleep:
+			with self.assertRaises(urllib.error.HTTPError):
+				agent.erp_call(None, "m")
+		self.assertEqual(call.call_count, 1)
+		sleep.assert_not_called()
+
+	def test_the_hint_no_longer_blames_the_key_for_a_403(self):
+		self.assertIn("worker", agent.auth_hint(403))
+		self.assertIn("typos", agent.auth_hint(401))
+		self.assertEqual(agent.auth_hint(500), "")
+
+
 class TestService(unittest.TestCase):
 	NOW = DT(2026, 8, 20, 21, 0, 0)
 

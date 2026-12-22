@@ -397,6 +397,47 @@ def bay_occupancy(bay, item_code: str | None = None, configs: list[dict] | None 
 	return {"current": used, "pct": pct, "free": max(0, capacity - used)}
 
 
+def free_in_new_slots(bay, item_code: str | None, occupants: dict, configs: list[dict] | None = None, packing_for=None, batch: str | None = None) -> int:
+	"""Boxes of `item_code` a new lot can go into this bay, counting only what it may really use.
+
+	Different batches and different categories never share a slot or a stack: whatever a slot already holds, only
+	that same lot may be added to it, so a new lot takes the empty slots (plus the unfilled end of its own lot's
+	slot). Free space is therefore not the capacity minus the boxes on hand, which would count the loose end of
+	another lot's slot. `occupants` maps (item, batch) -> boxes on hand in the bay; a batch of None (the stock
+	figures that carry no batch) matches any batch of the same item. A wall strip holds one stack, so another lot
+	there leaves it nothing. A bay with no length or width has no slots to count, so it keeps capacity minus boxes.
+	The result never exceeds that old figure."""
+	import math
+
+	configs = load_configs() if configs is None else configs
+	packing_for = packing_for or item_packing
+
+	def same(key):
+		return key[0] == item_code and (batch is None or key[1] in (None, batch))
+
+	held = {k: b for k, b in occupants.items() if b and b > 0}
+	total = sum(held.values())
+	here = bay_capacity_for_item(bay, item_code, configs, packing_for(item_code) if item_code else None)
+	legacy = max(0, here["capacityBoxes"] - total)
+	if bay.get("custom_bay_type") == "wall":
+		return 0 if any(not same(k) for k in held) else legacy
+	per, slots = here["boxesPerSlot"], here["slots"]
+	if not per or not slots:
+		return legacy
+	slots_used, top_up = 0.0, 0
+	for key, boxes in held.items():
+		theirs = bay_capacity_for_item(bay, key[0], configs, packing_for(key[0]))
+		per_theirs, slots_theirs = theirs["boxesPerSlot"], theirs["slots"]
+		if not per_theirs or not slots_theirs:
+			slots_used += boxes / max(here["capacityBoxes"], 1) * slots
+			continue
+		n = math.ceil(boxes / per_theirs)
+		slots_used += n * slots / slots_theirs
+		if same(key):
+			top_up += n * per_theirs - boxes
+	return int(min(legacy, math.floor(max(0.0, slots - slots_used) + 1e-9) * per + max(0, top_up)))
+
+
 def wall_bay_of(bay) -> dict | None:
 	"""The wall bay that belongs to this main bay, with how much is on it, or None (not a main bay, or none made)."""
 	if bay.get("custom_bay_type") != "main":
@@ -798,13 +839,20 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	# Read once for all bays. Asked bay by bay (and each bay loaded and serialized in full just to rank it),
 	# one item line cost over a thousand queries and several seconds on a site with a few hundred bays.
 	# Categories come from Bin too: the batch-wise lots add up the whole stock ledger, seconds on a migrated site.
-	used, categories = {}, {}
-	for bay_name, group, boxes in frappe.db.sql(
-		"select b.warehouse, i.item_group, b.actual_qty from `tabBin` b join `tabItem` i on i.name = b.item_code"
+	used, categories, occupants = {}, {}, {}
+	for bay_name, group, boxes, item_code in frappe.db.sql(
+		"select b.warehouse, i.item_group, b.actual_qty, b.item_code from `tabBin` b join `tabItem` i on i.name = b.item_code"
 	):
 		used[bay_name] = used.get(bay_name, 0) + float(boxes or 0)
 		if boxes and boxes > 0:
 			categories.setdefault(bay_name, set()).add(group)
+			occupants.setdefault(bay_name, {})[(item_code, None)] = float(boxes)
+	packings = {}
+
+	def packing_for(code):
+		if code not in packings:
+			packings[code] = packing if code == item and packing else item_packing(code)
+		return packings[code]
 	packing = item_packing(item) if item else None
 
 	def score(bay, free):
@@ -813,11 +861,10 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			s += 45
 		if free >= qty:
 			s += 15
-		existing = categories.get(bay.name, set())
-		if existing == {category}:
+		# A bay holding another category is still a candidate: size and free space decide, and a different lot
+		# only ever takes empty slots (see free_in_new_slots). Same category is merely preferred.
+		if categories.get(bay.name, set()) == {category}:
 			s += 10
-		if existing - {category}:
-			s -= 20
 		return max(5, min(99, s))
 
 	configs = load_configs()
@@ -846,14 +893,13 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			if only_series and not is_wall and bay_series(bay.custom_bay_code) not in only_series:
 				continue
 			# A tile kept lying down is not on a stand bay's list of standing sizes, and needn't be.
-			flat_here = lies_down and config and config["applies_to"] == "stand"
+			flat_here = lies_down and _flat_welcome(config)
 			if item and not flat_here and not config_allows(config, dims)[0]:
 				continue
 			# Damaged and claim stock goes to its own bays whatever its size.
 			if kind == "normal" and has_stands and not is_wall and placement.needs_stand(dims, config, settings):
 				continue
-			capacity = bay_capacity_for_item(bay, item, configs, packing)["capacityBoxes"]
-			free = max(0, capacity - used.get(bay.name, 0.0))
+			free = free_in_new_slots(bay, item, occupants.get(bay.name, {}), configs, packing_for)
 			if free <= 0:
 				continue
 			suggestions.append(
@@ -934,7 +980,14 @@ def _large_lot_order(main: list[dict], qty: float) -> list[tuple[dict, str]]:
 	return [(first, first["reason"])] + [(s, "Other main bay") for s in main if s is not first]
 
 
-def validate_allocation(bay_code: str, qty: float, category: str, item: str | None = None) -> list[dict]:
+def _flat_welcome(config: dict | None) -> bool:
+	"""Whether a tile kept lying down skips this bay's size list. A stand bay's list is of the sizes it holds
+	standing, so by default a short tile is no reason to refuse it; a row that ticks Refuse Flat Tiles (the tall
+	bays) takes a short tile only if the size is listed, because a tall bay is for tall tiles."""
+	return bool(config and config["applies_to"] == "stand" and not config.get("refuse_flat_tiles"))
+
+
+def validate_allocation(bay_code: str, qty: float, category: str, item: str | None = None, batch: str | None = None) -> list[dict]:
 	bay = get_bay(bay_code)
 	row = serialize_bay(bay, item)
 	issues = []
@@ -945,7 +998,7 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 		configs = load_configs()
 		config, dims = config_for_bay(bay, configs), tile_dims(item)
 		only_series = series_required(configs, dims, qty)[0]
-		flat_here = config and config["applies_to"] == "stand" and placement.lies_down(dims)
+		flat_here = _flat_welcome(config) and placement.lies_down(dims)
 		allowed, why = (True, None) if flat_here else config_allows(config, dims)
 		if only_series and bay.custom_bay_type in ("main", "buffer") and bay_series(bay.custom_bay_code) not in only_series:
 			# A warning, not an error: an error would stop a receipt while the allowed series has no room.
@@ -958,14 +1011,13 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 
 	if bay.custom_bay_type == "blocked" or bay.custom_bay_status == "blocked":
 		issues.append({"level": "error", "message": f"{row['code']} is blocked — cannot store material."})
-	if qty > row["freeBoxes"]:
-		issues.append({"level": "error", "message": f"Exceeds capacity of {row['code']} — only {row['freeBoxes']} boxes free."})
+	lots = list_stock_lots(bay=bay.name)
+	free = free_in_new_slots(bay, item, {(l["itemCode"], l["batchNumber"]): l["boxes"] for l in lots}, batch=batch) if item else row["freeBoxes"]
+	if qty > free:
+		note = " Another batch or category cannot share a slot, so only empty slots count." if free < row["freeBoxes"] else ""
+		issues.append({"level": "error", "message": f"Exceeds capacity of {row['code']} — only {free} boxes free.{note}"})
 	cats = suitable_categories(bay)
 	if cats and category not in cats:
 		issues.append({"level": "warning", "message": f"{row['code']} is designated for {', '.join(cats)}. Incoming item is {category}."})
-
-	mixed = [l for l in list_stock_lots(bay=bay.name) if l["category"] != category]
-	if mixed:
-		issues.append({"level": "warning", "message": f"{row['code']} already holds {mixed[0]['category']}. Mixing categories in one bay."})
 
 	return issues

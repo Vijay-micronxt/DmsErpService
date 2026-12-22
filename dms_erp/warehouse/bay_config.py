@@ -26,6 +26,8 @@ HEIGHT_TOLERANCE_MM = 25
 MM_PER_INCH = 25.4
 
 # (name, applies_to, bay height mm, highest tile mm, apply by height, extra support, sizes (width, height) mm).
+# The 10 ft 3 in row also refuses flat tiles (see REFUSE_FLAT_DEFAULT): the client said a small tile must not
+# be accepted in a tall bay, so a short tile there is refused unless its size is listed.
 # From the client's stand-bay table. Seeded once on a site that has no configuration; after that they are
 # the client's rows to edit. The buffer sizes are the interlocking tiles the client listed for short tiles and
 # are the part still to be confirmed with them.
@@ -49,6 +51,10 @@ DEFAULT_CONFIGS = [
 # The wall strip. Sizes are left empty, which means any size: the client has not yet said which tiles go there,
 # and refusing everything until they do would be worse than a limit they can tighten from the screen.
 DEFAULT_WALL_CONFIG = ("Wall bay", 8, "A, B")
+
+# Stand rows this tall refuse flat tiles unless told otherwise. Not every stand row: with every bay a stand bay,
+# refusing short tiles in the 7 ft 8 in and 6 ft 4 in rows would leave 200x1200 and the like with no bay at all.
+REFUSE_FLAT_MIN_HEIGHT_MM = 3000
 
 
 # (name, tiles under mm, lots up to boxes, series).
@@ -124,6 +130,7 @@ def create_default_bay_configs():
 				"highest_tile_mm": highest,
 				"match_by_height": by_height,
 				"extra_support": extra,
+				"refuse_flat_tiles": 1 if applies_to == "stand" and not extra and (height or 0) >= REFUSE_FLAT_MIN_HEIGHT_MM else 0,
 				"sizes": [{"width_mm": w, "height_mm": h} for w, h in sizes],
 			}
 		).insert(ignore_permissions=True)
@@ -133,7 +140,7 @@ def load_configs() -> list[dict]:
 	"""Every configuration with its sizes, read once per request by the callers that loop over bays."""
 	rows = frappe.get_all(
 		"Bay Configuration",
-		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "series", "tiles_under_mm", "lot_up_to_boxes", "wall_max_boxes", "notes"],
+		fields=["name", "applies_to", "bay_height_mm", "highest_tile_mm", "match_by_height", "extra_support", "refuse_flat_tiles", "series", "tiles_under_mm", "lot_up_to_boxes", "wall_max_boxes", "notes"],
 		order_by="creation asc",
 	)
 	sizes: dict[str, list] = {}

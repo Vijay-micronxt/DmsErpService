@@ -76,6 +76,24 @@ class TestClaimsApi(FrappeTestCase):
 		self.assertEqual(claim["status"], "Filed")
 		self.assertEqual(frappe.db.get_value("Stock Entry", stock_entry, "custom_claim_ref"), claim["id"])
 
+	def test_claim_without_insurer_takes_the_suppliers_insurance_holder(self):
+		frappe.db.set_value("Supplier", self.supplier, "custom_insurance_holder", "New India Assurance - POL-77")
+		claim = claims_api.file_claim(claim_type="Shortage", supplier=self.supplier, claim_amount=1000)
+
+		self.assertEqual(claim["insurer"], "New India Assurance - POL-77")
+
+	def test_insurer_typed_on_the_claim_wins_over_the_suppliers(self):
+		frappe.db.set_value("Supplier", self.supplier, "custom_insurance_holder", "New India Assurance - POL-77")
+		claim = claims_api.file_claim(claim_type="Shortage", supplier=self.supplier, insurer="HDFC Ergo", claim_amount=1000)
+
+		self.assertEqual(claim["insurer"], "HDFC Ergo")
+
+	def test_claim_stays_blank_when_neither_side_has_an_insurer(self):
+		frappe.db.set_value("Supplier", self.supplier, "custom_insurance_holder", None)
+		claim = claims_api.file_claim(claim_type="Shortage", supplier=self.supplier, claim_amount=500)
+
+		self.assertFalse(claim["insurer"])
+
 	def test_file_claim_rejects_duplicate_for_same_transfer(self):
 		stock_entry = self._make_damage_transfer("CLAIM-BATCH-2")
 		claims_api.file_claim(stock_entry=stock_entry, insurer="HDFC Ergo", claim_amount=1000)

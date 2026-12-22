@@ -28,7 +28,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 
 	const SECTIONS = [
 		{
-			key: "height", title: __("Bays by height"), add: __("Add height"), show_height: true,
+			key: "height", title: __("Bays by height"), add: __("Add height"), show_height: true, show_flat: true,
 			description: __("Plain stand bays. A main bay uses the row for its height (7 ft 8 in, 6 ft 4 in, 10 ft 3 in) unless another is chosen on the bay."),
 			has: (c) => c.appliesTo === "stand" && !c.extraSupport,
 			preset: { appliesTo: "stand", extraSupport: 0, matchByHeight: 1 },
@@ -69,13 +69,14 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 							<button class="btn btn-primary btn-sm" data-add="${section.key}">${esc(section.add)}</button>
 						</div>
 						<table class="table table-bordered" style="background:var(--card-bg)">
-							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}${section.show_wall ? `<th>${__("Boxes held")}</th><th>${__("Series")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
+							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}${section.show_wall ? `<th>${__("Boxes held")}</th><th>${__("Series")}</th>` : ""}${section.show_flat ? `<th>${__("Short tiles")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
 							<tbody>${
 								rows.length
 									? rows
 											.map(
 												(c) => `<tr><td><b>${esc(c.name)}</b></td>${section.show_height ? `<td>${esc(ft_in(c.bayHeightMm))}</td>` : ""}
 												${section.show_wall ? `<td>${esc(c.wallMaxBoxes ?? "—")}</td><td>${esc(c.series)}</td>` : ""}
+												${section.show_flat ? `<td>${c.refuseFlatTiles ? __("Refused") : __("Allowed")}</td>` : ""}
 												<td>${c.highestTileMm ? esc(c.highestTileMm) + " mm" : __("No limit")}</td>
 												<td>${c.sizes.length ? c.sizes.map((s) => `<span class="indicator-pill gray" style="margin:2px">${esc(size_text(s))}</span>`).join("") : `<span class="text-muted">${__("Any size")}</span>`}</td>
 												<td>${esc(c.baysChosen)}</td>
@@ -198,6 +199,9 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 							{ fieldname: "series", fieldtype: "Data", label: __("Series that have a wall bay"), reqd: 1, default: config?.series || "A, B", description: __("For example A, B") },
 						]
 					: []),
+				...(section.show_flat
+					? [{ fieldname: "refuse_flat", fieldtype: "Check", label: __("Refuse short tiles"), default: config ? (config.refuseFlatTiles ? 1 : 0) : 0, description: __("Tick on tall bays: a tile of 4 ft or less is refused unless its size is listed below.") }]
+					: []),
 				{ fieldname: "highest", fieldtype: "Float", label: __("Highest tile (mm)"), default: config?.highestTileMm, description: __("The long side. Empty means no limit.") },
 				{
 					fieldname: "sizes", fieldtype: "Table", label: __("Tile sizes this bay takes (width x height, mm)"), cannot_add_rows: false, in_place_edit: true,
@@ -215,7 +219,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 				if (config) {
 					await frappe.xcall(API + "update_bay_config", {
 						config: config.id,
-						patch: { bayHeightMm: height, highestTileMm: v.highest || null, sizes, ...(section.show_wall ? { wallMaxBoxes: v.wall_boxes, series: v.series } : {}) },
+						patch: { bayHeightMm: height, highestTileMm: v.highest || null, sizes, ...(section.show_wall ? { wallMaxBoxes: v.wall_boxes, series: v.series } : {}), ...(section.show_flat ? { refuseFlatTiles: v.refuse_flat ? 1 : 0 } : {}) },
 					});
 				} else {
 					await frappe.xcall(API + "create_bay_config", {
@@ -227,6 +231,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 						extra_support: section.preset.extraSupport,
 						sizes,
 						...(section.show_wall ? { wall_max_boxes: v.wall_boxes, series: v.series } : {}),
+						...(section.show_flat ? { refuse_flat_tiles: v.refuse_flat ? 1 : 0 } : {}),
 					});
 				}
 				d.hide();

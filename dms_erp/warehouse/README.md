@@ -90,7 +90,18 @@ in this module.
   from the client's stand-bay table: 7 ft 8 in (600x1200, 1200x2400, 1200x1200, up to 2,500 mm), 6 ft 4 in (600x600,
   1200x1800, 300x600, up to 1,900), 10 ft 3 in (six tall sizes, up to 3,300), the 6 ft extra-support bays (398x800,
   800x800, 800x1600; only the bays it is picked on) and one for buffer bays (300x300, 300x600, 400x400 -- still to be
-  confirmed with the client). A main bay finds its configuration from its own pick, else from its height (within
+  confirmed with the client). A stand row can tick Refuse Flat Tiles: a tile of 4 ft or less, normally kept lying
+  down and so exempt from a stand bay's list, is then refused there unless its size is listed. Ticked by default on
+  the 10 ft 3 in row (client report: a 300x1200 tile was accepted into a 10 ft bay with no warning); not on the
+  shorter rows, because with every bay a stand bay refusing short tiles everywhere would leave them no bay at all.
+  Space and categories: a bay designated for another category is still offered (size and free space decide; the
+  designation only ranks), but different batches and categories never share a slot or stack. `utils.free_in_new_slots`
+  counts the free space for a new lot as the empty slots, plus the unfilled end of the same lot's own slot, rather
+  than capacity minus boxes on hand (which counted the loose end of another lot's slot). A wall strip is one stack.
+  A bay with no length or width has no slots, so it keeps the old figure. Suggestions only see stock per item (Bin
+  has no batch), so they count a same-item slot as topped up by the same lot; `validate_allocation` takes the batch
+  and checks it against the batch-wise stock. Transfers still use the old figure.
+  A main bay finds its configuration from its own pick, else from its height (within
   25 mm); a buffer bay from its pick, else the buffer one; a bay with none has no size rule. Allocation reads it
   everywhere: `suggest_bays` leaves out bays that do not list the item's tile size (either way round) or whose
   highest tile it exceeds, `validate_allocation` returns an error for such a bay, and a tile up to the highest tile

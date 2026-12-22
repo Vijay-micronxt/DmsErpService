@@ -11,6 +11,7 @@
   "highest_tile_mm",
   "match_by_height",
   "extra_support",
+  "refuse_flat_tiles",
   "sizes",
   "series",
   "tiles_under_mm",
@@ -59,6 +60,14 @@
    "label": "Apply By Bay Height",
    "depends_on": "eval:doc.applies_to=='stand'",
    "description": "Untick to apply only to the bays it is chosen on by hand."
+  },
+  {
+   "default": "0",
+   "fieldname": "refuse_flat_tiles",
+   "fieldtype": "Check",
+   "label": "Refuse Flat Tiles",
+   "depends_on": "eval:doc.applies_to=='stand'",
+   "description": "Tick so that short tiles (4 ft or less, normally kept lying down) are refused here unless their size is listed below. Use it on tall bays, which are for tall tiles."
   },
   {
    "default": "0",
