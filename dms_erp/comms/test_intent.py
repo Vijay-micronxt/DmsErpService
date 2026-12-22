@@ -112,6 +112,28 @@ class TestClassifyMessage(FrappeTestCase):
 
 		self.assertIsNone(intent.classify_message("hi"))
 
+	@patch("dms_erp.comms.intent.requests.post")
+	def test_prompts_the_model_to_treat_a_bare_item_name_as_availability_check(self, mock_post):
+		# Regression lock for the actual client complaint: a dealer messaging
+		# nothing but a product name/code ("GVT-6013", no "stock hai kya"
+		# attached) was falling to "other" and getting no reply at all. We
+		# can't run the real model here, so this just locks the instruction
+		# that tells it not to do that -- a prompt-wording regression here
+		# would silently reopen the exact bug this fix closed.
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		mock_post.return_value = MagicMock(
+			status_code=200,
+			json=lambda: {"content": [{"type": "text", "text": '{"intent": "availability_check", "item_mention": "GVT-6013"}'}]},
+		)
+
+		result = intent.classify_message("GVT-6013")
+
+		self.assertEqual(result, {"intent": "availability_check", "item_mention": "GVT-6013"})
+		system_prompt = mock_post.call_args[1]["json"]["system"]
+		self.assertIn("JUST an item", system_prompt)
+		self.assertIn("no question wording", system_prompt)
+
 
 class TestParseAffirmationResponse(FrappeTestCase):
 	def test_parses_yes(self):

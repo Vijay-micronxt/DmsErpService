@@ -431,31 +431,42 @@ class TestCommsAutoReply(FrappeTestCase):
 
 		mock_create_inquiry.assert_not_called()
 
+	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.catalog.api.resolve_item_by_name")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.comms.api.classify_message")
-	def test_does_nothing_when_neither_code_nor_name_resolves(
-		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name
+	def test_asks_a_clarifying_question_when_neither_code_nor_name_resolves(
+		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name, mock_send_text
 	):
 		mock_classify.return_value = {"intent": "availability_check", "item_mention": "NO-SUCH-CODE"}
 		mock_resolve.return_value = None
 		mock_resolve_by_name.return_value = {"status": "none"}
+		mock_send_text.return_value = True
 
 		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="NO-SUCH-CODE available?")
 
+		# No item was confidently identified, so no Inquiry is created -- but
+		# going completely silent here was the actual client complaint this
+		# fallback fixes, so a clarifying reply goes out instead.
 		mock_create_inquiry.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertEqual(reply["direction"], "Outbound")
+		self.assertIn("NO-SUCH-CODE", reply["text"])
+		self.assertIn("item code", reply["text"])
 
+	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.catalog.api.resolve_item_by_name")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.comms.api.classify_message")
-	def test_does_nothing_when_the_name_match_is_ambiguous(
-		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name
+	def test_asks_a_clarifying_question_when_the_name_match_is_ambiguous(
+		self, mock_classify, mock_create_inquiry, mock_resolve, mock_resolve_by_name, mock_send_text
 	):
 		# BRD C.2.1 -- a mismatch or multiple candidates means "ask the dealer to
-		# confirm", never "guess the first one". There's no dealer turn to ask
-		# that here, so this just stays unanswered for a human, same as "none".
+		# confirm", never "guess the first one". There's no dealer turn here to
+		# offer the candidates for a choice, so it falls to the same generic
+		# clarifying reply as "no match at all", rather than silence.
 		mock_classify.return_value = {"intent": "availability_check", "item_mention": "Royal"}
 		mock_resolve.return_value = None
 		mock_resolve_by_name.return_value = {
@@ -463,10 +474,14 @@ class TestCommsAutoReply(FrappeTestCase):
 			"candidates": [{"id": "ROYAL-GLOSSY", "name": "Royal Glossy"}, {"id": "ROYAL-MATT", "name": "Royal Matt"}],
 			"total": 2,
 		}
+		mock_send_text.return_value = True
 
 		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="Royal available?")
 
 		mock_create_inquiry.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertEqual(reply["direction"], "Outbound")
+		self.assertIn("Royal", reply["text"])
 
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
