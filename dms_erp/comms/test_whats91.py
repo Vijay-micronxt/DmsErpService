@@ -271,6 +271,22 @@ class TestWhats91ReceiveWebhook(FrappeTestCase):
 		self.assertEqual(log.phone, "919900011122")
 		self.assertEqual(log.outcome, "Success")
 
+	@patch("dms_erp.comms.api.webhook_inbound_message")
+	def test_accepts_a_nested_text_body_shape(self, mock_webhook):
+		# whats91's published docs show `data.text` as a plain string, but a
+		# real delivery on this account confirmed by whats91 support itself
+		# nests it as `data.text.body` -- closer to Meta Cloud API's own raw
+		# shape. Must not reject a real payload just because it differs from
+		# the documented one.
+		whats91.receive_webhook(
+			event="message.inbound.text",
+			data={"from": "919900011122", "text": {"body": "GVT 6013 stock hai kya"}},
+		)
+
+		mock_webhook.assert_called_once_with(
+			secret=TEST_WEBHOOK_SECRET, phone="919900011122", text="GVT 6013 stock hai kya", sent_at=None
+		)
+
 	def test_rejects_a_malformed_inbound_text_event(self):
 		with self.assertRaises(frappe.ValidationError):
 			whats91.receive_webhook(event="message.inbound.text", data={"text": "hi, no sender"})
