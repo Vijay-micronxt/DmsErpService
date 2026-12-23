@@ -90,24 +90,37 @@ in this module.
   from the client's stand-bay table: 7 ft 8 in (600x1200, 1200x2400, 1200x1200, up to 2,500 mm), 6 ft 4 in (600x600,
   1200x1800, 300x600, up to 1,900), 10 ft 3 in (six tall sizes, up to 3,300), the 6 ft extra-support bays (398x800,
   800x800, 800x1600; only the bays it is picked on) and one for buffer bays (300x300, 300x600, 400x400 -- still to be
-  confirmed with the client). A stand row can tick Refuse Flat Tiles: a tile of 4 ft or less, normally kept lying
-  down and so exempt from a stand bay's list, is then refused there unless its size is listed. Ticked by default on
-  the 10 ft 3 in row (client report: a 300x1200 tile was accepted into a 10 ft bay with no warning); not on the
-  shorter rows, because with every bay a stand bay refusing short tiles everywhere would leave them no bay at all.
-  Floor bays (Applies To: floor): a bay with no stand, for short tiles that lie flat or interlocked (C and D). Picked
-  by hand on the bay, never by height. A bay with this configuration needs no height (create_bay/update_bay accept 0,
+  confirmed with the client). A stand bay holds a tile standing, so it takes the sizes its row lists and
+  nothing else, however short the tile is (client report: a 300x1200 tile was accepted into a 10 ft bay with no
+  warning), and it gives no stacking instruction. Interlocked and flat stacking belong to floor bays only. The old
+  Refuse Flat Tiles tick is no longer used (hidden).
+  Floor bays (Applies To: floor): a bay with no stand, for short tiles that lie flat or interlocked. C and D are floor
+  bays by default: the floor rows' Only These Bay Series is C, D, and a main bay in those series is a floor bay
+  unless the bay's own Placement says Stand (or it picks a stand configuration). `bay_config.bay_placement` resolves it:
+  a picked configuration, then the bay's Placement, then its series. A floor bay is asked only for length and width
+  (no height, gap, margins or clearance) and its capacity is not the slots-and-levels formula but `utils.floor_capacity`:
+  stacks that fit its floor area (the tile's footprint when flat; for an interlocked stack a rectangle of the
+  tile's long side by (long side + half a tier's boxes x box thickness): a tier is two rows of boxes on edge at right
+  angles and the next tier is the same pair turned half a circle) times the boxes a
+  stack allows, from the floor row (else the site-wide figures). That footprint rule is ours, not the client's, so the
+  figure is always marked approximate. Different lots never share a stack (a stack is its slot). A bay with this configuration needs no height (create_bay/update_bay accept 0,
   and a blank gap, margin or clearance starts at the usual value, since the capacity figure is still worked out the
-  same way for every bay). The row's highest tile (4 ft in the seeded row) keeps tall tiles out, its tile list limits
-  the sizes (empty: any short tile), and its Highest Pile and Most Boxes In A Stack replace the DMS Warehouse
-  Settings figures in the placement instruction for those bays (empty: the site-wide figures). Not yet: a capacity
-  rule of its own, which waits on how the client counts a C or D bay.
-  Space and categories: a bay designated for another category is still offered (size and free space decide; the
-  designation only ranks), but different batches and categories never share a slot or stack. `utils.free_in_new_slots`
+  same way for every bay). A floor bay has two configurations, one per Stacking Method: Interlocked
+  (Interlock Tiles Under, Highest Pile, Most Boxes In A Stack, boxes in a tier by size) and Flat (Most Boxes In A
+  Stack, sizes kept flat with their own limit). A lot uses the one that fits its tile size (`config_for_bay` returns
+  the Flat row with both under `floor_rows`; `placement.floor_settings` lays them over the DMS Warehouse Settings
+  figures, which remain the fallback for a field a row leaves empty, and which the patch
+  `floor_interlocked_and_flat_rows` copied into the rows). The Flat row's highest tile (4 ft in the seeded row) keeps
+  tall tiles out. Not yet: a capacity rule of its own, which waits on how the client counts a C or D bay.
+  Space and categories: a bay with no categories ticked takes any category (size and free space decide). A bay with
+  categories ticked is strict: `utils.category_allowed` drops it from suggestions for other categories and
+  `validate_allocation` refuses them (error). Either way different batches and categories never share a slot or stack. `utils.free_in_new_slots`
   counts the free space for a new lot as the empty slots, plus the unfilled end of the same lot's own slot, rather
   than capacity minus boxes on hand (which counted the loose end of another lot's slot). A wall strip is one stack.
   A bay with no length or width has no slots, so it keeps the old figure. Suggestions only see stock per item (Bin
   has no batch), so they count a same-item slot as topped up by the same lot; `validate_allocation` takes the batch
-  and checks it against the batch-wise stock. Transfers still use the old figure.
+  and checks it against the batch-wise stock. Transfers call `validate_allocation` for the destination, so they follow the same rules (strict
+  categories, size list, slot rule, wall and floor capacity) and refuse a move into the same bay.
   A main bay finds its configuration from its own pick, else from its height (within
   25 mm); a buffer bay from its pick, else the buffer one; a bay with none has no size rule. Allocation reads it
   everywhere: `suggest_bays` leaves out bays that do not list the item's tile size (either way round) or whose

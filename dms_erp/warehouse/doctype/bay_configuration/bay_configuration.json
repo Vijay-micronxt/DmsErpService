@@ -17,8 +17,11 @@
   "tiles_under_mm",
   "lot_up_to_boxes",
   "wall_max_boxes",
+  "floor_method",
   "floor_max_pile_mm",
   "floor_stack_boxes",
+  "interlock_below_mm",
+  "floor_size_limits",
   "notes"
  ],
  "fields": [
@@ -69,7 +72,8 @@
    "fieldtype": "Check",
    "label": "Refuse Flat Tiles",
    "depends_on": "eval:doc.applies_to=='stand'",
-   "description": "Tick so that short tiles (4 ft or less, normally kept lying down) are refused here unless their size is listed below. Use it on tall bays, which are for tall tiles."
+   "description": "No longer used: stand bays hold short tiles standing, and interlocked and flat stacking belong to floor bays.",
+   "hidden": 1
   },
   {
    "default": "0",
@@ -96,8 +100,8 @@
    "fieldtype": "Data",
    "in_list_view": 1,
    "label": "Only These Bay Series",
-   "depends_on": "eval:doc.applies_to=='series rule' || doc.applies_to=='wall'",
-   "description": "Letters separated by commas, for example C, D. For a wall configuration: the series that have a wall strip (A, B)."
+   "depends_on": "eval:doc.applies_to=='series rule' || doc.applies_to=='wall' || doc.applies_to=='floor'",
+   "description": "Letters separated by commas, for example C, D. For a wall configuration: the series that have a wall strip (A, B). For a floor configuration: the series whose main bays are floor bays unless a bay says otherwise (C, D)."
   },
   {
    "fieldname": "tiles_under_mm",
@@ -116,18 +120,40 @@
    "description": "Most boxes one wall strip takes. A lot bigger than this is never offered a wall bay."
   },
   {
+   "fieldname": "floor_method",
+   "fieldtype": "Select",
+   "label": "Stacking Method",
+   "options": "\nInterlocked\nFlat",
+   "depends_on": "eval:doc.applies_to=='floor'",
+   "description": "A floor bay has two configurations: Interlocked (small tiles, boxes on edge in tiers) and Flat (boxes lying flat). A lot uses the one that fits its tile size."
+  },
+  {
    "fieldname": "floor_max_pile_mm",
    "fieldtype": "Float",
    "label": "Highest Pile (mm)",
-   "depends_on": "eval:doc.applies_to=='floor'",
-   "description": "How high boxes may be piled on a floor bay. Empty uses the figure in DMS Warehouse Settings."
+   "depends_on": "eval:doc.applies_to=='floor' && doc.floor_method!='Flat'",
+   "description": "How high boxes may be piled when interlocked. Empty uses the figure in DMS Warehouse Settings."
   },
   {
    "fieldname": "floor_stack_boxes",
    "fieldtype": "Int",
    "label": "Most Boxes In A Stack",
    "depends_on": "eval:doc.applies_to=='floor'",
-   "description": "Most boxes in one stack on a floor bay, flat or interlocked. Empty uses the figures in DMS Warehouse Settings."
+   "description": "Most boxes in one stack. Empty uses the figures in DMS Warehouse Settings."
+  },
+  {
+   "fieldname": "interlock_below_mm",
+   "fieldtype": "Int",
+   "label": "Interlock Tiles Under (mm)",
+   "depends_on": "eval:doc.applies_to=='floor' && doc.floor_method=='Interlocked'",
+   "description": "Longest side. A 600x600 tile is under 610, so it is interlocked. Empty uses DMS Warehouse Settings."
+  },
+  {
+   "fieldname": "floor_size_limits",
+   "fieldtype": "Small Text",
+   "label": "Sizes With Their Own Limit",
+   "depends_on": "eval:doc.applies_to=='floor' && doc.floor_method",
+   "description": "One per line: width x height = boxes. Interlocked: boxes in one tier of that size. Flat: sizes kept flat with their own most boxes in a stack. Empty uses DMS Warehouse Settings."
   },
   {
    "fieldname": "lot_up_to_boxes",

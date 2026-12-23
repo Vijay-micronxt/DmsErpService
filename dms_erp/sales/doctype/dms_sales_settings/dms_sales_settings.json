@@ -10,7 +10,10 @@
   "dealer_inactivity_days",
   "inactive_dealer_notify_user",
   "reservation_max_days",
+  "reservation_expiry_action",
   "reservation_reminder_day",
+  "dealer_hold_days",
+  "dealer_hold_reminder_days",
   "inquiry_drop_reasons",
   "eway_bill_threshold_amount",
   "require_po_attachment",
@@ -71,10 +74,18 @@
   },
   {
    "default": "14",
-   "description": "Open Sales Orders older than this are cancelled automatically.",
+   "description": "How long stock is held. What happens after it is set by Action When the Window Runs Out.",
    "fieldname": "reservation_max_days",
    "fieldtype": "Int",
    "label": "Reservation Window (Days)"
+  },
+  {
+   "default": "Auto-cancel",
+   "description": "Auto-cancel: the order is cancelled and its stock released. Flag for Review: the order stays open and Management and the salesperson are told to decide; nothing is cancelled.",
+   "fieldname": "reservation_expiry_action",
+   "fieldtype": "Select",
+   "label": "Action When the Window Runs Out",
+   "options": "Auto-cancel\nFlag for Review"
   },
   {
    "default": "7",
@@ -82,6 +93,20 @@
    "fieldname": "reservation_reminder_day",
    "fieldtype": "Int",
    "label": "Reservation Reminder Day"
+  },
+  {
+   "default": "3",
+   "description": "The hold the dealer is shown on their order (to nudge them to act). Display only: stock is really held for the Reservation Window above. 0 shows the dealer the real window.",
+   "fieldname": "dealer_hold_days",
+   "fieldtype": "Int",
+   "label": "Hold Shown to Dealer (Days)"
+  },
+  {
+   "default": "1",
+   "description": "The dealer's portal starts showing a reminder when this many days or fewer are left on the hold shown to them.",
+   "fieldname": "dealer_hold_reminder_days",
+   "fieldtype": "Int",
+   "label": "Dealer Reminder (Days Before Hold Ends)"
   },
   {
    "fieldname": "inquiry_drop_reasons",

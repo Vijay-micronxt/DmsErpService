@@ -4,6 +4,7 @@ frontend is a live aggregate over Stock Ledger Entry (grouped by item+warehouse+
 batch), not a doctype of its own.
 """
 
+import math
 import re
 
 import frappe
@@ -11,6 +12,7 @@ from frappe.utils import flt
 
 from dms_erp.catalog.utils import SQFT_TO_SQM
 from dms_erp.warehouse.bay_config import (
+	bay_placement,
 	config_allows,
 	config_for_bay,
 	load_configs,
@@ -355,6 +357,39 @@ def item_packing(item_code: str | None) -> dict:
 	}
 
 
+def floor_capacity(bay, dims: tuple[float, float] | None, config: dict | None, settings: dict | None = None, box_thickness_mm: float | None = None) -> dict:
+	"""What a floor bay holds, from the bay's floor area and its configuration instead of its height and margins.
+
+	A floor bay is kept in stacks (flat, or interlocked on edge), so it holds as many stacks as its length and
+	width take of the tile's footprint, each stack as many boxes as the stacking rules allow (the floor row's own
+	boxes a stack and pile height, else the site-wide figures). Each stack is one "slot": a different lot never
+	shares a stack, the same rule that stops lots sharing a slot on a stand bay.
+
+	The footprint is the tile itself for a flat stack. An interlocked tier is two rows of boxes on edge (like books)
+	at right angles, each `boxes in a tier / 2` boxes of the box thickness wide and as long as the tile; the next
+	tier is the same pair turned half a circle, which fills the corner the one below leaves. A stack therefore
+	takes a rectangle of the tile's long side by (long side + a row's width). Without the tier count or the box
+	thickness it is a square of the tile's long side. That is our reading of the client's interlock picture, not a
+	figure they have given, so the result is always marked approximate. With no item it is worked out for a
+	600 x 600 tile."""
+	from dms_erp.warehouse import placement
+
+	length, width = flt(bay.get("custom_length_mm")), flt(bay.get("custom_width_mm"))
+	tile = dims or (REFERENCE_TILE_WIDTH_MM, REFERENCE_TILE_WIDTH_MM)
+	limit = placement.stack_limit(tile, config, settings)
+	if not length or not width or not limit or limit[0] == placement.STAND or limit[1] <= 0:
+		return {"capacityBoxes": 0, "boxesPerSlot": None, "slots": None, "stacks": None, "exact": False}
+	method, per_stack, per_tier = limit
+	if method == placement.INTERLOCK:
+		long_side = max(tile)
+		a = long_side
+		b = long_side + (per_tier / 2) * box_thickness_mm if per_tier and box_thickness_mm else long_side
+	else:
+		a, b = tile
+	stacks = max(math.floor(length / a) * math.floor(width / b), math.floor(length / b) * math.floor(width / a))
+	return {"capacityBoxes": stacks * per_stack, "boxesPerSlot": per_stack, "slots": stacks, "stacks": None, "exact": False}
+
+
 def bay_capacity_for_item(
 	bay, item_code: str | None = None, configs: list[dict] | None = None, packing: dict | None = None
 ) -> dict:
@@ -366,6 +401,9 @@ def bay_capacity_for_item(
 		# worked out from slots: it has no length of tile-wide slots to divide.
 		wall = config_for_bay(bay, configs) or {}
 		return {"capacityBoxes": int(wall.get("wall_max_boxes") or 0), "boxesPerSlot": None, "slots": None, "stacks": None, "exact": True}
+	if bay_placement(bay, configs) == "floor" and bay.get("custom_length_mm") and bay.get("custom_width_mm"):
+		thickness = (packing or item_packing(item_code))["boxThicknessMm"] if item_code else None
+		return floor_capacity(bay, tile_dims(item_code), config_for_bay(bay, configs), box_thickness_mm=thickness)
 	length, width = bay.get("custom_length_mm"), bay.get("custom_width_mm")
 	if not item_code or not length or not width:
 		return {"capacityBoxes": bay.custom_capacity_boxes or 0, "boxesPerSlot": None, "slots": None, "stacks": None, "exact": False}
@@ -504,6 +542,8 @@ def serialize_bay(bay, item_code: str | None = None, configs: list[dict] | None 
 		"allowedPlacement": bay.get("custom_allowed_placement") or "both",
 		# The configuration in force (chosen by hand, else by height); `bayConfigChosen` says which.
 		"bayConfig": config["name"] if config else None,
+		"placement": bay_placement(bay, configs),
+		"placementChosen": bay.get("custom_bay_placement") or None,
 		"bayConfigChosen": bay.get("custom_bay_config") or None,
 		"occupiedBoxes": occ["current"],
 		"occupancyPct": occ["pct"],
@@ -858,7 +898,7 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	def score(bay, free):
 		s = 40
 		if category in suitable_categories(bay):
-			s += 45
+			s += 45  # strict bays only reach here for their own categories; this ranks them above open bays
 		if free >= qty:
 			s += 15
 		# A bay holding another category is still a candidate: size and free space decide, and a different lot
@@ -872,7 +912,6 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 	settings = placement.placement_settings()
 	# Only where the site has stand bays at all; one that has set none up has no stand rule to apply.
 	has_stands = any(c["applies_to"] == "stand" for c in configs)
-	lies_down = placement.lies_down(dims, settings)
 
 	# Damaged and claim stock goes to its own bays whatever its size or quantity.
 	only_series = series_required(configs, dims, qty)[0] if kind == "normal" else set()
@@ -892,9 +931,11 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 				continue
 			if only_series and not is_wall and bay_series(bay.custom_bay_code) not in only_series:
 				continue
-			# A tile kept lying down is not on a stand bay's list of standing sizes, and needn't be.
-			flat_here = lies_down and _flat_welcome(config)
-			if item and not flat_here and not config_allows(config, dims)[0]:
+			# Ticked categories make the bay strict: it is not offered to any other category. A bay with none ticked
+			# takes any category (and the slot rule alone keeps lots apart).
+			if kind == "normal" and not category_allowed(bay, category):
+				continue
+			if item and not config_allows(config, dims)[0]:
 				continue
 			# Damaged and claim stock goes to its own bays whatever its size.
 			if kind == "normal" and has_stands and not is_wall and placement.needs_stand(dims, config, settings):
@@ -956,7 +997,9 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			continue
 		seen.add(bay_id)
 		take = min(remaining, entry["free"])
-		how = placement.plan(dims, take, entry["config"], settings) if kind == "normal" else None
+		# Interlocked and flat are floor-bay methods; a stand bay just holds the tile standing.
+		on_floor = bool(entry["config"]) and entry["config"]["applies_to"] == "floor"
+		how = placement.plan(dims, take, entry["config"], settings) if kind == "normal" and on_floor else None
 		split.append({"bay": answer(entry)["bay"], "qty": take, "reason": reason, "placement": how})
 		remaining -= take
 
@@ -980,11 +1023,12 @@ def _large_lot_order(main: list[dict], qty: float) -> list[tuple[dict, str]]:
 	return [(first, first["reason"])] + [(s, "Other main bay") for s in main if s is not first]
 
 
-def _flat_welcome(config: dict | None) -> bool:
-	"""Whether a tile kept lying down skips this bay's size list. A stand bay's list is of the sizes it holds
-	standing, so by default a short tile is no reason to refuse it; a row that ticks Refuse Flat Tiles (the tall
-	bays) takes a short tile only if the size is listed, because a tall bay is for tall tiles."""
-	return bool(config and config["applies_to"] == "stand" and not config.get("refuse_flat_tiles"))
+def category_allowed(bay, category: str) -> bool:
+	"""A bay with categories ticked takes only those; one with none ticked takes any. Strict only where the
+	client ticked something, so a site that never fills the list sees no change, and mixing is still stopped
+	inside a slot by free_in_new_slots."""
+	cats = suitable_categories(bay)
+	return not cats or category in cats
 
 
 def validate_allocation(bay_code: str, qty: float, category: str, item: str | None = None, batch: str | None = None) -> list[dict]:
@@ -998,8 +1042,7 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 		configs = load_configs()
 		config, dims = config_for_bay(bay, configs), tile_dims(item)
 		only_series = series_required(configs, dims, qty)[0]
-		flat_here = _flat_welcome(config) and placement.lies_down(dims)
-		allowed, why = (True, None) if flat_here else config_allows(config, dims)
+		allowed, why = config_allows(config, dims)
 		if only_series and bay.custom_bay_type in ("main", "buffer") and bay_series(bay.custom_bay_code) not in only_series:
 			# A warning, not an error: an error would stop a receipt while the allowed series has no room.
 			issues.append({"level": "warning", "message": f"This lot belongs in {' or '.join(sorted(only_series))} bays only (Bay Configuration)."})
@@ -1016,8 +1059,7 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 	if qty > free:
 		note = " Another batch or category cannot share a slot, so only empty slots count." if free < row["freeBoxes"] else ""
 		issues.append({"level": "error", "message": f"Exceeds capacity of {row['code']} — only {free} boxes free.{note}"})
-	cats = suitable_categories(bay)
-	if cats and category not in cats:
-		issues.append({"level": "warning", "message": f"{row['code']} is designated for {', '.join(cats)}. Incoming item is {category}."})
+	if not category_allowed(bay, category):
+		issues.append({"level": "error", "message": f"{row['code']} is reserved for {', '.join(suitable_categories(bay))}. Incoming item is {category}."})
 
 	return issues

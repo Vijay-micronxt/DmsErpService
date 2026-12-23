@@ -150,53 +150,30 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		doc.save(ignore_permissions=True)
 		self.assertFalse(any(i["level"] == "error" and "tile" in i["message"] for i in validate_allocation("BCF-NO-03", 10, "Vitrified", item)))
 
-	def _refuse_flat(self, config, on=1):
-		frappe.db.set_value("Bay Configuration", config, "refuse_flat_tiles", on)
-
-	def test_a_short_tile_in_a_tall_bay_is_refused(self):
+	# Stacking (flat, interlocked) belongs to floor bays: a stand bay holds a tile standing, so it takes the sizes its
+	# row lists and nothing else, however short the tile is.
+	def test_a_short_tile_is_refused_in_a_stand_bay_that_does_not_list_it(self):
 		# Client report: a 300x1200 tile was accepted into a 10 ft bay with no warning.
 		item = self._item("BCF-FL-1", 300, 1200)
-		self._bay("BCF-TALL-01", 3124.2)
-		self._refuse_flat("10 ft 3 in stand")
-		issues = validate_allocation("BCF-TALL-01", 5, "Vitrified", item)
-		self.assertTrue(any(i["level"] == "error" and "300 x 1200" in i["message"] for i in issues))
-
-	def test_the_tall_bay_is_not_offered_for_a_short_tile(self):
-		item = self._item("BCF-FL-2", 300, 1200)
-		self._bay("BCF-TALL-02", 3124.2)
-		self._refuse_flat("10 ft 3 in stand")
+		for code, height in (("BCF-TALL-01", 3124.2), ("BCF-LOW-01", H_7_8)):
+			self._bay(code, height)
+			issues = validate_allocation(code, 5, "Vitrified", item)
+			self.assertTrue(any(i["level"] == "error" and "300 x 1200" in i["message"] for i in issues), code)
 		offered = {s["bay"]["code"] for s in suggest_bays("Vitrified", 5, "normal", item)["main"]}
-		self.assertNotIn("BCF-TALL-02", offered)
-
-	def test_unticking_refuse_flat_tiles_lets_the_tall_bay_take_it_again(self):
-		item = self._item("BCF-FL-3", 300, 1200)
-		self._bay("BCF-TALL-03", 3124.2)
-		self._refuse_flat("10 ft 3 in stand", 0)
-		self.assertFalse(any(i["level"] == "error" for i in validate_allocation("BCF-TALL-03", 5, "Vitrified", item)))
-
-	def test_a_shorter_stand_bay_still_takes_a_flat_tile(self):
-		# Only the rows that tick the box refuse; with every bay a stand bay, refusing everywhere would leave small tiles homeless.
-		item = self._item("BCF-FL-4", 300, 1200)
-		self._bay("BCF-LOW-01", H_7_8)
-		self._refuse_flat("10 ft 3 in stand")
-		self.assertFalse(any(i["level"] == "error" for i in validate_allocation("BCF-LOW-01", 5, "Vitrified", item)))
+		self.assertNotIn("BCF-TALL-01", offered)
+		self.assertNotIn("BCF-LOW-01", offered)
 
 	def test_a_size_the_tall_row_lists_is_still_taken(self):
 		item = self._item("BCF-FL-5", 1200, 2400)
 		self._bay("BCF-TALL-04", 3124.2)
-		self._refuse_flat("10 ft 3 in stand")
 		self.assertFalse(any(i["level"] == "error" for i in validate_allocation("BCF-TALL-04", 5, "Vitrified", item)))
 
-	def test_the_patch_ticks_only_the_tall_stand_rows(self):
-		from dms_erp.patches.refuse_flat_tiles_on_tall_bays import execute
-
-		for name in ("7 ft 8 in stand", "6 ft 4 in stand", "10 ft 3 in stand"):
-			self._refuse_flat(name, 0)
-		execute()
-		ticked = {c["name"] for c in load_configs() if c.get("refuse_flat_tiles")}
-		self.assertIn("10 ft 3 in stand", ticked)
-		self.assertNotIn("7 ft 8 in stand", ticked)
-		self.assertNotIn("6 ft 4 in stand", ticked)
+	def test_a_stand_bay_gives_no_stacking_instruction(self):
+		item = self._item("BCF-FL-6", 600, 1200)
+		self._bay("BCF-STAND-IN", H_7_8)
+		split = suggest_bays("Vitrified", 5, "normal", item)["split"]
+		self.assertTrue(split)
+		self.assertTrue(all(row["placement"] is None for row in split if row["bay"]["code"] == "BCF-STAND-IN"))
 
 	# Different batches and categories never share a slot: a new lot takes empty slots only.
 	def _slots(self, bay, item):
@@ -238,7 +215,7 @@ class TestBayConfigInAllocation(FrappeTestCase):
 	def test_putting_another_lot_into_a_partly_filled_slot_is_refused_but_mixing_categories_alone_is_not(self):
 		from unittest import mock
 
-		item = self._item("BCF-SL-5", 600, 600)
+		item = self._item("BCF-SL-5", 600, 1200)
 		bay = self._bay("BCF-SL-04", H_7_8)
 		slots, per, _ = self._slots(bay, item)
 		lots = [{"itemCode": "BCF-OTHER", "batchNumber": "X", "boxes": per * slots - per // 2, "category": "Marble"}]
@@ -250,20 +227,46 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		with mock.patch("dms_erp.warehouse.utils.list_stock_lots", return_value=[]):
 			self.assertFalse(any(i["level"] == "error" for i in validate_allocation("BCF-SL-04", per, "Vitrified", item)))
 
+	def test_a_bay_with_ticked_categories_refuses_other_categories(self):
+		item = self._item("BCF-CAT-1", 600, 600)
+		make_bay("BCF-CAT-01", categories=["Marble"])
+		make_bay("BCF-CAT-02")
+		issues = validate_allocation("BCF-CAT-01", 1, "Vitrified", item)
+		self.assertTrue(any(i["level"] == "error" and "reserved for Marble" in i["message"] for i in issues))
+		self.assertFalse(any("reserved for" in i["message"] for i in validate_allocation("BCF-CAT-01", 1, "Marble", item)))
+		# No categories ticked: any category.
+		self.assertFalse(any("reserved for" in i["message"] for i in validate_allocation("BCF-CAT-02", 1, "Vitrified", item)))
+
 	# A floor bay has no stand: no height, short tiles only, and its own pile height and boxes a stack.
 	def _floor_bay(self, code, **kwargs):
 		create_default_floor_config()
 		sizes = {**bay_size_kwargs(), "height_mm": 0, "slot_gap_mm": None, "back_margin_boxes": None, "front_margin_boxes": None, "top_clearance_mm": None}
-		return bay_api.create_bay(code=code, bay_type="main", parent_warehouse="", zone="Z", row="R1", bay_config="Floor bay", **{**sizes, **kwargs})
+		return bay_api.create_bay(code=code, bay_type="main", parent_warehouse="", zone="Z", row="R1", bay_config="Floor bay: flat", **{**sizes, **kwargs})
+
+	def test_a_floor_bay_uses_its_interlocked_or_flat_row_by_tile_size(self):
+		from dms_erp.warehouse import placement
+
+		self._floor_bay("C93")
+		frappe.db.set_value("Bay Configuration", "Floor bay: interlocked", "floor_stack_boxes", 24)
+		frappe.db.set_value("Bay Configuration", "Floor bay: flat", "floor_stack_boxes", 40)
+		config = config_for_bay(frappe.get_doc("Warehouse", {"custom_bay_code": "C93"}))
+		self.assertEqual({r["floor_method"] for r in config["floor_rows"]}, {"Interlocked", "Flat"})
+		settings = placement.placement_settings()
+		self.assertEqual(placement.stack_limit((400, 400), config, settings)[:2], (placement.INTERLOCK, 24))
+		self.assertEqual(placement.stack_limit((600, 1200), config, settings)[:2], (placement.FLAT, 40))
+		# A size in the Flat row's own list is flat with that limit, even though it is narrow.
+		frappe.db.set_value("Bay Configuration", "Floor bay: flat", "floor_size_limits", "300x400=12")
+		config = config_for_bay(frappe.get_doc("Warehouse", {"custom_bay_code": "C93"}))
+		self.assertEqual(placement.stack_limit((300, 400), config, settings)[:2], (placement.FLAT, 12))
 
 	def test_a_floor_bay_needs_no_height_or_margins(self):
 		bay = self._floor_bay("C91")
 		self.assertEqual(bay["heightMm"], 0)
-		self.assertEqual(bay_api.get_bay_detail("C91")["bayConfigChosen"], "Floor bay")
+		self.assertEqual(bay_api.get_bay_detail("C91")["bayConfigChosen"], "Floor bay: flat")
 
 	def test_a_bay_without_a_floor_configuration_still_needs_its_height(self):
 		with self.assertRaises(frappe.ValidationError):
-			bay_api.create_bay(code="C92", bay_type="main", parent_warehouse="", zone="Z", row="R1", **{**bay_size_kwargs(), "height_mm": 0})
+			bay_api.create_bay(code="A92", bay_type="main", parent_warehouse="", zone="Z", row="R1", **{**bay_size_kwargs(), "height_mm": 0})
 
 	def test_a_floor_bay_takes_a_short_tile_and_refuses_a_tall_one(self):
 		short, tall = self._item("BCF-FB-1", 300, 600), self._item("BCF-FB-2", 1200, 2400)
@@ -273,7 +276,7 @@ class TestBayConfigInAllocation(FrappeTestCase):
 
 	def test_a_floor_bay_is_never_picked_by_height(self):
 		create_default_floor_config()
-		self.assertNotEqual(config_for_bay(self._bay("BCF-FB-03", H_7_8))["name"], "Floor bay")
+		self.assertNotEqual(config_for_bay(self._bay("BCF-FB-03", H_7_8))["name"], "Floor bay: flat")
 
 	def test_a_floor_rows_boxes_a_stack_replace_the_site_figures(self):
 		from dms_erp.warehouse import placement
@@ -291,6 +294,68 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		floor = {"applies_to": "floor", "floor_stack_boxes": None, "floor_max_pile_mm": 1500, "sizes": []}
 		self.assertEqual(placement.plan((300, 600), 40, floor, settings)["stacks"], [40])
 		self.assertEqual(placement.plan((300, 600), 80, floor, settings)["stacks"], [40, 40])
+
+	# C and D are floor bays by default: no height, no margins, sized by the configuration.
+	def test_c_and_d_are_floor_bays_and_a_and_b_are_stand_bays(self):
+		from dms_erp.warehouse.bay_config import bay_placement
+
+		create_default_floor_config()
+		configs = load_configs()
+		for code, expected in (("C2", "floor"), ("D37", "floor"), ("A1", "stand"), ("B9", "stand")):
+			bay = {"custom_bay_type": "main", "custom_bay_code": code}
+			self.assertEqual(bay_placement(bay, configs), expected, code)
+		self.assertIsNone(bay_placement({"custom_bay_type": "buffer", "custom_bay_code": "C6A"}, configs))
+
+	def test_a_bay_can_say_stand_or_floor_whatever_its_series(self):
+		from dms_erp.warehouse.bay_config import bay_placement
+
+		create_default_floor_config()
+		configs = load_configs()
+		self.assertEqual(bay_placement({"custom_bay_type": "main", "custom_bay_code": "C2", "custom_bay_placement": "stand"}, configs), "stand")
+		self.assertEqual(bay_placement({"custom_bay_type": "main", "custom_bay_code": "A1", "custom_bay_placement": "floor"}, configs), "floor")
+		# A configuration picked on the bay wins over what the bay says.
+		self.assertEqual(bay_placement({"custom_bay_type": "main", "custom_bay_code": "C2", "custom_bay_placement": "floor", "custom_bay_config": "7 ft 8 in stand"}, configs), "stand")
+
+	def test_a_c_bay_is_made_with_no_height_and_a_stand_c_bay_still_needs_one(self):
+		bay = bay_api.create_bay(code="C94", bay_type="main", parent_warehouse="", zone="Z", row="R1", **{**bay_size_kwargs(), "height_mm": 0})
+		self.assertEqual((bay["placement"], bay["heightMm"]), ("floor", 0))
+		with self.assertRaises(frappe.ValidationError):
+			bay_api.create_bay(code="C95", bay_type="main", parent_warehouse="", zone="Z", row="R1", placement="stand", **{**bay_size_kwargs(), "height_mm": 0})
+
+	def test_a_floor_bay_holds_stacks_of_the_tiles_footprint_from_its_configuration(self):
+		from dms_erp.warehouse.utils import floor_capacity
+
+		settings = {**__import__("dms_erp.warehouse.placement", fromlist=["x"]).DEFAULTS, "flat_exceptions": {}, "interlock_per_tier": {}}
+		bay = {"custom_length_mm": 12192, "custom_width_mm": 1676.4}
+		floor = {"applies_to": "floor", "floor_stack_boxes": 20, "floor_max_pile_mm": None, "sizes": []}
+		# 400x400 interlocks: a 400 x 400 footprint is 30 x 4 stacks, 20 boxes each.
+		got = floor_capacity(bay, (400, 400), floor, settings)
+		self.assertEqual((got["slots"], got["boxesPerSlot"], got["capacityBoxes"]), (120, 20, 2400))
+		# 600x1200 is flat: stacks across the bay both ways round, the better one counts.
+		self.assertEqual(floor_capacity(bay, (600, 1200), floor, settings)["slots"], max(20 * 1, 10 * 2))
+		# An interlocked tier is two rows of 5 boxes x 53 mm = 265 mm at right angles: a stack takes 400 x 665 mm.
+		tiered = {**settings, "interlock_stack_boxes": 50, "interlock_per_tier": {(400, 400): 10}}
+		packed = floor_capacity(bay, (400, 400), {"applies_to": "floor", "floor_stack_boxes": None, "floor_max_pile_mm": None, "sizes": []}, tiered, box_thickness_mm=53)
+		self.assertEqual((packed["slots"], packed["boxesPerSlot"], packed["capacityBoxes"]), (72, 50, 72 * 50))
+		# A tile that only stands has no floor capacity.
+		self.assertEqual(floor_capacity(bay, (1200, 2400), floor, settings)["capacityBoxes"], 0)
+
+	def test_a_floor_bays_height_and_margins_play_no_part_in_what_it_holds(self):
+		item = self._item("BCF-FB-9", 400, 400)
+		self._floor_bay("C96", height_mm=1000)
+		self._floor_bay("C97", height_mm=3000)
+		self.assertEqual(bay_capacity_for_item(get_bay("C96"), item), bay_capacity_for_item(get_bay("C97"), item))
+
+	def test_placement_and_a_picked_configuration_cannot_disagree(self):
+		create_default_floor_config()
+		with self.assertRaises(frappe.ValidationError):
+			bay_api.create_bay(code="C98", bay_type="main", parent_warehouse="", zone="Z", row="R1", placement="floor", bay_config="7 ft 8 in stand", **bay_size_kwargs())
+		self._floor_bay("C99")
+		# Moving a floor bay to Stand drops its floor pick, and it then needs (and has) a height.
+		bay_api.update_bay("C99", {"placement": "stand", "heightMm": 2336.8})
+		saved = get_bay("C99")
+		self.assertEqual((saved.custom_bay_placement, saved.custom_bay_config), ("stand", None))
+		self.assertEqual(config_for_bay(saved)["name"], "7 ft 8 in stand")
 
 	def test_a_size_listed_twice_is_refused(self):
 		doc = frappe.get_doc("Bay Configuration", "7 ft 8 in stand")

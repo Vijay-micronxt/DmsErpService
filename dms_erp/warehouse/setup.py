@@ -53,6 +53,7 @@ CUSTOM_FIELDS = {
 		{"fieldname": "custom_bay_type", "fieldtype": "Select", "label": "Bay Type", "options": "\n".join(BAY_TYPES), "insert_after": "custom_bay_code"},
 		{"fieldname": "custom_wall_of", "fieldtype": "Link", "options": "Warehouse", "label": "Wall Bay Of", "depends_on": "eval:doc.custom_bay_type=='wall'", "description": "The A or B bay this wall space belongs to.", "insert_after": "custom_bay_type"},
 		{"fieldname": "custom_bay_config", "fieldtype": "Link", "options": "Bay Configuration", "label": "Bay Configuration", "description": "Left empty, a main bay uses the configuration for its height.", "insert_after": "custom_bay_type"},
+		{"fieldname": "custom_bay_placement", "fieldtype": "Select", "label": "Placement", "options": "\nstand\nfloor", "depends_on": "eval:doc.custom_bay_type=='main'", "description": "Floor: no stand, so no height or margins; its size comes from its Bay Configuration. Left empty, C and D bays are floor bays and the rest stand bays.", "insert_after": "custom_bay_type"},
 		{"fieldname": "custom_bay_status", "fieldtype": "Select", "label": "Bay Status", "options": "\n".join(BAY_STATUSES), "default": "active", "insert_after": "custom_bay_type"},
 		{"fieldname": "dms_bay_column_break", "fieldtype": "Column Break", "insert_after": "custom_bay_status"},
 		{
@@ -71,11 +72,11 @@ CUSTOM_FIELDS = {
 		},
 		{"fieldname": "custom_length_mm", "fieldtype": "Float", "label": "Bay Length (mm)", "insert_after": "custom_capacity_boxes"},
 		{"fieldname": "custom_width_mm", "fieldtype": "Float", "label": "Bay Width (mm)", "description": "Depth from the outer edge to the wall.", "insert_after": "custom_length_mm"},
-		{"fieldname": "custom_height_mm", "fieldtype": "Float", "label": "Bay Height (mm)", "insert_after": "custom_width_mm"},
-		{"fieldname": "custom_slot_gap_mm", "fieldtype": "Float", "label": "Gap Between Slots (mm)", "description": "Between slots only, not at the ends of the bay.", "insert_after": "custom_height_mm"},
-		{"fieldname": "custom_back_margin_boxes", "fieldtype": "Int", "label": "Upper Stack Back Margin (boxes)", "insert_after": "custom_slot_gap_mm"},
-		{"fieldname": "custom_front_margin_boxes", "fieldtype": "Int", "label": "Upper Stack Front Margin (boxes)", "insert_after": "custom_back_margin_boxes"},
-		{"fieldname": "custom_top_clearance_mm", "fieldtype": "Float", "label": "Top Clearance (mm)", "insert_after": "custom_front_margin_boxes"},
+		{"fieldname": "custom_height_mm", "depends_on": "eval:doc.custom_bay_placement!='floor'", "fieldtype": "Float", "label": "Bay Height (mm)", "insert_after": "custom_width_mm"},
+		{"fieldname": "custom_slot_gap_mm", "depends_on": "eval:doc.custom_bay_placement!='floor'", "fieldtype": "Float", "label": "Gap Between Slots (mm)", "description": "Between slots only, not at the ends of the bay.", "insert_after": "custom_height_mm"},
+		{"fieldname": "custom_back_margin_boxes", "depends_on": "eval:doc.custom_bay_placement!='floor'", "fieldtype": "Int", "label": "Upper Stack Back Margin (boxes)", "insert_after": "custom_slot_gap_mm"},
+		{"fieldname": "custom_front_margin_boxes", "depends_on": "eval:doc.custom_bay_placement!='floor'", "fieldtype": "Int", "label": "Upper Stack Front Margin (boxes)", "insert_after": "custom_back_margin_boxes"},
+		{"fieldname": "custom_top_clearance_mm", "depends_on": "eval:doc.custom_bay_placement!='floor'", "fieldtype": "Float", "label": "Top Clearance (mm)", "insert_after": "custom_front_margin_boxes"},
 		# Which unit each size above was entered in, so the bay opens in the units its owner used. The sizes
 		# themselves are always millimetres (see warehouse/units.py): changing one of these changes only how
 		# the number is shown, never the bay.

@@ -44,6 +44,7 @@ from dms_erp.sales.inquiry_api import _create_inquiry, _create_inquiry_multi, _i
 from dms_erp.sales.order_api import _create_order
 from dms_erp.sales.order_api import _serialize as _serialize_order_for_staff
 from dms_erp.sales.quotation_api import _convert_to_order
+from dms_erp.sales.reservation import dealer_hold
 from dms_erp.warehouse.utils import (
 	all_batches,
 	available_to_promise,
@@ -1173,6 +1174,8 @@ def _dealer_order(doc) -> dict:
 	order = _serialize_order(doc)
 	for key in _INTERNAL_ORDER_KEYS:
 		order.pop(key, None)
+	# Only the dealer's own, shorter hold -- never the real window or the review flags popped above.
+	order["hold"] = dealer_hold(doc)
 	# Who Pacific has deliver the goods is Pacific's own business.
 	order.pop("dropShipPurchaseOrders", None)
 	order.pop("supplyMode", None)

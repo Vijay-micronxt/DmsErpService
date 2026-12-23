@@ -7,17 +7,6 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 	const API = "dms_erp.warehouse.bay_config_api.";
 	const IN = 25.4;
 	let configs = [];
-	let stacking = {};
-	const TEXT_KEYS = ["flatExceptions", "interlockPerTier"];
-	const STACKING = [
-		["interlockBelowMm", __("Interlock tiles under (mm)"), __("Longest side. A 600x600 tile is under 610, so it is interlocked.")],
-		["interlockStackBoxes", __("Most boxes in an interlocked stack"), ""],
-		["interlockMaxHeightMm", __("Highest interlocked pile (mm)"), ""],
-		["interlockPerTier", __("Boxes in one interlocked tier"), __("One per line: width x height = boxes, for example 300x600=20. Count one tier at the warehouse first.")],
-		["flatStackBoxes", __("Most boxes in a flat stack"), ""],
-		["standFromMm", __("Stand only from (mm)"), __("Tiles this tall or taller are never laid flat.")],
-		["flatExceptions", __("Sizes kept flat with their own limit"), __("One per line: width x height = boxes. Add 600x600=50 to stack that size flat.")],
-	];
 
 	const ft_in = (mm) => {
 		if (!mm) return "—";
@@ -28,7 +17,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 
 	const SECTIONS = [
 		{
-			key: "height", title: __("Bays by height"), add: __("Add height"), show_height: true, show_flat: true,
+			key: "height", title: __("Bays by height"), add: __("Add height"), show_height: true,
 			description: __("Plain stand bays. A main bay uses the row for its height (7 ft 8 in, 6 ft 4 in, 10 ft 3 in) unless another is chosen on the bay."),
 			has: (c) => c.appliesTo === "stand" && !c.extraSupport,
 			preset: { appliesTo: "stand", extraSupport: 0, matchByHeight: 1 },
@@ -53,7 +42,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 		},
 		{
 			key: "floor", title: __("Floor bays"), add: __("Add floor configuration"), show_height: false, show_floor: true,
-			description: __("Bays with no stand (C and D): short tiles lie flat or interlocked, and a tile of 6 ft or more is never put here. No bay height is needed. Pick this on the bay itself. The pile height and boxes a stack apply to the bays it is picked on; empty uses the figures in How tiles are stacked."),
+			description: __("Bays with no stand (C and D): short tiles lie flat or interlocked, and a tile of 6 ft or more is never put here. No bay height is needed. C and D are floor bays unless a bay says Stand placement. A floor bay has two configurations, Interlocked and Flat; a lot uses the one that fits its tile size."),
 			has: (c) => c.appliesTo === "floor",
 			preset: { appliesTo: "floor", extraSupport: 0, matchByHeight: 0 },
 		},
@@ -75,15 +64,14 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 							<button class="btn btn-primary btn-sm" data-add="${section.key}">${esc(section.add)}</button>
 						</div>
 						<table class="table table-bordered" style="background:var(--card-bg)">
-							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}${section.show_wall ? `<th>${__("Boxes held")}</th><th>${__("Series")}</th>` : ""}${section.show_flat ? `<th>${__("Short tiles")}</th>` : ""}${section.show_floor ? `<th>${__("Highest pile")}</th><th>${__("Boxes a stack")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
+							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}${section.show_wall ? `<th>${__("Boxes held")}</th><th>${__("Series")}</th>` : ""}${section.show_floor ? `<th>${__("Method")}</th><th>${__("Floor series")}</th><th>${__("Tiles under")}</th><th>${__("Highest pile")}</th><th>${__("Boxes a stack")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
 							<tbody>${
 								rows.length
 									? rows
 											.map(
 												(c) => `<tr><td><b>${esc(c.name)}</b></td>${section.show_height ? `<td>${esc(ft_in(c.bayHeightMm))}</td>` : ""}
 												${section.show_wall ? `<td>${esc(c.wallMaxBoxes ?? "—")}</td><td>${esc(c.series)}</td>` : ""}
-												${section.show_flat ? `<td>${c.refuseFlatTiles ? __("Refused") : __("Allowed")}</td>` : ""}
-												${section.show_floor ? `<td>${c.floorMaxPileMm ? esc(c.floorMaxPileMm) + " mm" : __("Settings")}</td><td>${esc(c.floorStackBoxes ?? __("Settings"))}</td>` : ""}
+												${section.show_floor ? `<td>${esc(c.floorMethod || "—")}</td><td>${esc(c.series || "—")}</td><td>${c.floorMethod === "Interlocked" ? (c.interlockBelowMm ? esc(c.interlockBelowMm) + " mm" : __("Settings")) : "—"}</td><td>${c.floorMethod === "Flat" ? "—" : c.floorMaxPileMm ? esc(c.floorMaxPileMm) + " mm" : __("Settings")}</td><td>${esc(c.floorStackBoxes ?? __("Settings"))}</td>` : ""}
 												<td>${c.highestTileMm ? esc(c.highestTileMm) + " mm" : __("No limit")}</td>
 												<td>${c.sizes.length ? c.sizes.map((s) => `<span class="indicator-pill gray" style="margin:2px">${esc(size_text(s))}</span>`).join("") : `<span class="text-muted">${__("Any size")}</span>`}</td>
 												<td>${esc(c.baysChosen)}</td>
@@ -92,9 +80,8 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 											.join("")
 									: `<tr><td colspan="8" class="text-muted text-center">${__("None yet.")}</td></tr>`
 							}</tbody></table></div>`;
-				}).join("") + series_rules() + stacking_rules()
+				}).join("") + series_rules()
 		);
-		$body.find("[data-stacking]").on("click", edit_stacking);
 		$body.find("[data-rule]").on("click", function () {
 			edit_rule(configs.find((c) => c.id === $(this).attr("data-rule")));
 		});
@@ -138,32 +125,14 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 	}
 
 	// How a lot is kept once it has a bay. One set of figures for the whole warehouse, not rows per kind of bay.
-	function stacking_rules() {
-		return `<div style="margin:18px 0">
-			<div class="flex justify-between" style="align-items:flex-end;margin-bottom:6px">
-				<div style="max-width:760px"><h5 style="margin:0">${__("How tiles are stacked")}</h5><div class="small text-muted">${__("Shown with each bay suggestion. Interlocked boxes stand on edge: two groups a tier at right angles, swapping sides on the next tier.")}</div></div>
-				<button class="btn btn-primary btn-sm" data-stacking>${__("Edit")}</button>
-			</div>
-			<table class="table table-bordered" style="background:var(--card-bg)"><tbody>${STACKING.map(
-				([key, label]) => `<tr><td style="width:45%">${esc(label)}</td><td style="white-space:pre-line">${esc(stacking[key])}</td></tr>`
-			).join("")}</tbody></table></div>`;
+	// The server keeps these lists as one "300x600=20" per line; the dialog edits them as rows.
+	function limits_rows(text) {
+		return String(text || "").split(/\r?\n/).map((line) => line.match(/^\s*([\d.]+)\s*[xX*\u00d7]\s*([\d.]+)\s*=\s*([\d.]+)\s*$/))
+			.filter(Boolean).map((m) => ({ width: Number(m[1]), height: Number(m[2]), boxes: Number(m[3]) }));
 	}
 
-	function edit_stacking() {
-		const d = new frappe.ui.Dialog({
-			title: __("How tiles are stacked"),
-			fields: STACKING.map(([key, label, description]) => ({
-				fieldname: key, label, description, reqd: TEXT_KEYS.includes(key) ? 0 : 1, default: stacking[key],
-				fieldtype: TEXT_KEYS.includes(key) ? "Small Text" : "Int",
-			})),
-			primary_action_label: __("Save"),
-			primary_action: async (v) => {
-				await frappe.xcall(API + "update_stacking_rules", { patch: { ...v, ...Object.fromEntries(TEXT_KEYS.map((key) => [key, v[key] || ""])) } });
-				d.hide();
-				load();
-			},
-		});
-		d.show();
+	function limits_text(rows) {
+		return (rows || []).filter((r) => r.width > 0 && r.height > 0 && r.boxes > 0).map((r) => `${r.width}x${r.height}=${r.boxes}`).join("\n");
 	}
 
 	function edit_rule(config) {
@@ -208,12 +177,22 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 					: []),
 				...(section.show_floor
 					? [
-							{ fieldname: "pile", fieldtype: "Float", label: __("Highest pile (mm)"), default: config?.floorMaxPileMm, description: __("How high boxes may be piled. Empty uses the figure in How tiles are stacked.") },
-							{ fieldname: "stack_boxes", fieldtype: "Int", label: __("Most boxes in a stack"), default: config?.floorStackBoxes, description: __("Flat or interlocked. Empty uses the figures in How tiles are stacked.") },
+							{ fieldname: "method", fieldtype: "Select", label: __("Stacking method"), options: "Interlocked\nFlat", reqd: 1, default: config?.floorMethod || "Interlocked", description: __("Interlocked: small tiles, boxes on edge in tiers. Flat: boxes lie flat in stacks. A lot uses the row that fits its tile size.") },
+							{ fieldname: "series", fieldtype: "Data", label: __("Series that are floor bays"), default: config?.series ?? "C, D", description: __("Main bays in these series are floor bays (no height, no margins) unless a bay is set to Stand placement. For example C, D.") },
+							{ fieldname: "below", fieldtype: "Int", label: __("Interlock tiles under (mm)"), default: config?.interlockBelowMm, depends_on: "eval:doc.method=='Interlocked'", description: __("Longest side. A 600x600 tile is under 610, so it is interlocked. Empty uses the site default.") },
+							{ fieldname: "pile", fieldtype: "Float", label: __("Highest pile (mm)"), default: config?.floorMaxPileMm, depends_on: "eval:doc.method=='Interlocked'", description: __("How high boxes may be piled. Empty uses the site default.") },
+							{ fieldname: "stack_boxes", fieldtype: "Int", label: __("Most boxes in a stack"), default: config?.floorStackBoxes, description: __("Empty uses the site default.") },
+							{
+								fieldname: "limits", fieldtype: "Table", label: __("Sizes with their own limit"), cannot_add_rows: false, in_place_edit: true,
+								description: __("Interlocked: boxes in one tier of that size. Flat: sizes kept flat with their own most boxes in a stack."),
+								data: limits_rows(config?.floorSizeLimits),
+								fields: [
+									{ fieldname: "width", label: __("Width (mm)"), fieldtype: "Float", in_list_view: 1, reqd: 1, columns: 2 },
+									{ fieldname: "height", label: __("Height (mm)"), fieldtype: "Float", in_list_view: 1, reqd: 1, columns: 2 },
+									{ fieldname: "boxes", label: __("Boxes"), fieldtype: "Int", in_list_view: 1, reqd: 1, columns: 2 },
+								],
+							},
 						]
-					: []),
-				...(section.show_flat
-					? [{ fieldname: "refuse_flat", fieldtype: "Check", label: __("Refuse short tiles"), default: config ? (config.refuseFlatTiles ? 1 : 0) : 0, description: __("Tick on tall bays: a tile of 4 ft or less is refused unless its size is listed below.") }]
 					: []),
 				{ fieldname: "highest", fieldtype: "Float", label: __("Highest tile (mm)"), default: config?.highestTileMm, description: __("The long side. Empty means no limit.") },
 				{
@@ -232,7 +211,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 				if (config) {
 					await frappe.xcall(API + "update_bay_config", {
 						config: config.id,
-						patch: { bayHeightMm: height, highestTileMm: v.highest || null, sizes, ...(section.show_wall ? { wallMaxBoxes: v.wall_boxes, series: v.series } : {}), ...(section.show_flat ? { refuseFlatTiles: v.refuse_flat ? 1 : 0 } : {}), ...(section.show_floor ? { floorMaxPileMm: v.pile || null, floorStackBoxes: v.stack_boxes || null } : {}) },
+						patch: { bayHeightMm: height, highestTileMm: v.highest || null, sizes, ...(section.show_wall ? { wallMaxBoxes: v.wall_boxes, series: v.series } : {}), ...(section.show_floor ? { floorMethod: v.method, interlockBelowMm: v.method === "Interlocked" ? v.below || null : null, floorMaxPileMm: v.method === "Interlocked" ? v.pile || null : null, floorStackBoxes: v.stack_boxes || null, floorSizeLimits: limits_text(v.limits), series: v.series || "" } : {}) },
 					});
 				} else {
 					await frappe.xcall(API + "create_bay_config", {
@@ -244,8 +223,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 						extra_support: section.preset.extraSupport,
 						sizes,
 						...(section.show_wall ? { wall_max_boxes: v.wall_boxes, series: v.series } : {}),
-						...(section.show_flat ? { refuse_flat_tiles: v.refuse_flat ? 1 : 0 } : {}),
-						...(section.show_floor ? { floor_max_pile_mm: v.pile || null, floor_stack_boxes: v.stack_boxes || null } : {}),
+						...(section.show_floor ? { floor_method: v.method, interlock_below_mm: v.method === "Interlocked" ? v.below || null : null, floor_max_pile_mm: v.method === "Interlocked" ? v.pile || null : null, floor_stack_boxes: v.stack_boxes || null, floor_size_limits: limits_text(v.limits), series: v.series || "" } : {}),
 					});
 				}
 				d.hide();
@@ -258,7 +236,6 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 	async function load() {
 		$body.html(`<p class="text-muted text-center">${__("Loading…")}</p>`);
 		configs = (await frappe.call({ method: API + "list_bay_configs", type: "GET" })).message;
-		stacking = (await frappe.call({ method: API + "get_stacking_rules", type: "GET" })).message;
 		draw();
 	}
 

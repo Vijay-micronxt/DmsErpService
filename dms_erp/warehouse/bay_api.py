@@ -19,6 +19,7 @@ from dms_erp.approvals.api import (
 	raise_approval_request,
 )
 from dms_erp.pagination import clamp
+from dms_erp.warehouse.bay_config import bay_placement, config_for_bay, load_configs
 from dms_erp.warehouse.setup import ALLOWED_PLACEMENTS
 from dms_erp.warehouse.units import clean_units, unit_field_values, units_of
 from dms_erp.warehouse.utils import (
@@ -32,6 +33,7 @@ from dms_erp.warehouse.utils import (
 	compute_bay_capacity,
 	default_company,
 	default_parent_warehouse,
+	floor_capacity,
 	get_bay,
 	is_buffer_code,
 	normalize_bay_code,
@@ -52,8 +54,15 @@ GEOMETRY_FIELDS = {
 }
 
 
-def _is_floor_config(name: str | None) -> bool:
-	return bool(name) and frappe.db.get_value("Bay Configuration", name, "applies_to") == "floor"
+def _floor_config(code: str | None, bay_type: str | None, bay_config: str | None, placement: str | None) -> dict | None:
+	"""The floor configuration a main bay follows, or None when it is a stand bay (or not a main bay). A floor
+	bay is one picked as Floor placement, given a floor configuration, or in a floor series (C, D) and not
+	told otherwise: see bay_config.bay_placement."""
+	if bay_type != "main":
+		return None
+	bay = {"custom_bay_type": bay_type, "custom_bay_config": bay_config or "", "custom_bay_placement": placement or "", "custom_bay_code": code}
+	configs = load_configs()
+	return config_for_bay(bay, configs) if bay_placement(bay, configs) == "floor" else None
 
 
 def _geometry_values(
@@ -66,9 +75,9 @@ def _geometry_values(
 	clearance can be 0; a length, width or height cannot). A bay saved without them would have
 	no capacity to compute, which is exactly the gap the old hand-entered number papered over."""
 	if floor:
-		# A floor bay has no stand, so no height; the gap, margins and clearance are only there for the capacity
-		# figure (which stays the one every bay gets), so they start at the usual values when left empty.
-		# Zero counts as empty here: an unset number field reads back as 0 from the form.
+		# A floor bay has no stand, so no height, and its capacity comes from its floor area and configuration
+		# (utils.floor_capacity), not from slots, margins or clearance. Those are kept at the usual values only so
+		# the bay can be switched to a stand bay later. Zero counts as empty: an unset number field reads 0.
 		height_mm = height_mm or 0
 		slot_gap_mm = slot_gap_mm or DEFAULT_SLOT_GAP_MM
 		back_margin_boxes = back_margin_boxes or DEFAULT_BACK_MARGIN_BOXES
@@ -103,7 +112,10 @@ def _geometry_values(
 	if min(slot_gap_mm, top_clearance_mm, back_margin_boxes, front_margin_boxes) < 0:
 		frappe.throw(_("Gap, margins and top clearance cannot be negative."), frappe.ValidationError)
 
-	capacity = compute_bay_capacity(length_mm, width_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes)
+	if floor:
+		capacity = floor_capacity({"custom_length_mm": length_mm, "custom_width_mm": width_mm}, None, floor if isinstance(floor, dict) else None)
+	else:
+		capacity = compute_bay_capacity(length_mm, width_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes)
 	return {
 		"custom_length_mm": length_mm,
 		"custom_width_mm": width_mm,
@@ -292,6 +304,29 @@ def _prepare_wall_bay(doc):
 	doc.custom_capacity_boxes = int(config.get("wall_max_boxes") or 0)
 
 
+def _reconcile_placement(doc):
+	"""A main bay's Placement and a configuration picked on it must agree: a floor bay follows a floor row, a stand
+	bay a stand row. Whichever was changed last wins: changing Placement drops a pick of the other kind, and changing
+	the pick moves Placement to match it. Two that disagree on a new bay are refused rather than one silently
+	winning."""
+	if doc.get("custom_bay_type") != "main":
+		return
+	pick = doc.get("custom_bay_config")
+	kind = frappe.db.get_value("Bay Configuration", pick, "applies_to") if pick else None
+	said = doc.get("custom_bay_placement")
+	if kind not in ("stand", "floor") or not said or said == kind:
+		return
+	if not doc.is_new() and doc.has_value_changed("custom_bay_placement"):
+		doc.custom_bay_config = None
+	elif not doc.is_new() and doc.has_value_changed("custom_bay_config"):
+		doc.custom_bay_placement = kind
+	else:
+		frappe.throw(
+			_("Placement is {0}, but the configuration {1} is for a {2} bay. Change one of them.").format(said, pick, kind),
+			frappe.ValidationError,
+		)
+
+
 def on_warehouse_validate(doc, method=None):
 	"""A bay is a Warehouse record, so ERP Desk saves it without passing through this module. These
 	are the rules create_bay/update_bay apply, repeated at the one point every save goes through --
@@ -340,10 +375,14 @@ def on_warehouse_validate(doc, method=None):
 	_lock_saved_sizes(doc)
 	sizes = [fieldname for fieldname, _label in GEOMETRY_FIELDS.values()]
 	watched = [*sizes, "custom_capacity_boxes", "custom_dimensions"]
+	_reconcile_placement(doc)
 	# A bay made before sizes existed has none, and keeps the capacity it was given.
-	floor = _is_floor_config(doc.get("custom_bay_config"))
+	floor = _floor_config(doc.get("custom_bay_code"), doc.get("custom_bay_type"), doc.get("custom_bay_config"), doc.get("custom_bay_placement"))
+	if doc.get("custom_bay_type") == "main" and not doc.get("custom_bay_placement"):
+		# Said out loud so the form and the lists show it: C and D come out floor, the rest stand.
+		doc.custom_bay_placement = "floor" if floor else "stand"
 	complete = all(flt(doc.get(f)) > 0 for f in ("custom_length_mm", "custom_width_mm", *(() if floor else ("custom_height_mm",))))
-	if complete and any(doc.has_value_changed(f) for f in watched + ["custom_bay_config"]):
+	if complete and any(doc.has_value_changed(f) for f in watched + ["custom_bay_config", "custom_bay_placement"]):
 		doc.update(_geometry_values(*[doc.get(f) or 0 for f in sizes], floor=floor))
 
 
@@ -353,7 +392,6 @@ def create_wall_bays():
 	does not have one yet. An explicit action and not a patch: it makes a warehouse per bay, which a site
 	should choose to do, not have done to it by a migrate. Safe to run again."""
 	_assert_can_manage_bays()
-	from dms_erp.warehouse.bay_config import load_configs
 
 	config = next((c for c in load_configs() if c["applies_to"] == "wall"), None)
 	if not config:
@@ -495,6 +533,7 @@ def create_bay(
 	linked_main_bays: list[str] | str | None = None,
 	bay_config: str | None = None,
 	wall_of: str | None = None,
+	placement: str | None = None,
 ):
 	"""`units` is which unit each size was entered in ({"length": "ft", "width": "ft", "height": "ft",
 	"slotGap": "mm", "topClearance": "mm"}, any subset). Display only: the sizes above are always
@@ -519,7 +558,7 @@ def create_bay(
 		{}
 		if bay_type == "wall"
 		else _geometry_values(
-			length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm, floor=_is_floor_config(bay_config)
+			length_mm, width_mm, height_mm, slot_gap_mm, back_margin_boxes, front_margin_boxes, top_clearance_mm, floor=_floor_config(code, bay_type, bay_config, placement)
 		)
 	)
 	unit_values = unit_field_values(clean_units(frappe.parse_json(units) if isinstance(units, str) else units))
@@ -543,6 +582,7 @@ def create_bay(
 			"custom_takes_small_lots": 1 if frappe.parse_json(takes_small_lots) else 0,
 			"custom_allowed_placement": allowed_placement or "both",
 			"custom_bay_config": bay_config or None,
+			"custom_bay_placement": placement or None,
 			"custom_wall_of": wall_of or None,
 			"custom_linked_main_bays": [{"main_bay": name} for name in linked],
 		}
@@ -632,7 +672,8 @@ def _change_bay_sizes(code: str, sizes: dict) -> dict:
 	Management change runs straight away. Capacity is worked out again from the full set of sizes."""
 	bay = get_bay(code)
 	merged = {key: sizes[key] if key in sizes else bay.get(fieldname) for key, (fieldname, _label) in GEOMETRY_FIELDS.items()}
-	for fieldname, value in _geometry_values(*merged.values(), floor=_is_floor_config(bay.get("custom_bay_config"))).items():
+	floor = _floor_config(bay.get("custom_bay_code"), bay.get("custom_bay_type"), bay.get("custom_bay_config"), bay.get("custom_bay_placement"))
+	for fieldname, value in _geometry_values(*merged.values(), floor=floor).items():
 		bay.set(fieldname, value)
 	bay.flags.dms_size_change = True
 	bay.save(ignore_permissions=True)
@@ -660,6 +701,7 @@ def update_bay(code: str, patch: dict, reason: str | None = None):
 		"takesSmallLots": "custom_takes_small_lots",
 		"allowedPlacement": "custom_allowed_placement",
 		"bayConfig": "custom_bay_config",
+		"placement": "custom_bay_placement",
 	}
 
 	# `linkedMainBay` (one) is the older key; `linkedMainBays` (a list of bay ids or codes) replaces the
@@ -690,7 +732,12 @@ def update_bay(code: str, patch: dict, reason: str | None = None):
 		merged = {
 			key: patch[key] if key in patch else bay.get(fieldname) for key, (fieldname, _label) in GEOMETRY_FIELDS.items()
 		}
-		floor = _is_floor_config(patch["bayConfig"] if "bayConfig" in patch else bay.get("custom_bay_config"))
+		floor = _floor_config(
+			bay.get("custom_bay_code"),
+			patch.get("type", bay.get("custom_bay_type")),
+			patch["bayConfig"] if "bayConfig" in patch else bay.get("custom_bay_config"),
+			patch["placement"] if "placement" in patch else bay.get("custom_bay_placement"),
+		)
 		for fieldname, value in _geometry_values(*merged.values(), floor=floor).items():
 			bay.set(fieldname, value)
 	for key, value in patch.items():

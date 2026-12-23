@@ -5,6 +5,7 @@ from dms_erp.auth.utils import resolve_app_roles
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.dashboard import api as dashboard_api
 from dms_erp.finance import claims_api, labour_api, unloading_api
+from dms_erp.finance.test_labour_api import add_day
 from dms_erp.setup.install import create_app_roles
 from dms_erp.warehouse.inward_api import add_truck
 from dms_erp.warehouse.test_fixtures import ensure_company, make_item, make_supplier
@@ -60,7 +61,7 @@ class TestFinanceRole(FrappeTestCase):
 		truck = add_truck(supplier=self.supplier, item=self.item, boxes=40, lr_number="LR-FIN-2")
 		charge = unloading_api.record_charge(inward_truck=truck["id"], contractor="Finance Test Contractor", rate_per_box=5, payment_mode="Cash")
 		record = labour_api.create_labour_record(labourer_name="Finance Test Labourer", daily_rate=500)
-		record = labour_api.add_attendance_day(record["id"], date="2026-10-01", present=True)
+		record = add_day(record["id"], "2026-10-01", present=True)
 		claim = claims_api.file_claim(claim_amount=1200, claim_type="Shortage", supplier=self.supplier, responsibility="Factory")
 
 		frappe.set_user(self.finance_user)
