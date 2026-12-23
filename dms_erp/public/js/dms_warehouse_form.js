@@ -94,8 +94,9 @@ function dmsShowSizesInUnits(frm) {
 	});
 }
 
+// Only a System Manager changes bays (warehouse/bay_api.BAY_EDIT_ROLES); everyone else sees them read-only.
 function dmsIsOwner() {
-	return frappe.user.has_role("DMS Management") || frappe.user.has_role("System Manager");
+	return frappe.user.has_role("System Manager");
 }
 
 function dmsRequestSizeChange(frm) {
@@ -157,16 +158,18 @@ frappe.ui.form.on("Warehouse", {
 		const has_sizes = !frm.is_new() && !frm.doc.is_group && DMS_LOCKED_SIZES.every((f) => frm.doc[f] > 0);
 		if (has_sizes) {
 			DMS_LOCKED_SIZES.forEach((f) => frm.set_df_property(f, "read_only", dmsIsOwner() ? 0 : 1));
-			frm.add_custom_button(__("Request size change"), () => dmsRequestSizeChange(frm));
+			if (dmsIsOwner()) frm.add_custom_button(__("Request size change"), () => dmsRequestSizeChange(frm));
 		}
 		frm.__dms_was_buffer = frm.doc.custom_bay_type === "buffer";
 		// Worked out from the sizes on save (warehouse/bay_api.on_warehouse_validate).
 		const sized = frm.doc.custom_length_mm && frm.doc.custom_width_mm && frm.doc.custom_height_mm;
 		frm.set_df_property("custom_capacity_boxes", "read_only", sized ? 1 : 0);
 		frm.set_df_property("custom_dimensions", "read_only", sized ? 1 : 0);
+		// A bay is read-only for everyone but a System Manager; the server refuses their save as well.
+		if (frm.doc.custom_bay_code && !frm.doc.is_group && !dmsIsOwner()) frm.disable_form();
 		if (frm.is_new()) return;
 		if (frm.doc.is_group) {
-			frm.add_custom_button(__("Create Bays"), () => dms_erp.warehouse.create_bays({ parent_warehouse: frm.doc.name }));
+			if (dmsIsOwner()) frm.add_custom_button(__("Create Bays"), () => dms_erp.warehouse.create_bays({ parent_warehouse: frm.doc.name }));
 		} else if (frm.doc.custom_bay_code) {
 			frm.add_custom_button(__("Move Stock"), () => dms_erp.warehouse.move_stock({ from_bay: frm.doc.name }));
 			frm.add_custom_button(__("Bay Map"), () => frappe.set_route("dms-bay-map"));

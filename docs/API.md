@@ -695,7 +695,8 @@ Box thickness is worked out on every Item save as tile thickness x pieces per bo
 
 `dms_erp.catalog.api.set_packing_type(items, packing_type)` (POST, Purchase/Management/System Manager) tags up to 500 items with one packing type (blank = back to the default) and works their box thickness out again: `{updated, failed: [{item, error}]}`. The staff app calls it in chunks of 200 from Products > "Set packing type", which applies to the items matching the current filters. The bulk Excel sheet's item sheet also has Packing Type and Box Thickness Adjustment (mm) columns.
 | `lead_time_days` | int | default 0 |  |
-| `alt_item` | string | optional | substitute Item code |
+| `alt_item` | string | optional | substitute Item code (kept for old callers; use `alt_items`) |
+| `alt_items` | array of string | optional | any number of substitute Item codes, up to 20 |
 | `hsn_code` | string | optional | only meaningful when india_compliance is installed |
 
 **Response**
@@ -707,14 +708,14 @@ Box thickness is worked out on every Item save as tile thickness x pieces per bo
 
 #### POST `dms_erp.catalog.api.update_product`
 
-**Update product** — Patch-style. `status` is validated against the 5-state list; `altItemId` writes/clears the native Item Alternative link.
+**Update product** — Patch-style. `status` is validated against the 5-state list; `altItemIds` (a list, in order; `[]` clears) replaces the item's native Item Alternative links. The old single `altItemId` is still accepted and still returned as the first of the list.
 
 **Params**
 
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `item` | string | required | Item code |
-| `patch` | object | required | keys: name, category, size, finish, color, swatch, status, piecesPerBox, sqftPerBox, weightPerBoxKg, leadTimeDays, altItemId, hsnCode, seriesRef, bulkQtyThreshold, retailQtyThreshold, dealerCodes, images. `series` (the display label) isn't a settable key — like `create_product`, it's always re-derived from `seriesRef` whenever that key is present in the patch, never independently editable. |
+| `patch` | object | required | keys: name, category, size, finish, color, swatch, status, piecesPerBox, sqftPerBox, weightPerBoxKg, leadTimeDays, altItemIds (or the older altItemId), hsnCode, seriesRef, bulkQtyThreshold, retailQtyThreshold, dealerCodes, images. `series` (the display label) isn't a settable key — like `create_product`, it's always re-derived from `seriesRef` whenever that key is present in the patch, never independently editable. |
 
 **Response**
 
@@ -2692,7 +2693,7 @@ Custom Pick Task doctype — one row per order line, finer-grained than ERPNext'
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `task` | string | required |  |
-| `patch` | object | required | keys: picker, status, allocated, batchNumber, suggestedBayId |
+| `patch` | object | required | keys: picker, status, allocated, batchNumber, suggestedBayId, scanned (only read together with `status: "Picked"`; whether the box was scanned) |
 
 **Response**
 
@@ -2700,7 +2701,9 @@ Custom Pick Task doctype — one row per order line, finer-grained than ERPNext'
 (same shape as one list row)
 ```
 
-> ⚠️ no scan-code verification wired into this call — nothing stops marking Picked without a matching scan
+Refused with a validation error: `allocated` below 0 or above the task's `qty`, and a task left `Picked` with nothing allocated (allocate first, or use `auto_allocate`). Row shape now also carries `scanned` (false = confirmed by hand).
+
+> ⚠️ the server cannot check a scan itself — `scanned` is the floor screen's own report, kept so a hand-confirmed pick is visible afterwards; a pick is not refused for lacking a scan (staff without a working scanner must not be stuck)
 
 
 #### POST `dms_erp.sales.picking_api.auto_allocate`

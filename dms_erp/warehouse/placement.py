@@ -115,14 +115,23 @@ def floor_settings(settings: dict, config: dict) -> dict:
 	return out
 
 
-def stack_limit(dims: tuple[float, float] | None, config: dict | None = None, settings: dict | None = None) -> tuple[str, int, int | None] | None:
+def stack_limit(
+	dims: tuple[float, float] | None,
+	config: dict | None = None,
+	settings: dict | None = None,
+	box_thickness_mm: float | None = None,
+) -> tuple[str, int, int | None] | None:
 	"""(method, most boxes in a stack, boxes in one tier) for a tile of these sizes in a bay with this
 	configuration, or None when the tile has no size or the rules don't cover its height. Shared by plan()
-	(how a lot is split) and a floor bay's capacity (how many stacks of that many it holds)."""
+	(how a lot is split) and a floor bay's capacity (how many stacks of that many it holds).
+
+	An interlocked tier is a full layer: one group of boxes on edge side by side across the tile's long side, so
+	it holds long side / box thickness boxes (the next tier is turned a right angle). With no box thickness known
+	there is no derived figure; a count the warehouse entered for the size always wins."""
 	if not dims:
 		return None
 	settings = settings or placement_settings()
-	if config and config.get("applies_to") == "floor":
+	if config and (config.get("applies_to") == "floor" or config.get("floor_rows")):
 		settings = floor_settings(settings, config)
 	height = max(dims)
 	per_tier = None
@@ -134,6 +143,8 @@ def stack_limit(dims: tuple[float, float] | None, config: dict | None = None, se
 	if height < settings["interlock_below_mm"]:
 		cap = int(settings["interlock_stack_boxes"])
 		per_tier = settings["interlock_per_tier"].get(_size_key(*dims))
+		if not per_tier and box_thickness_mm:
+			per_tier = int(max(dims) // box_thickness_mm) or None
 		if per_tier:
 			# On edge, a tier stands as high as the tile's short side.
 			tiers = int(flt(settings["interlock_max_height_mm"]) // min(dims))
@@ -145,10 +156,16 @@ def stack_limit(dims: tuple[float, float] | None, config: dict | None = None, se
 	return None
 
 
-def plan(dims: tuple[float, float] | None, qty: float, config: dict | None = None, settings: dict | None = None) -> dict | None:
+def plan(
+	dims: tuple[float, float] | None,
+	qty: float,
+	config: dict | None = None,
+	settings: dict | None = None,
+	box_thickness_mm: float | None = None,
+) -> dict | None:
 	"""{method, stacks, text} for `qty` boxes of a `dims` tile in a bay with this configuration, or None
 	when the tile has no size or the rules don't cover its height."""
-	limit = stack_limit(dims, config, settings)
+	limit = stack_limit(dims, config, settings, box_thickness_mm)
 	if not limit:
 		return None
 	method, cap, per_tier = limit

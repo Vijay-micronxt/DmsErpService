@@ -33,7 +33,8 @@ MM_PER_INCH = 25.4
 # are the part still to be confirmed with them.
 DEFAULT_CONFIGS = [
 	("7 ft 8 in stand", "stand", 92 * MM_PER_INCH, 2500, 1, 0, [(600, 1200), (1200, 2400), (1200, 1200)]),
-	("6 ft 4 in stand", "stand", 76 * MM_PER_INCH, 1900, 1, 0, [(600, 600), (1200, 1800), (300, 600)]),
+	# 600x600 and 300x600 are not listed: a tile under 610 mm is a floor-bay tile (see tile_home).
+	("6 ft 4 in stand", "stand", 76 * MM_PER_INCH, 1900, 1, 0, [(1200, 1800)]),
 	(
 		"10 ft 3 in stand",
 		"stand",
@@ -67,7 +68,11 @@ REFUSE_FLAT_MIN_HEIGHT_MM = 3000
 
 
 # (name, tiles under mm, lots up to boxes, series).
-DEFAULT_SERIES_RULES = [
+# None seeded any more: which bays take a tile is decided by floor against stand (see tile_home), not by naming
+# series letters. The rows stay for a client who wants an extra series rule of their own.
+DEFAULT_SERIES_RULES: list[tuple] = []
+# What older sites were seeded with, so the patch that retires them only removes rows nobody has edited.
+RETIRED_SERIES_RULES = [
 	("Small tiles (under 3 ft)", 914, None, "C, D"),
 	("Small lots (50 boxes or fewer)", None, 50, "C, D"),
 ]
@@ -197,11 +202,15 @@ def floor_series(configs: list[dict]) -> set[str]:
 
 
 def bay_placement(bay, configs: list[dict] | None = None) -> str | None:
-	"""How a main bay is kept: "floor" (no stand: no height, no margins, sized by its configuration) or
-	"stand" (boxes standing in slots, sized from its height and margins). Only a main bay has one.
+	"""How a bay is kept: "floor" (no stand: no height, no margins, sized by its configuration) or
+	"stand" (boxes standing in slots, sized from its height and margins). A buffer bay is always floor; a main bay
+	picks (below); a wall bay has none.
 
 	In order: a configuration picked on the bay (a floor row makes it a floor bay), the Placement the bay
 	itself says, then its series (C and D are floor bays by default, set on the floor row)."""
+	if bay.get("custom_bay_type") == "buffer":
+		# A buffer bay has no stand (client): its boxes are piled on the floor like a C or D bay, whatever its code.
+		return "floor"
 	if bay.get("custom_bay_type") != "main":
 		return None
 	configs = load_configs() if configs is None else configs
@@ -233,7 +242,12 @@ def _floor_view(row: dict, configs: list[dict]) -> dict:
 def config_for_bay(bay, configs: list[dict] | None = None) -> dict | None:
 	configs = load_configs() if configs is None else configs
 	found = _config_for_bay(bay, configs)
-	return _floor_view(found, configs) if found and found["applies_to"] == "floor" else found
+	if found and found["applies_to"] == "floor":
+		return _floor_view(found, configs)
+	if found and found["applies_to"] == "buffer":
+		# The buffer row says which sizes it takes; how they are piled comes from the floor rows, as for any floor bay.
+		return {**found, "floor_rows": [c for c in configs if c["applies_to"] == "floor"]}
+	return found
 
 
 def _config_for_bay(bay, configs: list[dict]) -> dict | None:
@@ -271,6 +285,31 @@ def tile_dims(item_code: str | None) -> tuple[float, float] | None:
 	if not row or not (row.custom_width_mm and row.custom_height_mm):
 		return None
 	return flt(row.custom_width_mm), flt(row.custom_height_mm)
+
+
+def tile_home(configs: list[dict], dims: tuple[float, float] | None, interlock_below_mm: float | None = None) -> str | None:
+	"""Which kind of main bay takes a tile: "floor" or "stand", or None when it can't be said. Decided by the
+	configuration, not by bay series letters:
+
+	- a tile whose long side is under the Interlocked floor row's size (610 mm: 600 and under) is a floor-bay tile;
+	- a size that some stand row lists is a stand-bay tile: the bay height decides, through the sizes it lists;
+	- any other size (not listed by a stand row, not that small) has only floor bays that take it (the Flat row's
+	  highest tile still limits it), so it is left to the bay's own configuration."""
+	if not dims:
+		return None
+	below = flt(interlock_below_mm)
+	if not below:
+		for c in configs:
+			if c["applies_to"] == "floor" and c.get("floor_method") == "Interlocked" and c.get("interlock_below_mm"):
+				below = flt(c["interlock_below_mm"])
+				break
+	if below and max(dims) < below:
+		return "floor"
+	mine = tuple(sorted((round(dims[0]), round(dims[1]))))
+	for c in configs:
+		if c["applies_to"] == "stand" and any(tuple(sorted((round(w), round(h)))) == mine for w, h in c["sizes"]):
+			return "stand"
+	return None
 
 
 def config_allows(config: dict | None, dims: tuple[float, float] | None) -> tuple[bool, str | None]:

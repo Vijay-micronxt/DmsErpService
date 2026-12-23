@@ -26,7 +26,7 @@ from frappe import _
 from frappe.utils import add_days, add_months, today
 
 from dms_erp.approvals.api import _users_with_any_role
-from dms_erp.catalog.api import _get_alt_item
+from dms_erp.catalog.api import _get_alt_items
 from dms_erp.catalog.sample_api import (
 	SAMPLE_DISPLAY_ROLES,
 	_assert_can_manage_display,
@@ -150,13 +150,13 @@ def _candidates(item: str | None = None) -> list[dict]:
 
 
 def _alternates(item: str) -> list[dict]:
-	"""What to put up instead: the item's mapped alternative first, then Active items of the same
-	size and base colour (of the same series when the item has no base colour recorded)."""
+	"""What to put up instead: the alternatives staff mapped to the item first (every one that is still
+	Active), then Active items of the same size and base colour (of the same series when the item has
+	no base colour recorded). Mapped ones are never cut off by the limit, which only caps the filler."""
 	source = frappe.db.get_value("Item", item, ["custom_size", "custom_base_colour", "custom_series_ref"], as_dict=True)
 	codes = []
-	mapped = _get_alt_item(item)
-	if mapped and (frappe.db.get_value("Item", mapped, "custom_discontinuation_status") or "Active") == "Active":
-		codes.append(mapped)
+	mapped = [m for m in _get_alt_items(item) if (frappe.db.get_value("Item", m, "custom_discontinuation_status") or "Active") == "Active"]
+	codes.extend(mapped)
 
 	filters = {"name": ["!=", item], "disabled": 0, "custom_discontinuation_status": ["in", ["Active", ""]]}
 	if source.custom_size and source.custom_base_colour:
@@ -168,8 +168,8 @@ def _alternates(item: str) -> list[dict]:
 	if filters:
 		codes += frappe.get_all("Item", filters=filters, pluck="name", order_by="name asc", limit=ALTERNATE_LIMIT)
 
-	codes = list(dict.fromkeys(codes))[:ALTERNATE_LIMIT]
-	return [{"item": code, "itemName": frappe.db.get_value("Item", code, "item_name"), "mapped": code == mapped} for code in codes]
+	codes = list(dict.fromkeys(codes))[: max(ALTERNATE_LIMIT, len(mapped))]
+	return [{"item": code, "itemName": frappe.db.get_value("Item", code, "item_name"), "mapped": code in mapped} for code in codes]
 
 
 def _removals(item: str | None = None) -> list[dict]:

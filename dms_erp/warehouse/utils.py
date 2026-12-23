@@ -18,6 +18,7 @@ from dms_erp.warehouse.bay_config import (
 	load_configs,
 	series_required,
 	tile_dims,
+	tile_home,
 )
 from dms_erp.warehouse.units import size_label, units_of
 
@@ -357,6 +358,16 @@ def item_packing(item_code: str | None) -> dict:
 	}
 
 
+def interlock_footprint(tile: tuple[float, float], per_tier: int | None, box_thickness_mm: float | None) -> float:
+	"""The side of the square an interlocked stack takes: a tier is one group `per_tier` boxes wide (box thickness
+	each) and as long as the tile, and every other tier is turned a right angle, so the stack is as wide as the
+	larger of the two."""
+	long_side = max(tile)
+	if per_tier and box_thickness_mm:
+		return max(long_side, per_tier * box_thickness_mm)
+	return long_side
+
+
 def floor_capacity(bay, dims: tuple[float, float] | None, config: dict | None, settings: dict | None = None, box_thickness_mm: float | None = None) -> dict:
 	"""What a floor bay holds, from the bay's floor area and its configuration instead of its height and margins.
 
@@ -365,25 +376,21 @@ def floor_capacity(bay, dims: tuple[float, float] | None, config: dict | None, s
 	boxes a stack and pile height, else the site-wide figures). Each stack is one "slot": a different lot never
 	shares a stack, the same rule that stops lots sharing a slot on a stand bay.
 
-	The footprint is the tile itself for a flat stack. An interlocked tier is two rows of boxes on edge (like books)
-	at right angles, each `boxes in a tier / 2` boxes of the box thickness wide and as long as the tile; the next
-	tier is the same pair turned half a circle, which fills the corner the one below leaves. A stack therefore
-	takes a rectangle of the tile's long side by (long side + a row's width). Without the tier count or the box
-	thickness it is a square of the tile's long side. That is our reading of the client's interlock picture, not a
-	figure they have given, so the result is always marked approximate. With no item it is worked out for a
-	600 x 600 tile."""
+	The footprint is the tile itself for a flat stack. An interlocked tier is a full layer: one group of boxes on edge
+	(like books) side by side, as long as the tile, `boxes in a tier` of the box thickness wide; the next tier is
+	turned a right angle. A stack therefore takes a square of the larger of the tile's long side and a tier's
+	width (see interlock_footprint). That is our reading of the client's interlock picture, not a figure they have
+	given, so the result is always marked approximate. With no item it is worked out for a 600 x 600 tile."""
 	from dms_erp.warehouse import placement
 
 	length, width = flt(bay.get("custom_length_mm")), flt(bay.get("custom_width_mm"))
 	tile = dims or (REFERENCE_TILE_WIDTH_MM, REFERENCE_TILE_WIDTH_MM)
-	limit = placement.stack_limit(tile, config, settings)
+	limit = placement.stack_limit(tile, config, settings, box_thickness_mm)
 	if not length or not width or not limit or limit[0] == placement.STAND or limit[1] <= 0:
 		return {"capacityBoxes": 0, "boxesPerSlot": None, "slots": None, "stacks": None, "exact": False}
 	method, per_stack, per_tier = limit
 	if method == placement.INTERLOCK:
-		long_side = max(tile)
-		a = long_side
-		b = long_side + (per_tier / 2) * box_thickness_mm if per_tier and box_thickness_mm else long_side
+		a = b = interlock_footprint(tile, per_tier, box_thickness_mm)
 	else:
 		a, b = tile
 	stacks = max(math.floor(length / a) * math.floor(width / b), math.floor(length / b) * math.floor(width / a))
@@ -915,6 +922,7 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 
 	# Damaged and claim stock goes to its own bays whatever its size or quantity.
 	only_series = series_required(configs, dims, qty)[0] if kind == "normal" else set()
+	home = tile_home(configs, dims, settings["interlock_below_mm"]) if kind == "normal" else None
 
 	def build(types=None, extra_filters=None):
 		filters = {"custom_bay_status": "active", "is_group": 0, **(extra_filters or {})}
@@ -934,6 +942,9 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 			# Ticked categories make the bay strict: it is not offered to any other category. A bay with none ticked
 			# takes any category (and the slot rule alone keeps lots apart).
 			if kind == "normal" and not category_allowed(bay, category):
+				continue
+			# Floor tiles go to floor bays and stand tiles to stand bays, whatever the series letters are.
+			if kind == "normal" and home and bay.custom_bay_type == "main" and bay_placement(bay, configs) != home:
 				continue
 			if item and not config_allows(config, dims)[0]:
 				continue
@@ -998,8 +1009,9 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 		seen.add(bay_id)
 		take = min(remaining, entry["free"])
 		# Interlocked and flat are floor-bay methods; a stand bay just holds the tile standing.
-		on_floor = bool(entry["config"]) and entry["config"]["applies_to"] == "floor"
-		how = placement.plan(dims, take, entry["config"], settings) if kind == "normal" and on_floor else None
+		on_floor = bool(entry["config"]) and (entry["config"]["applies_to"] == "floor" or bool(entry["config"].get("floor_rows")))
+		thickness = packing["boxThicknessMm"] if packing else None
+		how = placement.plan(dims, take, entry["config"], settings, thickness) if kind == "normal" and on_floor else None
 		split.append({"bay": answer(entry)["bay"], "qty": take, "reason": reason, "placement": how})
 		remaining -= take
 
@@ -1043,6 +1055,10 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 		config, dims = config_for_bay(bay, configs), tile_dims(item)
 		only_series = series_required(configs, dims, qty)[0]
 		allowed, why = config_allows(config, dims)
+		home = tile_home(configs, dims, placement.placement_settings()["interlock_below_mm"])
+		if home and bay.custom_bay_type == "main" and bay_placement(bay, configs) != home:
+			# A warning, not an error, like the series rule: an error would stop a receipt while the right kind of bay is full.
+			issues.append({"level": "warning", "message": f"A tile this size belongs in a {home} bay; {row['code']} is a {'floor' if home == 'stand' else 'stand'} bay."})
 		if only_series and bay.custom_bay_type in ("main", "buffer") and bay_series(bay.custom_bay_code) not in only_series:
 			# A warning, not an error: an error would stop a receipt while the allowed series has no room.
 			issues.append({"level": "warning", "message": f"This lot belongs in {' or '.join(sorted(only_series))} bays only (Bay Configuration)."})

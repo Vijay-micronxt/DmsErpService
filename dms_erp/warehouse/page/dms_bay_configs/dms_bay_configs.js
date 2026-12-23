@@ -50,6 +50,9 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 
 	const $body = $('<div style="padding:12px 0"></div>').appendTo(page.body);
 	page.set_primary_action(__("Refresh"), () => load());
+	// Warehouse and Management change bay configurations (and System Manager). The server refuses anyone else,
+	// this only stops offering what would be refused.
+	const can_edit = ["System Manager", "DMS Warehouse", "DMS Management"].some((r) => frappe.user.has_role(r));
 
 	const size_text = (s) => `${s.widthMm} x ${s.heightMm}`;
 
@@ -61,7 +64,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 					return `<div style="margin:18px 0">
 						<div class="flex justify-between" style="align-items:flex-end;margin-bottom:6px">
 							<div style="max-width:760px"><h5 style="margin:0">${esc(section.title)}</h5><div class="small text-muted">${esc(section.description)}</div></div>
-							<button class="btn btn-primary btn-sm" data-add="${section.key}">${esc(section.add)}</button>
+							${can_edit ? `<button class="btn btn-primary btn-sm" data-add="${section.key}">${esc(section.add)}</button>` : ""}
 						</div>
 						<table class="table table-bordered" style="background:var(--card-bg)">
 							<thead><tr><th>${__("Configuration")}</th>${section.show_height ? `<th>${__("Bay height")}</th>` : ""}${section.show_wall ? `<th>${__("Boxes held")}</th><th>${__("Series")}</th>` : ""}${section.show_floor ? `<th>${__("Method")}</th><th>${__("Floor series")}</th><th>${__("Tiles under")}</th><th>${__("Highest pile")}</th><th>${__("Boxes a stack")}</th>` : ""}<th>${__("Highest tile")}</th><th>${__("Tile sizes (mm)")}</th><th>${__("Bays")}</th><th></th></tr></thead>
@@ -75,7 +78,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 												<td>${c.highestTileMm ? esc(c.highestTileMm) + " mm" : __("No limit")}</td>
 												<td>${c.sizes.length ? c.sizes.map((s) => `<span class="indicator-pill gray" style="margin:2px">${esc(size_text(s))}</span>`).join("") : `<span class="text-muted">${__("Any size")}</span>`}</td>
 												<td>${esc(c.baysChosen)}</td>
-												<td style="white-space:nowrap"><a data-edit="${esc(c.id)}" data-section="${section.key}" style="cursor:pointer">${__("Edit")}</a> · <a data-del="${esc(c.id)}" style="cursor:pointer">${__("Delete")}</a></td></tr>`
+												<td style="white-space:nowrap">${can_edit ? `<a data-edit="${esc(c.id)}" data-section="${section.key}" style="cursor:pointer">${__("Edit")}</a> · <a data-del="${esc(c.id)}" style="cursor:pointer">${__("Delete")}</a>` : ""}</td></tr>`
 											)
 											.join("")
 									: `<tr><td colspan="8" class="text-muted text-center">${__("None yet.")}</td></tr>`
@@ -107,7 +110,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 		return `<div style="margin:18px 0">
 			<div class="flex justify-between" style="align-items:flex-end;margin-bottom:6px">
 				<div style="max-width:760px"><h5 style="margin:0">${__("Which series a lot goes to")}</h5><div class="small text-muted">${__("A lot that matches a rule is offered those bay series only, and what doesn't fit there is left unplaced. Delete a rule to lift it.")}</div></div>
-				<button class="btn btn-primary btn-sm" data-add-rule>${__("Add rule")}</button>
+				${can_edit ? `<button class="btn btn-primary btn-sm" data-add-rule>${__("Add rule")}</button>` : ""}
 			</div>
 			<table class="table table-bordered" style="background:var(--card-bg)">
 				<thead><tr><th>${__("Rule")}</th><th>${__("Tiles under")}</th><th>${__("Lots up to")}</th><th>${__("Only these series")}</th><th></th></tr></thead>
@@ -117,7 +120,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 								.map(
 									(c) => `<tr><td><b>${esc(c.name)}</b></td><td>${c.tilesUnderMm ? esc(c.tilesUnderMm) + " mm" : "—"}</td>
 									<td>${c.lotUpToBoxes ? esc(c.lotUpToBoxes) + " " + __("boxes") : "—"}</td><td>${esc(c.series)}</td>
-									<td style="white-space:nowrap"><a data-rule="${esc(c.id)}" style="cursor:pointer">${__("Edit")}</a> · <a data-del="${esc(c.id)}" style="cursor:pointer">${__("Delete")}</a></td></tr>`
+									<td style="white-space:nowrap">${can_edit ? `<a data-rule="${esc(c.id)}" style="cursor:pointer">${__("Edit")}</a> · <a data-del="${esc(c.id)}" style="cursor:pointer">${__("Delete")}</a>` : ""}</td></tr>`
 								)
 								.join("")
 						: `<tr><td colspan="5" class="text-muted text-center">${__("No rules: any series may be offered.")}</td></tr>`

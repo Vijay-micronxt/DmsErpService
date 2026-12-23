@@ -1,3 +1,5 @@
+import itertools
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from frappe.utils import add_days, today
@@ -22,6 +24,9 @@ from dms_erp.warehouse.test_fixtures import (
 DISPATCH = str(add_days(today(), 30))
 
 
+_OWN_ITEMS = itertools.count(1)
+
+
 class TestPickingApi(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
@@ -41,11 +46,12 @@ class TestPickingApi(FrappeTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
-	def _make_order_in_picking(self, qty):
-		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.item, qty=qty, source="Phone")
+	def _make_order_in_picking(self, qty, item=None):
+		item = item or self.item
+		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=item, qty=qty, source="Phone")
 		order = order_api.create_order(
 			dealer=self.dealer,
-			lines=[{"item": self.item, "qty": qty}],
+			lines=[{"item": item, "qty": qty}],
 			expected_dispatch=DISPATCH,
 			customer_address=self.billing_address,
 			shipping_address_name=self.shipping_address,
@@ -55,10 +61,13 @@ class TestPickingApi(FrappeTestCase):
 		return order
 
 	def test_auto_allocate_reads_real_stock(self):
+		# The order comes first: once an item has stock, an order for more than is free is refused
+		# (6 Nov 2026 backorder rule), so 25 against 15 can only exist as a backorder stocked later.
+		item = self._stocked_item()
+		order = self._make_order_in_picking(qty=25, item=item)
 		allocation_api.create_allocation(
-			item=self.item, batch_no="PICK-BATCH-1", total_qty=15, lines=[{"bay": "PICK-A-01", "qty": 15}], supplier=self.supplier
+			item=item, batch_no="PICK-BATCH-1", total_qty=15, lines=[{"bay": "PICK-A-01", "qty": 15}], supplier=self.supplier
 		)
-		order = self._make_order_in_picking(qty=25)
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]
 
 		allocated = picking_api.auto_allocate(task["id"])
@@ -98,17 +107,74 @@ class TestPickingApi(FrappeTestCase):
 			bay_type = frappe.db.get_value("Warehouse", task["suggestedBayId"], "custom_bay_type")
 			self.assertNotEqual(bay_type, "damage")
 
+	def _stocked_item(self, stock=0):
+		"""An item of this test's own, so what the other tests allocated or ordered on the shared
+		one (they all run in one transaction) cannot decide whether the order below is accepted."""
+		code = f"PICK-OWN-{next(_OWN_ITEMS)}"
+		item = make_item(code, "Vitrified")
+		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
+		if stock:
+			allocation_api.create_allocation(
+				item=item, batch_no=f"{code}-B", total_qty=stock, lines=[{"bay": "PICK-A-01", "qty": stock}], supplier=self.supplier
+			)
+		return item
+
 	def test_patch_task_assigns_picker(self):
-		order = self._make_order_in_picking(qty=5)
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		picking_api.auto_allocate(task["id"])
 
 		updated = picking_api.patch_task(task["id"], {"picker": "Administrator", "status": "Picked"})
 		self.assertEqual(updated["picker"], "Administrator")
 		self.assertEqual(updated["status"], "Picked")
 
-	def test_asking_for_a_status_gives_only_that_status_newest_first_with_a_time(self):
-		order = self._make_order_in_picking(qty=5)
+	def test_a_task_cannot_be_picked_with_nothing_allocated(self):
+		"""Dispatch only looks at "Picked", so a task ticked off with no stock behind it used to
+		let the order through. The refusal is on the server, not just a disabled button."""
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		self.assertEqual(task["allocated"], 0)
+
+		with self.assertRaises(frappe.ValidationError):
+			picking_api.patch_task(task["id"], {"status": "Picked"})
+		self.assertEqual(picking_api.list_pick_tasks(order["id"])["items"][0]["status"], "Pending")
+
+	def test_a_task_cannot_be_given_more_than_the_order_asked_for_or_less_than_nothing(self):
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+
+		with self.assertRaises(frappe.ValidationError):
+			picking_api.patch_task(task["id"], {"allocated": 6})
+		with self.assertRaises(frappe.ValidationError):
+			picking_api.patch_task(task["id"], {"allocated": -1})
+		self.assertEqual(picking_api.patch_task(task["id"], {"allocated": 5})["allocated"], 5)
+
+	def test_a_picked_task_cannot_be_emptied_afterwards(self):
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		picking_api.auto_allocate(task["id"])
+		picking_api.patch_task(task["id"], {"status": "Picked"})
+
+		with self.assertRaises(frappe.ValidationError):
+			picking_api.patch_task(task["id"], {"allocated": 0})
+
+	def test_a_pick_records_whether_the_box_was_scanned(self):
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=10))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		picking_api.auto_allocate(task["id"])
+		self.assertFalse(task["scanned"])
+
+		by_hand = picking_api.patch_task(task["id"], {"status": "Picked"})
+		self.assertFalse(by_hand["scanned"])
+		scanned = picking_api.patch_task(task["id"], {"status": "Picked", "scanned": True})
+		self.assertTrue(scanned["scanned"])
+		self.assertTrue(picking_api.list_pick_tasks(order["id"], status="Picked")["items"][0]["scanned"])
+
+	def test_asking_for_a_status_gives_only_that_status_newest_first_with_a_time(self):
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		picking_api.auto_allocate(task["id"])
 		self.assertEqual(picking_api.list_pick_tasks(order["id"], status="Picked")["items"], [])
 
 		picking_api.patch_task(task["id"], {"picker": "Administrator", "status": "Picked"})

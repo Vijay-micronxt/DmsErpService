@@ -40,7 +40,14 @@ from dms_erp.warehouse.utils import (
 	serialize_bay,
 )
 
+# Who works with bays day to day: allocate, move and pick stock, print labels, view the Bay Master and the
+# bay configurations. These roles are NOT allowed to change what a bay is -- see BAY_EDIT_ROLES.
 BAY_WRITE_ROLES = {"DMS Warehouse", "DMS Management", "System Manager"}
+# Who may create, change or delete the Bay Master (client request, Dec 2026). A bay's size decides where every
+# box in the godown may go, so changing it is an administrator's call, not something warehouse or management
+# staff do while working. Bay Configuration rows are no longer here: see bay_config_api._assert_can_manage. Kept apart from
+# BAY_WRITE_ROLES on purpose: that one also gates stock movement, which these staff must keep doing.
+BAY_EDIT_ROLES = {"System Manager"}
 
 # camelCase patch key -> (Warehouse fieldname, human label). Order is the order the form shows them.
 GEOMETRY_FIELDS = {
@@ -129,9 +136,13 @@ def _geometry_values(
 	}
 
 
+def can_edit_bays() -> bool:
+	return bool(set(frappe.get_roles(frappe.session.user)) & BAY_EDIT_ROLES)
+
+
 def _assert_can_manage_bays():
-	if not set(frappe.get_roles(frappe.session.user)) & BAY_WRITE_ROLES:
-		frappe.throw(_("Only Warehouse or Management can manage bays."), frappe.PermissionError)
+	if not can_edit_bays():
+		frappe.throw(_("Only a System Manager can create or change bays."), frappe.PermissionError)
 
 
 def _assert_valid_main_bay_link(linked_main_bay: str | None):
@@ -327,12 +338,32 @@ def _reconcile_placement(doc):
 		)
 
 
+def _assert_desk_may_edit_bay(doc):
+	"""The Desk half of BAY_EDIT_ROLES. DMS Warehouse and DMS Management hold create/write on Warehouse
+	(so a Link's quick-create works), which would otherwise let them edit a bay from the form. Saves made by
+	this module's own endpoints run with ignore_permissions after their own role check, and migrations and
+	imports run as an administrator, so only a person's own Desk save is judged here."""
+	if doc.flags.ignore_permissions or can_edit_bays():
+		return
+	if frappe.flags.in_patch or frappe.flags.in_install or frappe.flags.in_migrate or frappe.flags.in_import:
+		return
+	before = doc.get_doc_before_save()
+	if before is not None and not any(
+		doc.get(field.fieldname) != before.get(field.fieldname)
+		for field in doc.meta.fields
+		if field.fieldname.startswith("custom_") and field.fieldtype not in ("Table", "Section Break", "Column Break")
+	):
+		return
+	frappe.throw(_("Only a System Manager can create or change bays."), frappe.PermissionError)
+
+
 def on_warehouse_validate(doc, method=None):
 	"""A bay is a Warehouse record, so ERP Desk saves it without passing through this module. These
 	are the rules create_bay/update_bay apply, repeated at the one point every save goes through --
 	above all, capacity is worked out from the sizes and never typed in."""
 	if doc.is_group or not doc.get("custom_bay_code"):
 		return
+	_assert_desk_may_edit_bay(doc)
 	doc.custom_bay_code = normalize_bay_code(doc.custom_bay_code)
 	if doc.has_value_changed("custom_bay_code") and frappe.db.exists(
 		"Warehouse", {"custom_bay_code": doc.custom_bay_code, "name": ["!=", doc.name or ""]}

@@ -259,6 +259,33 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		config = config_for_bay(frappe.get_doc("Warehouse", {"custom_bay_code": "C93"}))
 		self.assertEqual(placement.stack_limit((300, 400), config, settings)[:2], (placement.FLAT, 12))
 
+	def test_tiles_under_the_interlock_size_go_only_to_floor_bays(self):
+		# 600x600 is a floor-bay tile (under 610 mm) whatever a stand row lists: no series letters are involved.
+		item = self._item("BCF-HOME-1", 600, 600)
+		self._bay("BCF-HOME-S1", H_6_4)
+		self._floor_bay("C96")
+		offered = {s["bay"]["code"] for s in suggest_bays("Vitrified", 10, "normal", item)["main"]}
+		self.assertIn("C96", offered)
+		self.assertNotIn("BCF-HOME-S1", offered)
+		issues = validate_allocation("BCF-HOME-S1", 10, "Vitrified", item)
+		self.assertTrue(any(i["level"] == "warning" and "floor bay" in i["message"] for i in issues))
+
+	def test_a_size_a_stand_row_lists_goes_only_to_stand_bays(self):
+		item = self._item("BCF-HOME-2", 600, 1200)
+		self._bay("BCF-HOME-S2", H_7_8)
+		self._floor_bay("C97")
+		offered = {s["bay"]["code"] for s in suggest_bays("Vitrified", 10, "normal", item)["main"]}
+		self.assertIn("BCF-HOME-S2", offered)
+		self.assertNotIn("C97", offered)
+
+	def test_a_short_size_no_stand_row_lists_goes_to_floor_bays(self):
+		item = self._item("BCF-HOME-3", 200, 1200)
+		self._bay("BCF-HOME-S3", H_7_8)
+		self._floor_bay("C98")
+		offered = {s["bay"]["code"] for s in suggest_bays("Vitrified", 10, "normal", item)["main"]}
+		self.assertIn("C98", offered)
+		self.assertNotIn("BCF-HOME-S3", offered)
+
 	def test_a_floor_bay_needs_no_height_or_margins(self):
 		bay = self._floor_bay("C91")
 		self.assertEqual(bay["heightMm"], 0)
@@ -304,7 +331,9 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		for code, expected in (("C2", "floor"), ("D37", "floor"), ("A1", "stand"), ("B9", "stand")):
 			bay = {"custom_bay_type": "main", "custom_bay_code": code}
 			self.assertEqual(bay_placement(bay, configs), expected, code)
-		self.assertIsNone(bay_placement({"custom_bay_type": "buffer", "custom_bay_code": "C6A"}, configs))
+		# A buffer bay has no stand, whatever its code; a wall bay has no placement at all.
+		self.assertEqual(bay_placement({"custom_bay_type": "buffer", "custom_bay_code": "A6A"}, configs), "floor")
+		self.assertIsNone(bay_placement({"custom_bay_type": "wall", "custom_bay_code": "A1W"}, configs))
 
 	def test_a_bay_can_say_stand_or_floor_whatever_its_series(self):
 		from dms_erp.warehouse.bay_config import bay_placement
@@ -333,10 +362,16 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		self.assertEqual((got["slots"], got["boxesPerSlot"], got["capacityBoxes"]), (120, 20, 2400))
 		# 600x1200 is flat: stacks across the bay both ways round, the better one counts.
 		self.assertEqual(floor_capacity(bay, (600, 1200), floor, settings)["slots"], max(20 * 1, 10 * 2))
-		# An interlocked tier is two rows of 5 boxes x 53 mm = 265 mm at right angles: a stack takes 400 x 665 mm.
+		# A tier the warehouse counted wins: 10 boxes x 53 mm = 530 mm is wider than the 400 mm tile, so a stack
+		# (tiers turned a right angle) takes a 530 mm square: 23 x 3 stacks, 50 boxes each (5 tiers of 10).
+		plain = {"applies_to": "floor", "floor_stack_boxes": None, "floor_max_pile_mm": None, "sizes": []}
 		tiered = {**settings, "interlock_stack_boxes": 50, "interlock_per_tier": {(400, 400): 10}}
-		packed = floor_capacity(bay, (400, 400), {"applies_to": "floor", "floor_stack_boxes": None, "floor_max_pile_mm": None, "sizes": []}, tiered, box_thickness_mm=53)
-		self.assertEqual((packed["slots"], packed["boxesPerSlot"], packed["capacityBoxes"]), (72, 50, 72 * 50))
+		packed = floor_capacity(bay, (400, 400), plain, tiered, box_thickness_mm=53)
+		self.assertEqual((packed["slots"], packed["boxesPerSlot"], packed["capacityBoxes"]), (23 * 3, 50, 23 * 3 * 50))
+		# Counted nothing: a tier is a full layer, 400 / 53 = 7 boxes (371 mm wide), so the stack stays 400 mm square
+		# (30 x 4 stacks) and 5 tiers of 7 = 35 boxes.
+		full = floor_capacity(bay, (400, 400), plain, {**settings, "interlock_stack_boxes": 50}, box_thickness_mm=53)
+		self.assertEqual((full["slots"], full["boxesPerSlot"], full["capacityBoxes"]), (120, 35, 120 * 35))
 		# A tile that only stands has no floor capacity.
 		self.assertEqual(floor_capacity(bay, (1200, 2400), floor, settings)["capacityBoxes"], 0)
 

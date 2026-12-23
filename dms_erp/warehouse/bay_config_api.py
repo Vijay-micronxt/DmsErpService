@@ -7,13 +7,27 @@ from frappe import _
 from frappe.utils import flt
 
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
-from dms_erp.warehouse.bay_config import load_configs
+from dms_erp.warehouse.bay_config import (
+	_floor_view,
+	bay_placement,
+	config_for_bay,
+	load_configs,
+)
 from dms_erp.warehouse.placement import DEFAULTS
 
 
 def _assert_can_manage():
+	"""Warehouse and Management may add, change and delete configurations (client decision, Dec 2026, reversing the
+	earlier System-Manager-only rule): the tile sizes a bay height takes are warehouse knowledge that changes
+	as bays are measured and new sizes arrive. The Bay Master itself (a bay's own size) stays System Manager only."""
 	if not set(frappe.get_roles(frappe.session.user)) & BAY_WRITE_ROLES:
-		frappe.throw(_("Only Warehouse or Management can manage bay configurations."), frappe.PermissionError)
+		frappe.throw(_("Only Warehouse or Management can change bay configurations."), frappe.PermissionError)
+
+
+def _assert_can_view():
+	"""Bay configurations are a warehouse matter: Purchase and Sales have no reason to read the tile rules."""
+	if not set(frappe.get_roles(frappe.session.user)) & BAY_WRITE_ROLES:
+		frappe.throw(_("Only Warehouse or Management can view bay configurations."), frappe.PermissionError)
 
 
 def _serialize(config: dict, bay_counts: dict[str, int]) -> dict:
@@ -55,6 +69,7 @@ def _sizes(value) -> list[dict]:
 
 @frappe.whitelist(methods=["GET"])
 def list_bay_configs():
+	_assert_can_view()
 	counts = _counts()
 	return [_serialize(c, counts) for c in load_configs()]
 
@@ -153,6 +168,7 @@ STACKING_FIELDS = {
 
 @frappe.whitelist(methods=["GET"])
 def get_stacking_rules():
+	_assert_can_view()
 	doc = frappe.get_cached_doc("DMS Warehouse Settings")
 	return {key: doc.get(field) or DEFAULTS[field] for key, field in STACKING_FIELDS.items()}
 
@@ -192,3 +208,156 @@ def delete_bay_config(config: str):
 		frappe.throw(_("Some bays use {0}. Choose another configuration for them first.").format(config), frappe.ValidationError)
 	frappe.delete_doc("Bay Configuration", config, ignore_permissions=True)
 	return {"deleted": config}
+
+
+@frappe.whitelist(methods=["GET"])
+def size_preview(config: str, width_mm: float, height_mm: float):
+	"""The real bay calculation for one tile size on one configuration, for the picture beside it: slots along the
+	length, the lower row, the upper rows, the levels and the capacity, worked out by the same function the
+	allocation uses. The bay is one that already uses this configuration (its own length, width, gap and margins),
+	else a 40 x 6 ft bay with the usual margins. The box is as thick as the median box of the items that have this
+	size (a box's thickness is the item's, not the size's); with none it is the reference thickness and
+	`thicknessKnown` says so. The tile is stood on its long side, as the capacity does."""
+	import statistics
+
+	from dms_erp.warehouse.utils import (
+		DEFAULT_BACK_MARGIN_BOXES,
+		DEFAULT_FRONT_MARGIN_BOXES,
+		DEFAULT_SLOT_GAP_MM,
+		DEFAULT_TOP_CLEARANCE_MM,
+		REFERENCE_BOX_THICKNESS_MM,
+		compute_bay_capacity,
+	)
+
+	_assert_can_view()
+	row = next((c for c in load_configs() if c["name"] == config), None)
+	if not row:
+		frappe.throw(_("No bay configuration {0}.").format(config), frappe.DoesNotExistError)
+	tile_w, tile_h = sorted((flt(width_mm), flt(height_mm)))
+	bay = next(
+		(
+			b
+			for b in frappe.get_all(
+				"Warehouse",
+				filters={"custom_bay_type": ["in", ["main", "buffer"]], "is_group": 0, "custom_length_mm": [">", 0], "custom_width_mm": [">", 0]},
+				fields=["*"],
+			)
+			if (config_for_bay(b) or {}).get("name") == config
+		),
+		None,
+	)
+	length = flt(bay.custom_length_mm) if bay else 12192.0
+	width = flt(bay.custom_width_mm) if bay else 1828.8
+	height = flt(row.get("bay_height_mm")) or (flt(bay.custom_height_mm) if bay else 0) or 2336.8
+	gap = DEFAULT_SLOT_GAP_MM if not bay or bay.custom_slot_gap_mm is None else flt(bay.custom_slot_gap_mm)
+	back = DEFAULT_BACK_MARGIN_BOXES if not bay or bay.custom_back_margin_boxes is None else int(bay.custom_back_margin_boxes)
+	front = DEFAULT_FRONT_MARGIN_BOXES if not bay or bay.custom_front_margin_boxes is None else int(bay.custom_front_margin_boxes)
+	clearance = DEFAULT_TOP_CLEARANCE_MM if not bay or bay.custom_top_clearance_mm is None else flt(bay.custom_top_clearance_mm)
+	thicknesses = frappe.db.sql_list(
+		"""select custom_box_thickness_mm from `tabItem` where custom_box_thickness_mm > 0 and
+		((custom_width_mm = %(a)s and custom_height_mm = %(b)s) or (custom_width_mm = %(b)s and custom_height_mm = %(a)s))""",
+		{"a": tile_w, "b": tile_h},
+	)
+	thickness = statistics.median(thicknesses) if thicknesses else REFERENCE_BOX_THICKNESS_MM
+	figures = compute_bay_capacity(
+		length, width, gap, back, front, tile_w, thickness, height, clearance, tile_h, flt(row.get("highest_tile_mm")) or None
+	)
+	return {
+		**figures,
+		"config": config,
+		"tileWidthMm": tile_w,
+		"tileHeightMm": tile_h,
+		"boxThicknessMm": thickness,
+		"thicknessKnown": bool(thicknesses),
+		"bayLengthMm": length,
+		"bayWidthMm": width,
+		"bayHeightMm": height,
+		"slotGapMm": gap,
+		"backMarginBoxes": back,
+		"frontMarginBoxes": front,
+		"topClearanceMm": clearance,
+	}
+
+
+@frappe.whitelist(methods=["GET"])
+def floor_preview(config: str, width_mm: float, height_mm: float):
+	"""The real floor calculation for one tile size on a floor row (Interlocked or Flat) or on the buffer row, for the
+	picture beside it: which method the floor rows give this tile, boxes in a stack, boxes in a tier, how much floor
+	one stack takes, how many stacks fit and the capacity: the same functions allocation uses (placement.stack_limit,
+	utils.floor_capacity). The floor is a floor bay that exists (its length and width), else 40 x 6 ft."""
+	import statistics
+
+	from dms_erp.warehouse import placement
+	from dms_erp.warehouse.utils import (
+		REFERENCE_BOX_THICKNESS_MM,
+		floor_capacity,
+		interlock_footprint,
+	)
+
+	_assert_can_view()
+	configs = load_configs()
+	row = next((c for c in configs if c["name"] == config), None)
+	if not row or row["applies_to"] not in ("floor", "buffer"):
+		frappe.throw(_("{0} is not a floor or buffer configuration.").format(config), frappe.DoesNotExistError)
+	cfg = _floor_view(row, configs) if row["applies_to"] == "floor" else {**row, "floor_rows": [c for c in configs if c["applies_to"] == "floor"]}
+	dims = (flt(width_mm), flt(height_mm))
+	bay = next(
+		(
+			b
+			for b in frappe.get_all(
+				"Warehouse",
+				filters={"custom_bay_type": ["in", ["main", "buffer"]], "is_group": 0, "custom_length_mm": [">", 0], "custom_width_mm": [">", 0]},
+				fields=["*"],
+			)
+			if bay_placement(b, configs) == "floor"
+		),
+		None,
+	)
+	length = flt(bay.custom_length_mm) if bay else 12192.0
+	width = flt(bay.custom_width_mm) if bay else 1828.8
+	thicknesses = frappe.db.sql_list(
+		"""select custom_box_thickness_mm from `tabItem` where custom_box_thickness_mm > 0 and
+		((custom_width_mm = %(a)s and custom_height_mm = %(b)s) or (custom_width_mm = %(b)s and custom_height_mm = %(a)s))""",
+		{"a": dims[0], "b": dims[1]},
+	)
+	thickness = statistics.median(thicknesses) if thicknesses else REFERENCE_BOX_THICKNESS_MM
+	settings = placement.placement_settings()
+	limit = placement.stack_limit(dims, cfg, settings, thickness)
+	out = {
+		"config": config,
+		"tileWidthMm": dims[0],
+		"tileHeightMm": dims[1],
+		"boxThicknessMm": thickness,
+		"thicknessKnown": bool(thicknesses),
+		"bayLengthMm": length,
+		"bayWidthMm": width,
+		"highestTileMm": flt(cfg.get("highest_tile_mm")) or None,
+	}
+	if not limit or limit[0] == placement.STAND or limit[1] <= 0:
+		return {**out, "fits": False, "method": None}
+	method, per_stack, per_tier = limit
+	cap = floor_capacity({"custom_length_mm": length, "custom_width_mm": width}, dims, cfg, settings, thickness)
+	import math
+	if method == placement.INTERLOCK:
+		a = b = interlock_footprint(dims, per_tier, thickness)
+	else:
+		a, b = dims
+	# The orientation floor_capacity chose: a along the length or across the width, whichever fits more stacks.
+
+	along_a = math.floor(length / a) * math.floor(width / b)
+	along_b = math.floor(length / b) * math.floor(width / a)
+	alongs, across = (a, b) if along_a >= along_b else (b, a)
+	return {
+		**out,
+		"fits": True,
+		"method": method,
+		"boxesPerStack": per_stack,
+		"boxesPerTier": per_tier,
+		"footprintAlongMm": alongs,
+		"footprintAcrossMm": across,
+		"stacksAlong": math.floor(length / alongs),
+		"stacksAcross": math.floor(width / across),
+		"stacksFit": cap["slots"],
+		"capacityBoxes": cap["capacityBoxes"],
+		"maxPileMm": flt(settings["interlock_max_height_mm"]) if method == placement.INTERLOCK else None,
+	}

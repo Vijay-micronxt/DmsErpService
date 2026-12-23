@@ -3,8 +3,8 @@ from frappe.tests.utils import FrappeTestCase
 
 from dms_erp.warehouse import placement
 from dms_erp.warehouse.bay_config import (
+	RETIRED_SERIES_RULES,
 	create_default_bay_configs,
-	create_default_series_rules,
 	load_configs,
 	series_required,
 )
@@ -70,7 +70,10 @@ class TestPlacementSuggestions(FrappeTestCase):
 		ensure_company()
 		setup_warehouse()
 		create_default_bay_configs()
-		create_default_series_rules()
+		# No series rules are seeded any more; these are a client's own, to test that the feature still works.
+		for name, tiles_under, lot_up_to, series in RETIRED_SERIES_RULES:
+			if not frappe.db.exists("Bay Configuration", name):
+				frappe.get_doc({"doctype": "Bay Configuration", "config_name": name, "applies_to": "series rule", "tiles_under_mm": tiles_under, "lot_up_to_boxes": lot_up_to, "series": series}).insert(ignore_permissions=True)
 
 	def _item(self, code, width, height):
 		item = make_item(code, "Vitrified")

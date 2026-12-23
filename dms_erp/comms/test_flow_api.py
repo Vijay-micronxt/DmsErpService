@@ -386,6 +386,21 @@ class TestGetItemInfo(FrappeTestCase):
 
 	@patch("dms_erp.catalog.dealer_catalog_api.catalog_for")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	def test_the_first_of_several_alternatives_that_is_visible_and_in_stock_is_suggested(self, mock_stock, mock_catalog_for):
+		first = make_item("FLOW-MULTI-ONE", "Vitrified")
+		second = make_item("FLOW-MULTI-TWO", "Vitrified")
+		third = make_item("FLOW-MULTI-THREE", "Vitrified")
+		frappe.db.set_value("Item", third, "item_name", "Third Choice")
+		# the first is out of stock, the second is not in this dealer catalog, the third is fine
+		mock_catalog_for.return_value = [first, third]
+		mock_stock.side_effect = lambda code: 0.0 if code == first else 9.0
+
+		suggestion = flow_api._alt_item_suggestion("DEALER", {"altItemIds": [first, second, third]})
+
+		self.assertEqual(suggestion, f"Third Choice ({third})")
+
+	@patch("dms_erp.catalog.dealer_catalog_api.catalog_for")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
 	@patch("dms_erp.catalog.api.resolve_item_mention")
 	def test_alternative_omitted_when_outside_the_dealers_catalog(

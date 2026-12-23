@@ -80,11 +80,16 @@ in this module.
   size not on the row, is never offered one. They are exempt from the small-lot series rule, which sends small lots
   to C and D and would otherwise leave the wall unused for the very lots it is for. They are ERP-only: no Tally
   godown is made for them, so stock reaches them by an ERP transfer, not a Tally voucher.
-- **Series rules** (Bay Configuration rows with Applies To "series rule") -- which bay series a lot may go to at all:
-  seeded with "tiles under 3 ft" and "lots of 50 boxes or fewer", both C and D only. Suggestions offer nothing else,
-  so boxes can come back unplaced (including while C and D have no sizes, since an unsized bay has no room); picking
-  another series by hand warns and does not block. A small tile is flat, so a stand bay's size list is not held
-  against it in an allowed series.
+- **Which bays take a tile: floor against stand** (`bay_config.tile_home`, applied in `suggest_bays` and as a warning in
+  `validate_allocation`), with no series letters named in code: a tile whose long side is under the Interlocked floor
+  row's size (610 mm: 600 and under) goes to floor bays only; a size some stand row lists goes to stand bays only
+  (the bay height decides, through the sizes it lists); any other size is left to the floor rows (the Flat row's
+  highest tile still limits it). Applies to main bays; wall and buffer bays keep their own rules. Which series are
+  floor bays is the floor rows' Only These Bay Series (data, editable).
+- **Series rules** (Bay Configuration rows with Applies To "series rule") -- an optional extra restriction to a client's
+  own series. Nothing is seeded any more (the patch `drop_default_series_rules` removes the two old defaults, "tiles
+  under 3 ft" and "lots of 50 boxes or fewer", if still unedited): they named C and D in data and would fight the rule
+  above. Suggestions offer only the series a matching rule names.
 - **Bay Configuration** (`bay_config.py`, `bay_config_api.py`) -- the tile sizes each kind of bay takes and its
   highest tile, as rows the client edits (Desk: Bay Configuration; staff app: Warehouse > Bay Configuration). Seeded
   from the client's stand-bay table: 7 ft 8 in (600x1200, 1200x2400, 1200x1200, up to 2,500 mm), 6 ft 4 in (600x600,
@@ -94,15 +99,18 @@ in this module.
   nothing else, however short the tile is (client report: a 300x1200 tile was accepted into a 10 ft bay with no
   warning), and it gives no stacking instruction. Interlocked and flat stacking belong to floor bays only. The old
   Refuse Flat Tiles tick is no longer used (hidden).
+  A buffer bay has no stand either: `bay_config.bay_placement` always says floor for it, so its capacity is `utils.floor_capacity` from its floor area and the floor rows (`config_for_bay` returns the buffer row, which lists the sizes it takes, with the floor rows under `floor_rows`). No data is set per bay; the patch `buffer_bays_are_floor_bays` recomputes the stored capacity.
   Floor bays (Applies To: floor): a bay with no stand, for short tiles that lie flat or interlocked. C and D are floor
   bays by default: the floor rows' Only These Bay Series is C, D, and a main bay in those series is a floor bay
   unless the bay's own Placement says Stand (or it picks a stand configuration). `bay_config.bay_placement` resolves it:
   a picked configuration, then the bay's Placement, then its series. A floor bay is asked only for length and width
   (no height, gap, margins or clearance) and its capacity is not the slots-and-levels formula but `utils.floor_capacity`:
-  stacks that fit its floor area (the tile's footprint when flat; for an interlocked stack a rectangle of the
-  tile's long side by (long side + half a tier's boxes x box thickness): a tier is two rows of boxes on edge at right
-  angles and the next tier is the same pair turned half a circle) times the boxes a
-  stack allows, from the floor row (else the site-wide figures). That footprint rule is ours, not the client's, so the
+  stacks that fit its floor area (the tile's footprint when flat; for an interlocked stack a square of the larger
+  of the tile's long side and one tier's width) times the boxes a stack allows, from the floor rows (else the
+  site-wide figures). An interlocked tier is a full layer: one group of boxes on edge side by side, as long as the
+  tile, so it holds long side / box thickness boxes (`placement.stack_limit`, with the item's box thickness; a count
+  entered for the size under Boxes In One Tier overrides it), and the next tier is turned a right angle. The most
+  boxes in a stack is the lower of the row's figure and tiers that fit the highest pile x boxes in a tier. That footprint rule is ours, not the client's, so the
   figure is always marked approximate. Different lots never share a stack (a stack is its slot). A bay with this configuration needs no height (create_bay/update_bay accept 0,
   and a blank gap, margin or clearance starts at the usual value, since the capacity figure is still worked out the
   same way for every bay). A floor bay has two configurations, one per Stacking Method: Interlocked

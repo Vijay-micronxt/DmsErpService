@@ -760,21 +760,20 @@ def check_availability(items) -> list[dict]:
 def suggest_alternatives(item: str, limit: int = 5) -> list[dict]:
 	"""BRD C.13.1 — "see alternative/recommended items" when the item is out of stock.
 
-	First the alternative STAFF chose for this item (Products -> Edit -> Alternative item;
+	First the alternatives STAFF chose for this item (any number, in the order they were added) (Products -> Edit -> Alternative items;
 	flagged `isRecommended`) -- but only when it's in this dealer's own catalog and has
 	stock, the same two checks WhatsApp's out-of-stock reply makes: recommending an item
 	the dealer can't order, or another dead end, isn't an alternative. Then same-series
 	items in the dealer's catalog, ranked by on-hand stock, excluding the item itself --
 	the closest approximation to "recommended" available without a recommendation
 	engine (none exists anywhere in this app)."""
-	from dms_erp.catalog.api import _get_alt_item
+	from dms_erp.catalog.api import _get_alt_items
 
 	dealer = _current_dealer()
 	limit, _offset = clamp(limit, 0)
 
 	assigned = set(catalog_for(dealer))
-	chosen = _get_alt_item(item)
-	picks = [chosen] if chosen and chosen != item and chosen in assigned and total_stock_for_item(chosen) > 0 else []
+	picks = [c for c in _get_alt_items(item) if c != item and c in assigned and total_stock_for_item(c) > 0]
 
 	series_ref = frappe.get_cached_value("Item", item, "custom_series_ref")
 	item_codes = assigned - {item} - set(picks)

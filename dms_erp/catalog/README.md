@@ -7,8 +7,8 @@ catalog visibility. Implemented.
   plus Custom Fields for the attributes ERPNext has no equivalent for (size, thickness, finish,
   color, series, swatch color, pieces/sqft/weight per box, discontinuation status).
   `category` is the native `Item Group`; `leadTimeDays` is Item's own
-  `lead_time_days`; `altItemId` is the native `Item Alternative` doctype — none of
-  those needed a custom field. `list_item_groups` is the read endpoint for
+  `lead_time_days`; `altItemIds` (many; `altItemId` is just the first) are the native `Item Alternative`
+  doctype, one two-way row per alternative — none of those needed a custom field. `list_item_groups` is the read endpoint for
   `category`'s options — the native `Item Group` tree, filtered to `is_group: 0`
   (the leaf categories `catalog/setup.py` seeds; the root "All Item Groups" is
   excluded), for populating the category field on product forms. No new doctype

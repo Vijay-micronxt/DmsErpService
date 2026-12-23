@@ -482,7 +482,7 @@ class TestCommsFollowUpReply(FrappeTestCase):
 
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
-	@patch("dms_erp.catalog.api._get_alt_item")
+	@patch("dms_erp.catalog.api._get_alt_items")
 	@patch("dms_erp.comms.api.classify_affirmation")
 	def test_a_non_literal_affirmative_suggests_a_real_alternative(
 		self, mock_affirmation, mock_get_alt, mock_alt_suggestion, mock_send_text
@@ -491,7 +491,7 @@ class TestCommsFollowUpReply(FrappeTestCase):
 		# yes/no word list.
 		self._give_an_out_of_stock_offer()
 		mock_affirmation.return_value = "yes"
-		mock_get_alt.return_value = "ALT-CODE"
+		mock_get_alt.return_value = ["ALT-CODE"]
 		mock_alt_suggestion.return_value = "Nordic Ash (ALT-CODE)"
 		mock_send_text.return_value = True
 
@@ -499,20 +499,20 @@ class TestCommsFollowUpReply(FrappeTestCase):
 
 		mock_affirmation.assert_called_once_with("proceed")
 		mock_get_alt.assert_called_once_with(self.item_code)
-		mock_alt_suggestion.assert_called_once_with(self.dealer, {"altItemId": "ALT-CODE"})
+		mock_alt_suggestion.assert_called_once_with(self.dealer, {"altItemIds": ["ALT-CODE"]})
 		reply = comms_api.last_message(self.dealer)
 		self.assertIn("Nordic Ash (ALT-CODE)", reply["text"])
 
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
-	@patch("dms_erp.catalog.api._get_alt_item")
+	@patch("dms_erp.catalog.api._get_alt_items")
 	@patch("dms_erp.comms.api.classify_affirmation")
 	def test_no_ready_alternative_falls_back_to_an_honest_message(
 		self, mock_affirmation, mock_get_alt, mock_alt_suggestion, mock_send_text
 	):
 		self._give_an_out_of_stock_offer()
 		mock_affirmation.return_value = "yes"
-		mock_get_alt.return_value = None
+		mock_get_alt.return_value = []
 		mock_alt_suggestion.return_value = None
 		mock_send_text.return_value = True
 
@@ -523,7 +523,7 @@ class TestCommsFollowUpReply(FrappeTestCase):
 
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
-	@patch("dms_erp.catalog.api._get_alt_item")
+	@patch("dms_erp.catalog.api._get_alt_items")
 	@patch("dms_erp.comms.api.classify_affirmation")
 	def test_a_hindi_negative_just_acknowledges(self, mock_affirmation, mock_get_alt, mock_alt_suggestion, mock_send_text):
 		self._give_an_out_of_stock_offer()
