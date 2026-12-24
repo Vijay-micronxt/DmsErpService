@@ -76,16 +76,57 @@ def _assert_can_manage_products():
 		frappe.throw(_("Only Purchase or Management can manage the item master."), frappe.PermissionError)
 
 
-def _get_alt_item(item_code: str) -> str | None:
-	row = frappe.db.get_value("Item Alternative", {"item_code": item_code}, "alternative_item_code")
-	if row:
-		return row
-	return frappe.db.get_value(
-		"Item Alternative", {"alternative_item_code": item_code, "two_way": 1}, "item_code"
+MAX_ALTERNATIVES = 20
+
+
+def _alt_items_from(forward: list[str], reverse: list[str]) -> list[str]:
+	"""The alternatives an item has, in the order they were added: the ones it points at first, then the
+	items that point back at it through a two-way link. One item can appear in both lists."""
+	return list(dict.fromkeys([*forward, *reverse]))
+
+
+def _get_alt_items(item_code: str) -> list[str]:
+	forward = frappe.get_all(
+		"Item Alternative", filters={"item_code": item_code}, pluck="alternative_item_code", order_by="creation asc"
 	)
+	reverse = frappe.get_all(
+		"Item Alternative",
+		filters={"alternative_item_code": item_code, "two_way": 1},
+		pluck="item_code",
+		order_by="creation asc",
+	)
+	return _alt_items_from(forward, reverse)
 
 
-def _set_alt_item(item_code: str, alt_item_code: str | None):
+def _get_alt_item(item_code: str) -> str | None:
+	"""The first alternative. Kept for the callers that want one (the WhatsApp reply, the sample
+	reconciliation) so an item that has several still answers with the one staff added first."""
+	alternatives = _get_alt_items(item_code)
+	return alternatives[0] if alternatives else None
+
+
+def _clean_alt_items(item_code: str, alt_item_codes) -> list[str]:
+	"""The list a form sent, made safe to store: no blanks, no repeats, never the item itself, only items
+	that exist. A caller may send the list as JSON text, which is how a form-encoded request carries it."""
+	if isinstance(alt_item_codes, str):
+		alt_item_codes = frappe.parse_json(alt_item_codes) if alt_item_codes.strip() else []
+	cleaned = []
+	for code in alt_item_codes or []:
+		code = (code or "").strip()
+		if not code or code == item_code or code in cleaned:
+			continue
+		if not frappe.db.exists("Item", code):
+			frappe.throw(_("Unknown alternative item: {0}").format(code), frappe.ValidationError)
+		cleaned.append(code)
+	if len(cleaned) > MAX_ALTERNATIVES:
+		frappe.throw(_("An item can have at most {0} alternatives.").format(MAX_ALTERNATIVES), frappe.ValidationError)
+	return cleaned
+
+
+def _set_alt_items(item_code: str, alt_item_codes):
+	"""Makes the item's alternatives exactly this list. Each is its own two-way Item Alternative, which
+	ERPNext allows many of per item, so replacing the list is delete-all then add-each."""
+	alt_item_codes = _clean_alt_items(item_code, alt_item_codes)
 	existing = frappe.get_all(
 		"Item Alternative",
 		or_filters={"item_code": item_code, "alternative_item_code": item_code},
@@ -94,7 +135,7 @@ def _set_alt_item(item_code: str, alt_item_code: str | None):
 	for name in existing:
 		frappe.delete_doc("Item Alternative", name, ignore_permissions=True)
 
-	if alt_item_code:
+	for alt_item_code in alt_item_codes:
 		# ERPNext refuses an Item Alternative unless "Allow Alternative Item" is ticked on the
 		# item -- and on the alternative too, since this link is two-way. No item in the
 		# Tally-migrated data has it ticked (0 of 4,340), so without this every attempt to set
@@ -109,6 +150,10 @@ def _set_alt_item(item_code: str, alt_item_code: str | None):
 				"two_way": 1,
 			}
 		).insert(ignore_permissions=True)
+
+
+def _set_alt_item(item_code: str, alt_item_code: str | None):
+	_set_alt_items(item_code, [alt_item_code] if alt_item_code else [])
 
 
 def _apply_series_defaults(series_ref, finish, pieces_per_box, sqft_per_box, weight_per_box_kg):
@@ -141,6 +186,7 @@ def _serialize_image(row) -> dict:
 def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 	status = item_doc.custom_discontinuation_status or "Active"
 	transit_stock = in_transit_for_item(item_doc.name)
+	alt_ids = _get_alt_items(item_doc.name)
 	return {
 		"id": item_doc.name,
 		"code": item_doc.item_code,
@@ -207,7 +253,8 @@ def _serialize(item_doc: "frappe.model.document.Document") -> dict:
 		# then the company-wide default, when 0/unset (see purchase.utils.resolve_moq).
 		"moq": item_doc.custom_moq or 0,
 		"productionMoq": item_doc.custom_production_moq or 0,
-		"altItemId": _get_alt_item(item_doc.name),
+		"altItemId": alt_ids[0] if alt_ids else None,
+		"altItemIds": alt_ids,
 		"dealerCodes": dealer_codes.of_item(item_doc),
 		"images": [_serialize_image(row) for row in item_doc.custom_images],
 		# gst_hsn_code isn't a dms_erp field at all -- it's added to Item by the
@@ -420,16 +467,19 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 		else {}
 	)
 
-	alt_forward, alt_reverse = {}, {}
+	alt_forward, alt_reverse = {}, {}  # item -> [alternatives], oldest first
 	for r in frappe.get_all(
 		"Item Alternative",
 		or_filters={"item_code": ["in", codes], "alternative_item_code": ["in", codes]},
 		fields=["item_code", "alternative_item_code", "two_way"],
 		order_by="creation asc",
 	):
-		alt_forward.setdefault(r.item_code, r.alternative_item_code)
+		alt_forward.setdefault(r.item_code, []).append(r.alternative_item_code)
 		if r.two_way:
-			alt_reverse.setdefault(r.alternative_item_code, r.item_code)
+			alt_reverse.setdefault(r.alternative_item_code, []).append(r.item_code)
+
+	def alt_ids_of(code):
+		return _alt_items_from(alt_forward.get(code, []), alt_reverse.get(code, []))
 
 	codes_by_item, images = dealer_codes.of_items(codes), {}
 	for r in frappe.get_all(
@@ -503,7 +553,8 @@ def _serialize_many(codes: list[str]) -> list[dict]:
 				"leadTimeDays": row.lead_time_days,
 				"moq": row.get("custom_moq") or 0,
 				"productionMoq": row.get("custom_production_moq") or 0,
-				"altItemId": alt_forward.get(code) or alt_reverse.get(code),
+				"altItemId": (alt_ids_of(code) or [None])[0],
+				"altItemIds": alt_ids_of(code),
 				"dealerCodes": codes_by_item.get(code, []),
 				"images": images.get(code, []),
 				"hsnCode": row.get("gst_hsn_code"),
@@ -752,6 +803,7 @@ def create_product(
 	default_supplier: str | None = None,
 	lead_time_days: int = 0,
 	alt_item: str | None = None,
+	alt_items: list[str] | str | None = None,
 	hsn_code: str | None = None,
 	moq: int = 0,
 	production_moq: int = 0,
@@ -843,8 +895,8 @@ def create_product(
 	)
 	item.insert(ignore_permissions=True)
 
-	if alt_item:
-		_set_alt_item(item.name, alt_item)
+	if alt_items or alt_item:
+		_set_alt_items(item.name, alt_items if alt_items else [alt_item])
 
 	# Seeds a Pending price proposal for the launch team to approve — the dealer price
 	# only goes live once Purchase/Management calls pricing.approve_price (BRD §7.4),
@@ -904,11 +956,11 @@ def update_product(item: str, patch: dict):
 	doc = frappe.get_doc("Item", item)
 	alt_change = None
 	for key, value in patch.items():
-		if key == "altItemId":
+		if key in ("altItemId", "altItemIds"):
 			# Applied after the save below: _set_alt_item ticks "Allow Alternative Item" on this
 			# item, and doing that first would be undone (or hit a timestamp conflict) when
 			# doc.save() writes back the copy loaded above.
-			alt_change = (value,)
+			alt_change = (value if key == "altItemIds" else ([value] if value else []),)
 			continue
 		if key == "dealerCodes":
 			dealer_codes.replace(doc, value)
@@ -927,7 +979,7 @@ def update_product(item: str, patch: dict):
 	doc.save(ignore_permissions=True)
 
 	if alt_change is not None:
-		_set_alt_item(doc.name, alt_change[0])
+		_set_alt_items(doc.name, alt_change[0])
 		doc.reload()
 
 	if new_price is not None:

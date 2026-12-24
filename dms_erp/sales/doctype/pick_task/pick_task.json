@@ -16,7 +16,8 @@
   "allocated_qty",
   "suggested_bay",
   "picker",
-  "status"
+  "status",
+  "confirmed_by_scan"
  ],
  "fields": [
   {
@@ -94,6 +95,14 @@
    "label": "Status",
    "options": "Pending\nAllocated\nPicked",
    "reqd": 1
+  },
+  {
+   "default": "0",
+   "description": "Set when the box label was scanned as the pick was confirmed; empty means it was confirmed by hand.",
+   "fieldname": "confirmed_by_scan",
+   "fieldtype": "Check",
+   "label": "Confirmed by Scan",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,

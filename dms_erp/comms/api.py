@@ -422,10 +422,10 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 		item_code = frappe.db.get_value("Inquiry Item", {"parent": previous["relatedRef"]}, "item")
 		if not item_code:
 			return False
-		from dms_erp.catalog.api import _get_alt_item
+		from dms_erp.catalog.api import _get_alt_items
 		from dms_erp.comms.flow_api import _alt_item_suggestion
 
-		alt = _alt_item_suggestion(dealer, {"altItemId": _get_alt_item(item_code)})
+		alt = _alt_item_suggestion(dealer, {"altItemIds": _get_alt_items(item_code)})
 		reply = (
 			_("You may also consider {0}.").format(alt)
 			if alt

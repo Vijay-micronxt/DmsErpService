@@ -32,14 +32,17 @@ frappe.pages["dms-bay-map"].on_page_load = (wrapper) => {
 	page.add_inner_button(__("Floor plan"), () => { view = "plan"; draw(); }, __("View"));
 	page.add_inner_button(__("Receive Stock"), () => wh.receive_stock({}, () => load()));
 	page.add_inner_button(__("Move Stock"), () => wh.move_stock({}, () => load()));
-	page.add_inner_button(__("Create Bays"), () => wh.create_bays({}, () => load()));
-	page.add_inner_button(__("Create Wall Bays"), () => {
-		frappe.confirm(__("Make a wall bay for every A and B bay that has none?"), async () => {
-			const r = await frappe.xcall("dms_erp.warehouse.bay_api.create_wall_bays");
-			frappe.show_alert({ message: __("{0} wall bays made.", [r.count]), indicator: "green" });
-			load();
+	// Making bays is for a System Manager only (the server refuses anyone else).
+	if (frappe.user.has_role("System Manager")) {
+		page.add_inner_button(__("Create Bays"), () => wh.create_bays({}, () => load()));
+		page.add_inner_button(__("Create Wall Bays"), () => {
+			frappe.confirm(__("Make a wall bay for every A and B bay that has none?"), async () => {
+				const r = await frappe.xcall("dms_erp.warehouse.bay_api.create_wall_bays");
+				frappe.show_alert({ message: __("{0} wall bays made.", [r.count]), indicator: "green" });
+				load();
+			});
 		});
-	});
+	}
 
 	// A wall bay is not a tile of its own: its stock is shown inside the A or B bay it belongs to.
 	const lots_in = (bay) => lots.filter((lot) => lot.bayId === bay.id || (bay.wallBay && lot.bayId === bay.wallBay.id));

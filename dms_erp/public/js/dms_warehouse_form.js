@@ -38,8 +38,65 @@ function dmsDefaultParent(frm) {
 // fields are read-only and Request size change asks for it. Management's own change is applied and logged.
 const DMS_LOCKED_SIZES = ["custom_length_mm", "custom_width_mm", "custom_height_mm"];
 
+// A bay's sizes are stored in millimetres (warehouse/units.py) but are entered and shown in the unit chosen beside
+// each one, as in the staff app. These are the same factors as units.py's MM_PER_UNIT, and the same defaults.
+const DMS_MM_PER_UNIT = { mm: 1, cm: 10, m: 1000, inch: 25.4, ft: 304.8 };
+const DMS_SIZE_FIELDS = {
+	custom_length_mm: { unit: "custom_length_unit", fallback: "ft", label: "Bay Length" },
+	custom_width_mm: { unit: "custom_width_unit", fallback: "ft", label: "Bay Width" },
+	custom_height_mm: { unit: "custom_height_unit", fallback: "ft", label: "Bay Height" },
+	custom_slot_gap_mm: { unit: "custom_slot_gap_unit", fallback: "mm", label: "Gap Between Slots" },
+	custom_top_clearance_mm: { unit: "custom_top_clearance_unit", fallback: "mm", label: "Top Clearance" },
+};
+
+function dmsUnitOf(frm, fieldname) {
+	const spec = DMS_SIZE_FIELDS[fieldname];
+	const unit = frm.doc[spec.unit] || spec.fallback;
+	return DMS_MM_PER_UNIT[unit] ? unit : spec.fallback;
+}
+
+function dmsRound(value) {
+	return Math.round(value * 1000) / 1000;
+}
+
+function dmsFromMm(frm, fieldname, mm) {
+	return dmsRound(mm / DMS_MM_PER_UNIT[dmsUnitOf(frm, fieldname)]);
+}
+
+function dmsToMm(frm, fieldname, value) {
+	return dmsRound(value * DMS_MM_PER_UNIT[dmsUnitOf(frm, fieldname)]);
+}
+
+// Makes each size field type and read in its chosen unit while the document keeps holding millimetres, so nothing
+// the server relies on changes. The control's own parse/format are wrapped once; the unit is read live each time, so
+// changing a "Shown In" box only changes how the number reads.
+function dmsShowSizesInUnits(frm) {
+	Object.keys(DMS_SIZE_FIELDS).forEach((fieldname) => {
+		const control = frm.fields_dict[fieldname];
+		if (!control) return;
+		if (!control.__dms_units) {
+			control.__dms_units = true;
+			const parse = control.parse;
+			const format = control.format_for_input;
+			control.parse = function (value) {
+				const typed = parse.call(this, value);
+				return typed === null || typed === undefined ? typed : dmsToMm(frm, fieldname, typed);
+			};
+			control.format_for_input = function (mm) {
+				if (mm === null || mm === undefined || mm === "" || isNaN(Number(mm))) return format.call(this, mm);
+				return format.call(this, dmsFromMm(frm, fieldname, Number(mm)));
+			};
+			// What a read-only field shows (a locked size for someone who may not edit it).
+			control.df.formatter = (mm) => (mm === null || mm === undefined || mm === "" ? "" : String(dmsFromMm(frm, fieldname, Number(mm))));
+		}
+		frm.set_df_property(fieldname, "label", `${__(DMS_SIZE_FIELDS[fieldname].label)} (${dmsUnitOf(frm, fieldname)})`);
+		frm.refresh_field(fieldname);
+	});
+}
+
+// Only a System Manager changes bays (warehouse/bay_api.BAY_EDIT_ROLES); everyone else sees them read-only.
 function dmsIsOwner() {
-	return frappe.user.has_role("DMS Management") || frappe.user.has_role("System Manager");
+	return frappe.user.has_role("System Manager");
 }
 
 function dmsRequestSizeChange(frm) {
@@ -47,9 +104,9 @@ function dmsRequestSizeChange(frm) {
 	const d = new frappe.ui.Dialog({
 		title: __("Request size change for {0}", [frm.doc.custom_bay_code]),
 		fields: [
-			{ fieldname: "length", fieldtype: "Float", label: __("Length (mm)"), reqd: 1, default: frm.doc.custom_length_mm },
-			{ fieldname: "width", fieldtype: "Float", label: __("Width (mm)"), reqd: 1, default: frm.doc.custom_width_mm },
-			{ fieldname: "height", fieldtype: "Float", label: __("Height (mm)"), reqd: 1, default: frm.doc.custom_height_mm },
+			{ fieldname: "length", fieldtype: "Float", label: __("Length ({0})", [dmsUnitOf(frm, "custom_length_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_length_mm", frm.doc.custom_length_mm) },
+			{ fieldname: "width", fieldtype: "Float", label: __("Width ({0})", [dmsUnitOf(frm, "custom_width_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_width_mm", frm.doc.custom_width_mm) },
+			{ fieldname: "height", fieldtype: "Float", label: __("Height ({0})", [dmsUnitOf(frm, "custom_height_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_height_mm", frm.doc.custom_height_mm) },
 			{
 				fieldname: "reason", fieldtype: "Small Text", label: __("Why is it changing?"), reqd: owner ? 0 : 1,
 				description: owner ? "" : __("The owner approves this before it takes effect."),
@@ -59,7 +116,11 @@ function dmsRequestSizeChange(frm) {
 		primary_action: async (v) => {
 			const r = await frappe.xcall("dms_erp.warehouse.bay_api.update_bay", {
 				code: frm.doc.custom_bay_code,
-				patch: { lengthMm: v.length, widthMm: v.width, heightMm: v.height },
+				patch: {
+						lengthMm: dmsToMm(frm, "custom_length_mm", v.length),
+						widthMm: dmsToMm(frm, "custom_width_mm", v.width),
+						heightMm: dmsToMm(frm, "custom_height_mm", v.height),
+					},
 				reason: v.reason || "",
 			});
 			d.hide();
@@ -74,7 +135,14 @@ function dmsRequestSizeChange(frm) {
 	d.show();
 }
 
+const dmsUnitChanged = (frm) => dmsShowSizesInUnits(frm);
+
 frappe.ui.form.on("Warehouse", {
+	custom_length_unit: dmsUnitChanged,
+	custom_width_unit: dmsUnitChanged,
+	custom_height_unit: dmsUnitChanged,
+	custom_slot_gap_unit: dmsUnitChanged,
+	custom_top_clearance_unit: dmsUnitChanged,
 	setup(frm) {
 		frm.set_query("custom_bay_config", () => ({ filters: { applies_to: ["!=", "series rule"] } }));
 		frm.set_query("custom_wall_of", () => ({ filters: { custom_bay_type: "main", is_group: 0 } }));
@@ -86,19 +154,22 @@ frappe.ui.form.on("Warehouse", {
 	custom_is_door_bay: dmsApplyBufferRule,
 	custom_bay_type: dmsBufferDefaults,
 	refresh(frm) {
+		dmsShowSizesInUnits(frm);
 		const has_sizes = !frm.is_new() && !frm.doc.is_group && DMS_LOCKED_SIZES.every((f) => frm.doc[f] > 0);
 		if (has_sizes) {
 			DMS_LOCKED_SIZES.forEach((f) => frm.set_df_property(f, "read_only", dmsIsOwner() ? 0 : 1));
-			frm.add_custom_button(__("Request size change"), () => dmsRequestSizeChange(frm));
+			if (dmsIsOwner()) frm.add_custom_button(__("Request size change"), () => dmsRequestSizeChange(frm));
 		}
 		frm.__dms_was_buffer = frm.doc.custom_bay_type === "buffer";
 		// Worked out from the sizes on save (warehouse/bay_api.on_warehouse_validate).
 		const sized = frm.doc.custom_length_mm && frm.doc.custom_width_mm && frm.doc.custom_height_mm;
 		frm.set_df_property("custom_capacity_boxes", "read_only", sized ? 1 : 0);
 		frm.set_df_property("custom_dimensions", "read_only", sized ? 1 : 0);
+		// A bay is read-only for everyone but a System Manager; the server refuses their save as well.
+		if (frm.doc.custom_bay_code && !frm.doc.is_group && !dmsIsOwner()) frm.disable_form();
 		if (frm.is_new()) return;
 		if (frm.doc.is_group) {
-			frm.add_custom_button(__("Create Bays"), () => dms_erp.warehouse.create_bays({ parent_warehouse: frm.doc.name }));
+			if (dmsIsOwner()) frm.add_custom_button(__("Create Bays"), () => dms_erp.warehouse.create_bays({ parent_warehouse: frm.doc.name }));
 		} else if (frm.doc.custom_bay_code) {
 			frm.add_custom_button(__("Move Stock"), () => dms_erp.warehouse.move_stock({ from_bay: frm.doc.name }));
 			frm.add_custom_button(__("Bay Map"), () => frappe.set_route("dms-bay-map"));

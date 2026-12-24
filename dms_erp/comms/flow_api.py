@@ -315,20 +315,21 @@ def _alt_item_suggestion(dealer: str, item: dict) -> str | None:
 	isn't an alternative at all. Returns None (not a placeholder) whenever either
 	check fails, same "don't guess, say nothing" convention as elsewhere in this
 	module."""
-	alt_id = item.get("altItemId")
-	if not alt_id:
+	# An item can have several mapped alternatives (altItemIds, in the order staff added them); the
+	# first one this dealer can see and that has stock is the one worth mentioning.
+	alt_ids = item.get("altItemIds") or ([item["altItemId"]] if item.get("altItemId") else [])
+	if not alt_ids:
 		return None
 
 	from dms_erp.catalog.dealer_catalog_api import catalog_for
 	from dms_erp.warehouse.utils import total_stock_for_item
 
-	if alt_id not in catalog_for(dealer):
-		return None
-	if total_stock_for_item(alt_id) <= 0:
-		return None
-
-	alt_name = frappe.db.get_value("Item", alt_id, "item_name")
-	return f"{alt_name} ({alt_id})"
+	visible = catalog_for(dealer)
+	for alt_id in alt_ids:
+		if alt_id in visible and total_stock_for_item(alt_id) > 0:
+			alt_name = frappe.db.get_value("Item", alt_id, "item_name")
+			return f"{alt_name} ({alt_id})"
+	return None
 
 
 @frappe.whitelist()

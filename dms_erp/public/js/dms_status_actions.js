@@ -41,7 +41,18 @@
 				act(frm, "Approve", `${m}.approve_sample_request`, () => ({ request: frm.doc.name, approve: 1 }), "Actions");
 				act(frm, "Reject", `${m}.approve_sample_request`, () => ({ request: frm.doc.name, approve: 0 }), "Actions");
 			}
+			if (frm.doc.approval_status === "Cancelled") {
+				frm.add_custom_button(
+					__("Delete"),
+					() =>
+						frappe.confirm(__("Delete {0}? This can't be undone.", [frm.doc.name]), () =>
+							call(`${m}.delete_sample_request`, { request: frm.doc.name }).then(() => frappe.set_route("List", "Sample Request")),
+						),
+					__("Actions"),
+				);
+			}
 			if (frm.doc.approval_status === "Approved") {
+				act(frm, "Cancel", `${m}.cancel_sample_request`, () => ({ request: frm.doc.name }), "Actions");
 				frm.add_custom_button(
 					__("Issue"),
 					() =>
@@ -120,6 +131,11 @@
 	});
 
 	frappe.ui.form.on("Labour Attendance And Payment", {
+		setup(frm) {
+			// Attendance is for today only (the server refuses any other date on a new line), so the
+			// date is not offered for typing: a new line starts on today and stays there.
+			frm.fields_dict.attendance.grid.update_docfield_property("date", "read_only", 1);
+		},
 		refresh(frm) {
 			if (frm.is_new() || frm.doc.status === "Paid") return;
 			frm.add_custom_button(__("Record Payment"), () =>

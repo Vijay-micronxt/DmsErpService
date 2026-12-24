@@ -90,6 +90,32 @@ class TestTransfer(FrappeTestCase):
 				reason="Consolidation",
 			)
 
+	def test_transfer_into_the_same_bay_is_refused(self):
+		with self.assertRaises(frappe.ValidationError):
+			transfer_api.transfer_stock(
+				from_bay="XFER-MAIN-01",
+				to_bay="XFER-MAIN-01",
+				item=self.item,
+				batch_no="XFER-BATCH-1",
+				qty=1,
+				transfer_type="Main→Buffer",
+				reason="Consolidation",
+			)
+
+	def test_transfer_refuses_a_bay_reserved_for_another_category(self):
+		make_bay("XFER-MAIN-02", bay_type="main", categories=["Marble"])
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			transfer_api.transfer_stock(
+				from_bay="XFER-MAIN-01",
+				to_bay="XFER-MAIN-02",
+				item=self.item,
+				batch_no="XFER-BATCH-1",
+				qty=1,
+				transfer_type="Main→Buffer",
+				reason="Consolidation",
+			)
+		self.assertIn("reserved for Marble", str(ctx.exception))
+
 	def test_transfer_returns_damage_type_and_claim_ref(self):
 		damage_bay = make_bay("XFER-DMG-01", bay_type="damage", categories=["Vitrified"])
 		result = transfer_api.transfer_stock(

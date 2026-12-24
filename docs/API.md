@@ -695,7 +695,8 @@ Box thickness is worked out on every Item save as tile thickness x pieces per bo
 
 `dms_erp.catalog.api.set_packing_type(items, packing_type)` (POST, Purchase/Management/System Manager) tags up to 500 items with one packing type (blank = back to the default) and works their box thickness out again: `{updated, failed: [{item, error}]}`. The staff app calls it in chunks of 200 from Products > "Set packing type", which applies to the items matching the current filters. The bulk Excel sheet's item sheet also has Packing Type and Box Thickness Adjustment (mm) columns.
 | `lead_time_days` | int | default 0 |  |
-| `alt_item` | string | optional | substitute Item code |
+| `alt_item` | string | optional | substitute Item code (kept for old callers; use `alt_items`) |
+| `alt_items` | array of string | optional | any number of substitute Item codes, up to 20 |
 | `hsn_code` | string | optional | only meaningful when india_compliance is installed |
 
 **Response**
@@ -707,14 +708,14 @@ Box thickness is worked out on every Item save as tile thickness x pieces per bo
 
 #### POST `dms_erp.catalog.api.update_product`
 
-**Update product** — Patch-style. `status` is validated against the 5-state list; `altItemId` writes/clears the native Item Alternative link.
+**Update product** — Patch-style. `status` is validated against the 5-state list; `altItemIds` (a list, in order; `[]` clears) replaces the item's native Item Alternative links. The old single `altItemId` is still accepted and still returned as the first of the list.
 
 **Params**
 
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `item` | string | required | Item code |
-| `patch` | object | required | keys: name, category, size, finish, color, swatch, status, piecesPerBox, sqftPerBox, weightPerBoxKg, leadTimeDays, altItemId, hsnCode, seriesRef, bulkQtyThreshold, retailQtyThreshold, dealerCodes, images. `series` (the display label) isn't a settable key — like `create_product`, it's always re-derived from `seriesRef` whenever that key is present in the patch, never independently editable. |
+| `patch` | object | required | keys: name, category, size, finish, color, swatch, status, piecesPerBox, sqftPerBox, weightPerBoxKg, leadTimeDays, altItemIds (or the older altItemId), hsnCode, seriesRef, bulkQtyThreshold, retailQtyThreshold, dealerCodes, images. `series` (the display label) isn't a settable key — like `create_product`, it's always re-derived from `seriesRef` whenever that key is present in the patch, never independently editable. |
 
 **Response**
 
@@ -1189,6 +1190,33 @@ BRD C.10. Lifecycle: Sales/Management raise a `Sample Request` for a dealer → 
 ```json
 { "id": "SDR-2026-00001", "placementSlip": "DPS-2026-00001", "dealer": "Sharma Tiles", "item": "PVT-6060", "reconDate": "2026-09-24", "response": "Still Displayed", "respondedVia": "Staff", "respondedBy": "sales@pacificinc.in", "action": "Keep", "remarks": null }
 ```
+
+
+#### GET `dms_erp.catalog.sample_api.list_dealer_displays`
+
+**A dealer's samples on display now** — Sales/Warehouse/Management. Active Display Placement Slips only, oldest first, each with the latest answer on record. Feeds the "Reconcile dealer samples" screen (staff app Reconciliation tab, and ERP Desk from the Customer form or the Sample Display Reconciliation list).
+
+| Param | Type | Required | Notes |
+|---|---|---|---|
+| `dealer` | string | required | Customer id |
+
+**Response**
+
+```json
+[ { "placement": "DPS-2026-00001", "item": "PVT-6060", "itemName": "PVT 600x600 Ivory", "displayQty": 1, "placementDate": "2026-06-01", "lastResponse": "Still Displayed", "lastResponseDate": "2026-09-01" } ]
+```
+
+
+#### POST `dms_erp.catalog.sample_api.record_reconciliations_bulk`
+
+**Answer all of a dealer's displays in one save** — Sales/Warehouse/Management. Each entry becomes its own Sample Display Reconciliation (same rules and defaults as `record_reconciliation`, always responded via Staff), so every sample keeps its own history. All-or-nothing: every entry is checked first, and a slip that is not this dealer's, is no longer Active, appears twice, or has an invalid response/action refuses the whole batch.
+
+| Param | Type | Required | Notes |
+|---|---|---|---|
+| `dealer` | string | required | Customer id |
+| `entries` | array | required | `[{ placementSlip, response, action?, remarks? }]`; `action` as in `record_reconciliation` |
+
+**Response** — `{ "items": [ ...one reconciliation each, same shape as record_reconciliation... ] }`
 
 
 #### POST `dms_erp.catalog.sample_api.pullback_display`
@@ -1704,7 +1732,11 @@ Same shape as `get_inquiry`. Throws `PermissionError` for an inquiry that isn't 
 
 #### GET `dms_erp.sales.dealer_portal_api.get_my_order`
 
-Same shape as `get_order`. Throws `PermissionError` for an order that isn't this dealer's own.
+Same shape as `get_order`, with `reservation` replaced by `hold` (also on `list_my_orders`): `{holdUntil, daysLeft, reminder}`, or `null` for a draft, a closed order or one the supplier delivers. It is the short hold the dealer is nudged with (DMS Sales Settings: Hold Shown to Dealer, default 3 days), display only -- stock is really held for the Reservation Window. `reminder` is true once Dealer Reminder (Days Before Hold Ends) or fewer remain. Throws `PermissionError` for an order that isn't this dealer's own.
+
+#### GET `dms_erp.sales.reservation.get_reservation_banner`
+
+`order` -> the staff reservation timeline (`reservedUntil`, `daysLeft`, `reminderSentOn`, `flaggedOn`, `state`, `maxDays`, `reminderDay`) for Desk's Sales Order banner; `null` once the order is closed or still a draft.
 
 
 #### GET `dms_erp.sales.dealer_portal_api.my_dues`
@@ -2016,7 +2048,7 @@ Buffer bays: `list_bays`/`get_bay_detail` return `isDoorBay`, `takesSmallLots`, 
 
 `update_bay(code, patch, reason?)`: a `lengthMm`/`widthMm`/`heightMm` that differs from the saved one is not saved by a non-Management user. It raises a Pending `Bay Size Change` Approval Request (`reason` required) and returns `{approvalRequired: true, approval, bay}` where `bay` has the other changes of the patch already saved. For Management the size applies at once and an auto-approved request is logged. Approving the request saves the size and recomputes capacity. `preview_approval` for a Pending Bay Size Change returns `{kind: "bay_size", bay, before, after}` with the sizes and `capacityBoxes`.
 
-Bay configuration: `GET dms_erp.warehouse.bay_config_api.list_bay_configs` returns `[{id, name, appliesTo (stand|buffer|wall|series rule), bayHeightMm, highestTileMm, matchByHeight, extraSupport, refuseFlatTiles, floorMaxPileMm, floorStackBoxes, sizes: [{widthMm, heightMm}], wallMaxBoxes, series, notes, baysChosen}]` (`wallMaxBoxes` and `series` are for a `wall` row: the boxes one wall bay holds, and the bay series that have one). `create_bay_config` (POST: `floor_max_pile_mm`, `floor_stack_boxes` for a `floor` row, `name`, `applies_to`, `bay_height_mm`, `highest_tile_mm`, `match_by_height`, `extra_support`, `refuse_flat_tiles`, `sizes`, `notes`, `wall_max_boxes`, `series`), `update_bay_config` (POST: `config`, `patch` with the camelCase keys; `sizes` replaces the list) and `delete_bay_config` (POST/DELETE: `config`; refused while a bay has it chosen) need Warehouse or Management. A bay carries `wallBay` (an A or B main bay: `{id, code, capacityBoxes, occupiedBoxes, freeBoxes}` of its wall bay, or null) and `wallOf` (a wall bay: the code of its main bay); `create_bay` takes `wall_of` for a wall bay and `bay_api.create_wall_bays` (POST, Warehouse or Management) makes one for every A and B main bay without one. A bay carries `bayConfig` (the one in force) and `bayConfigChosen` (picked by hand, or null); `create_bay` takes `bay_config`, `update_bay` takes `bayConfig` (empty to go back to automatic). `suggest_bays` and `validate_allocation` apply it: a bay is not offered, and allocating to it is an error, when the item's tile size is not on its list or is taller than its highest tile. Free space for a new lot counts empty slots only (plus the unfilled end of the same item and batch's own slot): another batch or category never shares a slot, but a bay designated for another category is still suggested and `validate_allocation` takes an optional `batch`. A stand row with `refuseFlatTiles` also refuses a short tile (4 ft or less) that is not on its list, which a stand row otherwise takes without checking the list (default on the 10 ft 3 in row).
+Bay configuration: `GET dms_erp.warehouse.bay_config_api.list_bay_configs` returns `[{id, name, appliesTo (stand|buffer|wall|series rule), bayHeightMm, highestTileMm, matchByHeight, extraSupport, refuseFlatTiles, floorMaxPileMm, floorStackBoxes, sizes: [{widthMm, heightMm}], wallMaxBoxes, series, notes, baysChosen}]` (`wallMaxBoxes` and `series` are for a `wall` row: the boxes one wall bay holds, and the bay series that have one). A main bay carries `placement` (floor or stand, as resolved) and `placementChosen`; `create_bay` and `update_bay` take `placement` (empty: the series decides, C and D being floor). A floor bay needs only length and width. `create_bay_config` (POST: `floor_max_pile_mm`, `floor_stack_boxes` for a `floor` row, `name`, `applies_to`, `bay_height_mm`, `highest_tile_mm`, `match_by_height`, `extra_support`, `refuse_flat_tiles`, `sizes`, `notes`, `wall_max_boxes`, `series`), `update_bay_config` (POST: `config`, `patch` with the camelCase keys; `sizes` replaces the list) and `delete_bay_config` (POST/DELETE: `config`; refused while a bay has it chosen) need Warehouse or Management. A bay carries `wallBay` (an A or B main bay: `{id, code, capacityBoxes, occupiedBoxes, freeBoxes}` of its wall bay, or null) and `wallOf` (a wall bay: the code of its main bay); `create_bay` takes `wall_of` for a wall bay and `bay_api.create_wall_bays` (POST, Warehouse or Management) makes one for every A and B main bay without one. A bay carries `bayConfig` (the one in force) and `bayConfigChosen` (picked by hand, or null); `create_bay` takes `bay_config`, `update_bay` takes `bayConfig` (empty to go back to automatic). `suggest_bays` and `validate_allocation` apply it: a bay is not offered, and allocating to it is an error, when the item's tile size is not on its list or is taller than its highest tile. Free space for a new lot counts empty slots only (plus the unfilled end of the same item and batch's own slot): another batch or category never shares a slot, but a bay designated for another category is still suggested and `validate_allocation` takes an optional `batch`. A stand row with `refuseFlatTiles` also refuses a short tile (4 ft or less) that is not on its list, which a stand row otherwise takes without checking the list (default on the 10 ft 3 in row). A floor row (`appliesTo: floor`) also returns `floorMethod` (Interlocked|Flat), `interlockBelowMm`, `floorMaxPileMm`, `floorStackBoxes` and `floorSizeLimits` (one `300x600=20` per line: boxes in a tier for Interlocked, sizes kept flat with their own limit for Flat); `create_bay_config`/`update_bay_config` accept the same. `refuseFlatTiles` is no longer used.
 
 **Response**
 
@@ -2661,7 +2693,7 @@ Custom Pick Task doctype — one row per order line, finer-grained than ERPNext'
 | Param | Type | Required | Notes |
 |---|---|---|---|
 | `task` | string | required |  |
-| `patch` | object | required | keys: picker, status, allocated, batchNumber, suggestedBayId |
+| `patch` | object | required | keys: picker, status, allocated, batchNumber, suggestedBayId, scanned (only read together with `status: "Picked"`; whether the box was scanned) |
 
 **Response**
 
@@ -2669,7 +2701,9 @@ Custom Pick Task doctype — one row per order line, finer-grained than ERPNext'
 (same shape as one list row)
 ```
 
-> ⚠️ no scan-code verification wired into this call — nothing stops marking Picked without a matching scan
+Refused with a validation error: `allocated` below 0 or above the task's `qty`, and a task left `Picked` with nothing allocated (allocate first, or use `auto_allocate`). Row shape now also carries `scanned` (false = confirmed by hand).
+
+> ⚠️ the server cannot check a scan itself — `scanned` is the floor screen's own report, kept so a hand-confirmed pick is visible afterwards; a pick is not refused for lacking a scan (staff without a working scanner must not be stuck)
 
 
 #### POST `dms_erp.sales.picking_api.auto_allocate`

@@ -136,7 +136,7 @@ _BAY_FIELDS = {
 SHEETS = {
 	"series": {"title": "Series Master", "columns": SERIES_COLUMNS, "roles": SERIES_WRITE_ROLES},
 	"items": {"title": "Item Attributes", "columns": ITEM_COLUMNS, "roles": CATALOG_WRITE_ROLES},
-	"bays": {"title": "Bay Master", "columns": BAY_COLUMNS, "roles": bay_api.BAY_WRITE_ROLES},
+	"bays": {"title": "Bay Master", "columns": BAY_COLUMNS, "roles": bay_api.BAY_EDIT_ROLES},
 }
 
 

@@ -65,6 +65,75 @@ class TestDisplayReconciliationView(FrappeTestCase):
 	def _put_up(self, slip):
 		return next((r for r in display_reconciliation.put_up_list() if r["placement"] == slip), None)
 
+	# -- one dealer, all displays ----------------------------------------------------------------------
+
+	def test_a_dealers_active_displays_are_listed_with_their_last_answer(self):
+		answered = self._slip(self.shown)
+		fresh = self._slip(self.newer)
+		sample_api.pullback_display(self._slip(self.older), condition="Good", decision="Resell")
+		self._slip(self.elsewhere, dealer=self.other_dealer)
+		self._answer(answered, "Still Displayed", via="Staff")
+
+		rows = {r["placement"]: r for r in sample_api.list_dealer_displays(self.dealer)}
+
+		self.assertEqual(set(rows), {answered, fresh})
+		self.assertEqual(rows[answered]["lastResponse"], "Still Displayed")
+		self.assertIsNone(rows[fresh]["lastResponse"])
+		self.assertEqual(rows[fresh]["item"], self.newer)
+
+	def test_bulk_reconciliation_records_each_display_on_its_own_with_default_actions(self):
+		keep, down, loose = self._slip(self.shown), self._slip(self.newer), self._slip(self.older)
+
+		out = sample_api.record_reconciliations_bulk(
+			self.dealer,
+			[
+				{"placementSlip": keep, "response": "Still Displayed"},
+				{"placementSlip": down, "response": "Removed"},
+				{"placementSlip": loose, "response": "Loose Not Shown", "action": "Put-up Replacement", "remarks": "Behind the counter"},
+			],
+		)
+
+		self.assertEqual([r["action"] for r in out["items"]], ["Keep", "Pullback", "Put-up Replacement"])
+		self.assertEqual(frappe.db.count("Sample Display Reconciliation", {"dealer": self.dealer}), 3)
+		self.assertEqual(frappe.db.get_value("Display Placement Slip", keep, "status"), "Active")
+		self.assertEqual(frappe.db.get_value("Display Placement Slip", down, "status"), "Removed")
+		self.assertEqual(frappe.db.get_value("Display Placement Slip", loose, "status"), "Active")
+		self.assertEqual(frappe.db.get_value("Sample Display Reconciliation", {"placement_slip": loose}, "remarks"), "Behind the counter")
+
+	def test_bulk_reconciliation_writes_nothing_when_one_row_is_wrong(self):
+		mine = self._slip(self.shown)
+		theirs = self._slip(self.newer, dealer=self.other_dealer)
+		gone = self._slip(self.older)
+		sample_api.pullback_display(gone, condition="Good", decision="Resell")
+
+		for bad in (theirs, gone, "NO-SUCH-SLIP"):
+			with self.assertRaises(frappe.ValidationError):
+				sample_api.record_reconciliations_bulk(
+					self.dealer,
+					[{"placementSlip": mine, "response": "Removed"}, {"placementSlip": bad, "response": "Removed"}],
+				)
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.record_reconciliations_bulk(self.dealer, [{"placementSlip": mine, "response": "Maybe"}])
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.record_reconciliations_bulk(self.dealer, [{"placementSlip": mine, "response": "Removed", "action": "Burn"}])
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.record_reconciliations_bulk(
+				self.dealer, [{"placementSlip": mine, "response": "Removed"}, {"placementSlip": mine, "response": "Removed"}]
+			)
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.record_reconciliations_bulk(self.dealer, [])
+
+		self.assertEqual(frappe.db.count("Sample Display Reconciliation", {"dealer": self.dealer}), 0)
+		self.assertEqual(frappe.db.get_value("Display Placement Slip", mine, "status"), "Active")
+
+	def test_bulk_reconciliation_needs_a_display_role(self):
+		slip = self._slip(self.shown)
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			sample_api.record_reconciliations_bulk(self.dealer, [{"placementSlip": slip, "response": "Removed"}])
+		with self.assertRaises(frappe.PermissionError):
+			sample_api.list_dealer_displays(self.dealer)
+
 	# -- the answers ---------------------------------------------------------------------------------
 
 	def test_the_answers_are_listed_with_names_and_can_be_filtered(self):

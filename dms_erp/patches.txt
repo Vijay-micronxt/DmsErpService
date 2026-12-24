@@ -32,3 +32,8 @@ dms_erp.patches.clear_field_descriptions
 dms_erp.patches.add_wall_bay_configuration
 dms_erp.patches.refuse_flat_tiles_on_tall_bays
 dms_erp.patches.add_floor_bay_configuration
+dms_erp.patches.floor_placement_for_c_and_d
+dms_erp.patches.floor_interlocked_and_flat_rows
+dms_erp.patches.drop_default_series_rules
+dms_erp.patches.remove_small_sizes_from_six_ft_four_row
+dms_erp.patches.buffer_bays_are_floor_bays

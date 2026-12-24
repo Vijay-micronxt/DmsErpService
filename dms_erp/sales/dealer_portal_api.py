@@ -44,6 +44,7 @@ from dms_erp.sales.inquiry_api import _create_inquiry, _create_inquiry_multi, _i
 from dms_erp.sales.order_api import _create_order
 from dms_erp.sales.order_api import _serialize as _serialize_order_for_staff
 from dms_erp.sales.quotation_api import _convert_to_order
+from dms_erp.sales.reservation import dealer_hold
 from dms_erp.warehouse.utils import (
 	all_batches,
 	available_to_promise,
@@ -759,21 +760,20 @@ def check_availability(items) -> list[dict]:
 def suggest_alternatives(item: str, limit: int = 5) -> list[dict]:
 	"""BRD C.13.1 — "see alternative/recommended items" when the item is out of stock.
 
-	First the alternative STAFF chose for this item (Products -> Edit -> Alternative item;
+	First the alternatives STAFF chose for this item (any number, in the order they were added) (Products -> Edit -> Alternative items;
 	flagged `isRecommended`) -- but only when it's in this dealer's own catalog and has
 	stock, the same two checks WhatsApp's out-of-stock reply makes: recommending an item
 	the dealer can't order, or another dead end, isn't an alternative. Then same-series
 	items in the dealer's catalog, ranked by on-hand stock, excluding the item itself --
 	the closest approximation to "recommended" available without a recommendation
 	engine (none exists anywhere in this app)."""
-	from dms_erp.catalog.api import _get_alt_item
+	from dms_erp.catalog.api import _get_alt_items
 
 	dealer = _current_dealer()
 	limit, _offset = clamp(limit, 0)
 
 	assigned = set(catalog_for(dealer))
-	chosen = _get_alt_item(item)
-	picks = [chosen] if chosen and chosen != item and chosen in assigned and total_stock_for_item(chosen) > 0 else []
+	picks = [c for c in _get_alt_items(item) if c != item and c in assigned and total_stock_for_item(c) > 0]
 
 	series_ref = frappe.get_cached_value("Item", item, "custom_series_ref")
 	item_codes = assigned - {item} - set(picks)
@@ -1173,6 +1173,8 @@ def _dealer_order(doc) -> dict:
 	order = _serialize_order(doc)
 	for key in _INTERNAL_ORDER_KEYS:
 		order.pop(key, None)
+	# Only the dealer's own, shorter hold -- never the real window or the review flags popped above.
+	order["hold"] = dealer_hold(doc)
 	# Who Pacific has deliver the goods is Pacific's own business.
 	order.pop("dropShipPurchaseOrders", None)
 	order.pop("supplyMode", None)
