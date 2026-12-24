@@ -121,12 +121,18 @@ def fill_lines(doc, method=None):
 		row.customer_item_code = code if code and code != item else None
 
 
+def dealer_prefix(dealer: str) -> str:
+	"""The first three letters or digits of the dealer's name, the same prefix their item codes carry
+	(7SP-0001), so a sample QR and the dealer's own codes can be read as belonging to one dealer."""
+	name = frappe.db.get_value("Customer", dealer, "customer_name") or dealer
+	return re.sub(r"[^A-Za-z0-9]", "", name)[:3].upper() or "DLR"
+
+
 def new_codes(dealer: str, count: int) -> list[str]:
 	"""The next `count` codes for this dealer: the first three letters or digits of their name and a
 	running number, e.g. 7SP-0001. Numbered per dealer, so two dealers may hold the same code; every
 	lookup by code is already scoped to one dealer (item_for)."""
-	name = frappe.db.get_value("Customer", dealer, "customer_name") or dealer
-	prefix = re.sub(r"[^A-Za-z0-9]", "", name)[:3].upper() or "DLR"
+	prefix = dealer_prefix(dealer)
 	used = frappe.get_all(
 		TABLE, filters={"parenttype": "Item", "customer_name": dealer, "ref_code": ["like", f"{prefix}-%"]}, pluck="ref_code"
 	)

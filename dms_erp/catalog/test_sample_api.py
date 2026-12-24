@@ -73,6 +73,14 @@ class TestSampleApi(FrappeTestCase):
 		self.assertTrue(row.custom_sample_issued)
 		self.assertEqual(row.custom_sample_issued_date, frappe.utils.getdate(today()))
 
+	def test_qr_code_carries_the_dealers_prefix(self):
+		from dms_erp.catalog import dealer_codes
+
+		result = sample_api.issue_sample(self._approved_request()["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
+
+		qr = result["sampleRequest"]["sampleQrCode"]
+		self.assertTrue(qr.startswith(f"{self.item}-{dealer_codes.dealer_prefix(self.dealer)}-"))
+
 	def test_qr_code_differs_per_dealer_for_the_same_item(self):
 		other_dealer = make_dealer("Sample Test Dealer Two")
 

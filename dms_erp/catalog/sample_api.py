@@ -438,7 +438,9 @@ def issue_sample(request: str, bay: str, batch_no: str | None = None, photo: str
 	entry.insert(ignore_permissions=True)
 	entry.submit()
 
-	qr_code = f"{doc.item}-{frappe.generate_hash(length=6).upper()}"
+	# BRD C.10.1: "a per-dealer prefix/suffix over the item code". The dealer prefix makes the code
+	# readable on its own; the random tail stays because two dealers can share a three-letter prefix.
+	qr_code = f"{doc.item}-{dealer_codes.dealer_prefix(doc.dealer)}-{frappe.generate_hash(length=6).upper()}"
 	doc.sample_qr_code = qr_code
 	doc.approval_status = "Issued"
 	doc.flags.dms_action = True
