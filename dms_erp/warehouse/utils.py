@@ -1073,9 +1073,9 @@ def validate_allocation(bay_code: str, qty: float, category: str, item: str | No
 	lots = list_stock_lots(bay=bay.name)
 	free = free_in_new_slots(bay, item, {(l["itemCode"], l["batchNumber"]): l["boxes"] for l in lots}, batch=batch) if item else row["freeBoxes"]
 	if qty > free:
-		note = " Another batch or category cannot share a slot, so only empty slots count." if free < row["freeBoxes"] else ""
+		note = " Another batch or item group cannot share a slot, so only empty slots count." if free < row["freeBoxes"] else ""
 		issues.append({"level": "error", "message": f"Exceeds capacity of {row['code']} — only {free} boxes free.{note}"})
 	if not category_allowed(bay, category):
-		issues.append({"level": "error", "message": f"{row['code']} is reserved for {', '.join(suitable_categories(bay))}. Incoming item is {category}."})
+		issues.append({"level": "error", "message": f"{row['code']} is reserved for {', '.join(suitable_categories(bay))}. Incoming item is from the {category} item group."})
 
 	return issues

@@ -9,6 +9,7 @@
   "sales_order",
   "sales_order_item",
   "item",
+  "item_group",
   "damaged_stock",
   "batch_no",
   "column_break_1",
@@ -45,10 +46,18 @@
    "reqd": 1
   },
   {
+   "fetch_from": "item.item_group",
+   "fieldname": "item_group",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "Item Group",
+   "read_only": 1
+  },
+  {
    "default": "0",
    "fieldname": "damaged_stock",
    "fieldtype": "Check",
-   "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Damaged Stock"
   },
@@ -66,16 +75,19 @@
    "fieldname": "qty",
    "fieldtype": "Float",
    "label": "Qty",
-   "reqd": 1
+   "reqd": 1,
+   "in_list_view": 1
   },
   {
    "default": "0",
    "fieldname": "allocated_qty",
+   "in_list_view": 1,
    "fieldtype": "Float",
    "label": "Allocated Qty"
   },
   {
    "fieldname": "suggested_bay",
+   "in_list_view": 1,
    "fieldtype": "Link",
    "label": "Suggested Bay",
    "options": "Warehouse"

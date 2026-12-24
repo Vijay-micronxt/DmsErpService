@@ -150,6 +150,25 @@ class TestPickingApi(FrappeTestCase):
 			picking_api.patch_task(task["id"], {"allocated": -1})
 		self.assertEqual(picking_api.patch_task(task["id"], {"allocated": 5})["allocated"], 5)
 
+	def test_the_desk_form_is_held_to_the_same_rules(self):
+		"""The Desk saves a Pick Task directly, not through patch_task, so the rule lives on the doctype."""
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+
+		doc = frappe.get_doc("Pick Task", task["id"])
+		doc.allocated_qty = 99
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc.allocated_qty = 0
+		doc.status = "Picked"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc = frappe.get_doc("Pick Task", task["id"])
+		doc.allocated_qty = 5
+		doc.status = "Picked"
+		doc.save()  # allocated, so picking it is fine
+		self.assertEqual(frappe.db.get_value("Pick Task", task["id"], "status"), "Picked")
+
 	def test_a_picked_task_cannot_be_emptied_afterwards(self):
 		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]

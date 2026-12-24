@@ -1442,9 +1442,9 @@ def create_item_group(name: str) -> str:
 	_assert_can_manage_products()
 	name = (name or "").strip()
 	if not name:
-		frappe.throw(_("A category name is required."), frappe.ValidationError)
+		frappe.throw(_("An item group name is required."), frappe.ValidationError)
 	if frappe.db.exists("Item Group", name):
-		frappe.throw(_("Category {0} already exists.").format(name), frappe.DuplicateEntryError)
+		frappe.throw(_("Item Group {0} already exists.").format(name), frappe.DuplicateEntryError)
 	root = frappe.db.get_value("Item Group", {"is_group": 1, "parent_item_group": ["is", "not set"]}, "name") or "All Item Groups"
 	doc = frappe.get_doc({"doctype": "Item Group", "item_group_name": name, "parent_item_group": root, "is_group": 0})
 	doc.insert(ignore_permissions=True)

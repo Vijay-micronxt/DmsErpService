@@ -2131,6 +2131,16 @@ Bay configuration: `GET dms_erp.warehouse.bay_config_api.list_bay_configs` retur
 
 A live aggregate over native Stock Ledger Entry, grouped by item+bay+batch — not a stored lot table.
 
+#### GET `dms_erp.warehouse.batch_api.get_batch_details`
+
+**Batch details** — Everything known about one batch: manufacturing/expiry date, supplier, weight per box (`weightSource` says whether it is the batch's own or the item's standard weight), boxes and total weight, `where` (per bay), `openPicks` (Pick Tasks not yet Picked that name the batch) and `recentDeliveries` (last 10 submitted Delivery Notes). Roles: DMS Warehouse, Purchase, Management, Sales, System Manager. A batch of a different item is refused.
+
+| Param | Type | Required | Notes |
+|---|---|---|---|
+| `item` | string | required |  |
+| `batch` | string | required | the Batch name |
+
+
 #### GET `dms_erp.warehouse.stock_api.list_stock`
 
 **List lots**

@@ -20,6 +20,7 @@ required_apps = ["frappe", "erpnext"]
 app_include_js = [
 	"/assets/dms_erp/js/dms_box_qty.js",
 	"/assets/dms_erp/js/dms_warehouse.js",
+	"/assets/dms_erp/js/dms_batch.js",
 	"/assets/dms_erp/js/dms_pickup.js",
 	"/assets/dms_erp/js/dms_documents.js",
 	"/assets/dms_erp/js/dms_dealer_po.js",

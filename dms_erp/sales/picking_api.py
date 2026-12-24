@@ -32,6 +32,7 @@ def _serialize(doc) -> dict:
 		"id": doc.name,
 		"orderNumber": doc.sales_order,
 		"itemCode": doc.item,
+		"itemGroup": frappe.get_cached_value("Item", doc.item, "item_group"),
 		"batchNumber": doc.batch_no,
 		"damagedStock": bool(doc.get("damaged_stock")),
 		"qty": doc.qty,
@@ -152,15 +153,14 @@ def patch_task(task: str, patch: dict | str):
 			doc.set(fieldname, value)
 	if patch.get("status") == "Picked":
 		doc.confirmed_by_scan = 1 if patch.get("scanned") else 0
-	_assert_allocation_is_sane(doc)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 
 
-def _assert_allocation_is_sane(doc) -> None:
+def assert_allocation_is_sane(doc) -> None:
 	"""The rules the picking screen used to enforce on its own (a disabled button), checked
-	here on the final state of the task so no other caller -- the Desk button, a script, a
-	stale tab -- can get around them.
+	on the final state of the task by Pick Task.validate, so every way of saving one -- the
+	staff app, the Desk form, a script, a stale tab -- is held to them.
 
 	Picked without anything allocated is the case that mattered: dispatch only checks that a
 	task is Picked, so a task ticked off with nothing behind it let the order through as if
