@@ -13,6 +13,7 @@
   "whatsapp_category_inquiry_enabled",
   "whatsapp_reorder_nudge_enabled",
   "whatsapp_lead_time_routing_enabled",
+  "whatsapp_discount_policy_explanation_enabled",
   "status_section",
   "status_html"
  ],
@@ -81,6 +82,13 @@
    "fieldtype": "Check",
    "label": "Route Straight to an Alternative When an Item Has a Known Wait",
    "description": "Off by default. An out-of-stock reply always shows the item's own lead time when one is on record, regardless of this setting. Ticking this goes further: when that lead time is set AND a real in-stock alternative exists (staff-curated link, or a smart match if that's also enabled), the alternative is named immediately in the same reply instead of first asking \"would you like us to check alternatives\" and waiting for a yes."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_discount_policy_explanation_enabled",
+   "fieldtype": "Check",
+   "label": "Explain the Discount Policy When a Dealer Asks for a Better Rate",
+   "description": "Off by default. A dealer asking for a discount/better rate over WhatsApp gets no reply about it today, same as any other unrecognized message. Ticking this replies with the real, existing flat policy -- their own price list/tier rate, and that any discount beyond it needs a quick review by our team -- never a discounted number stated or implied by the bot itself, and never a change to the real approval rule (DMS Sales Settings -> discount_approval_threshold_pct), which still applies exactly as before."
   },
   {
    "fieldname": "status_section",

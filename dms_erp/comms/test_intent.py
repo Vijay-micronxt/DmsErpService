@@ -22,6 +22,10 @@ class TestIntentParsing(FrappeTestCase):
 			intent._parse_intent_response(raw), {"intent": "category_inquiry", "item_mention": "tiles for my bathroom"}
 		)
 
+	def test_parses_a_discount_request_intent(self):
+		raw = '{"intent": "discount_request", "item_mention": null}'
+		self.assertEqual(intent._parse_intent_response(raw), {"intent": "discount_request", "item_mention": None})
+
 	def test_rejects_invalid_json(self):
 		self.assertIsNone(intent._parse_intent_response("not json at all"))
 
@@ -162,6 +166,27 @@ class TestClassifyMessage(FrappeTestCase):
 		system_prompt = mock_post.call_args[1]["json"]["system"]
 		self.assertIn("category_inquiry", system_prompt)
 		self.assertIn("NO specific item, series, code or model named", system_prompt)
+
+	@patch("dms_erp.comms.intent.requests.post")
+	def test_prompts_the_model_to_distinguish_a_discount_request_from_a_price_check(self, mock_post):
+		# Regression lock for the "transparent price-policy explanation"
+		# backlog item: "discount milega kya" must not collapse into the plain
+		# price_check bucket, or the dealer's actual ask (a better rate) never
+		# gets the honest policy explanation -- it would just get the usual
+		# stock-and-maybe-price reply instead.
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		mock_post.return_value = MagicMock(
+			status_code=200,
+			json=lambda: {"content": [{"type": "text", "text": '{"intent": "discount_request", "item_mention": null}'}]},
+		)
+
+		result = intent.classify_message("discount milega kya")
+
+		self.assertEqual(result, {"intent": "discount_request", "item_mention": None})
+		system_prompt = mock_post.call_args[1]["json"]["system"]
+		self.assertIn("discount_request", system_prompt)
+		self.assertIn("asking for a BETTER price than whatever they'd normally get", system_prompt)
 
 
 class TestParseAffirmationResponse(FrappeTestCase):

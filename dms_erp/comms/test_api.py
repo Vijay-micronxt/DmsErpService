@@ -1105,3 +1105,73 @@ class TestCommsCategoryInquiry(FrappeTestCase):
 		# the category follow-up recognizes nothing and falls through, so this
 		# message still reaches classify_message exactly like any fresh one.
 		mock_classify.assert_called_once_with(self.item)
+
+
+class TestCommsDiscountPolicy(FrappeTestCase):
+	"""comms' "transparent price-policy explanation" backlog item -- client
+	decision: explain the real, existing flat discount policy as it stands
+	today (never a per-item/per-tier cap), and never let the bot itself
+	state, imply, or negotiate an actual discounted number."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		ensure_company()
+		frappe.conf.dms_erp_whatsapp_webhook_secret = TEST_WEBHOOK_SECRET
+		cls.dealer = make_dealer("Comms Discount Policy Dealer")
+		frappe.db.set_value("Customer", cls.dealer, "custom_phone", "9900011150")
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.conf.pop("dms_erp_whatsapp_webhook_secret", None)
+		super().tearDownClass()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled", 0)
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_does_nothing_when_the_setting_is_off(self, mock_classify, mock_send_text):
+		# Off is the default -- same silent fallback as any other unrecognized message.
+		mock_classify.return_value = {"intent": "discount_request", "item_mention": None}
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="discount milega kya")
+
+		mock_send_text.assert_not_called()
+		self.assertEqual(comms_api.unreplied_inbound_count(self.dealer), 1)
+
+	@patch("dms_erp.pricing.api.get_dealer_price_list")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_explains_the_real_policy_using_the_dealers_own_price_list_when_enabled(
+		self, mock_classify, mock_send_text, mock_price_list
+	):
+		mock_classify.return_value = {"intent": "discount_request", "item_mention": None}
+		mock_send_text.return_value = True
+		mock_price_list.return_value = "Master Dealer"
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled", 1)
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="discount milega kya")
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertEqual(reply["direction"], "Outbound")
+		self.assertIn("Master Dealer", reply["text"])
+		self.assertIn("team review it", reply["text"])
+
+	@patch("dms_erp.pricing.api.get_dealer_price_list")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_never_states_an_actual_discount_number(self, mock_classify, mock_send_text, mock_price_list):
+		# The whole point -- the LLM/bot must never be the one to say a discounted
+		# figure, only explain the policy and defer to a human.
+		mock_classify.return_value = {"intent": "discount_request", "item_mention": "GVT-6013"}
+		mock_send_text.return_value = True
+		mock_price_list.return_value = "Standard Dealer"
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled", 1)
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT-6013 pe discount milega kya")
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertNotIn("%", reply["text"])
+		self.assertNotIn("₹", reply["text"])

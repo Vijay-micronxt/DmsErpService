@@ -325,10 +325,21 @@ the rest are headline-only until picked up next:
   dealer's own wording. See `comms/README.md`'s own paragraph for the full behavior
   and `docs/qa-usecase-testcase-guide.md`'s TC-CRM-05n/05o/05p for the manual QA
   cases.
-- Transparent price-policy explanation when a dealer asks for a better rate — explain
-  the real tier/classification rule, then route to the existing approval gate
-  (`discount_approval_threshold_pct`) rather than ever appear to negotiate a number
-  itself. Not built — and must never let the LLM state a discount on its own.
+- Transparent price-policy explanation when a dealer asks for a better rate —
+  **BUILT**. `classify_message` gained a `discount_request` intent, distinct from
+  `price_check` (asking what the price IS vs. asking for a BETTER one). Once a site
+  opts in, `comms.api._discount_policy_explanation` names the dealer's own real price
+  list/tier (`pricing.api.get_dealer_price_list`) and explains the real, existing flat
+  policy — any discount beyond it needs a quick review by Pacific's team — never a ₹
+  or % figure stated, implied, or negotiated by the bot itself. Client decision, Dec
+  2026: explain today's actual flat policy (`approvals.api.
+  _discount_approval_threshold_pct`, one global number, 0% by default) rather than
+  design a new per-item/per-tier discount-cap structure first — that's a bigger,
+  separate change to the pricing model itself (affecting the staff-side quotation
+  builder too), not something to fold into this one WhatsApp-facing explanation. Off
+  by default behind its own WhatsApp Settings toggle. See `comms/README.md`'s own
+  paragraph for the full behavior and `docs/qa-usecase-testcase-guide.md`'s
+  TC-CRM-05q/05r for the manual QA cases.
 - Batch/quantity guidance explained in plain language, not just listed — `
   suggest_batch_combination` already returns the real data; this is a phrasing-only
   change to `flow_api.get_item_info`'s `describe()`, the smallest item on this list.

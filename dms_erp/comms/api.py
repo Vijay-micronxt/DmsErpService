@@ -445,6 +445,49 @@ def _whatsapp_lead_time_routing_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled")))
 
 
+def _whatsapp_discount_policy_explanation_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_discount_policy_explanation_enabled -- off by
+	default, same as every other opt-in behavior on this doctype. Gates whether
+	a discount_request classification gets _discount_policy_explanation's reply
+	at all, or falls through to today's silent "not in AUTO_REPLY_INTENTS"
+	behavior -- see that function's own docstring for why the reply itself can
+	never state, imply, or negotiate an actual discounted number."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled")))
+
+
+def _discount_policy_explanation(dealer: str) -> str:
+	"""comms' "transparent price-policy explanation" backlog item -- client
+	decision: explain the real, existing flat policy as it stands today, not
+	build a new per-item/per-tier discount-cap structure (a bigger, separate
+	change to the pricing model itself, affecting the staff-side quotation
+	builder too, not just this one channel -- see approvals.api.
+	_discount_approval_threshold_pct's own docstring for why that single
+	global number, not a per-item one, is the real current rule: 0% by
+	default, i.e. BRD C.7.3's "even a one-rupee change" needs review).
+
+	Deliberately never states, implies, or negotiates an actual discounted
+	number -- only explains the policy and defers to a human. There is no
+	WhatsApp-side mechanism to self-apply a discount at all today (flow_api.
+	create_whatsapp_quotation always prices at markup_pct=0, no discount lever
+	in that call), so even quoting the configured threshold value here would
+	imply an action this channel can't actually take; the reply stays generic
+	on purpose rather than promising something only a staff-built quotation
+	can honor.
+
+	Names the dealer's own real price list (pricing.api.get_dealer_price_list --
+	their tagged list if staff set one, otherwise their classification tier)
+	so the explanation is grounded in their actual rate, not a generic policy
+	statement that could apply to anyone."""
+	from dms_erp.pricing.api import get_dealer_price_list
+
+	price_list = get_dealer_price_list(dealer)
+	return _(
+		"Your price is already set under your {0} rate — we don't apply extra discounts over "
+		"WhatsApp directly. If you'd like a better rate considered, let us know and we'll have our "
+		"team review it."
+	).format(price_list)
+
+
 def _whatsapp_category_inquiry_enabled() -> bool:
 	"""WhatsApp Settings.whatsapp_category_inquiry_enabled -- off by default, same
 	as every other opt-in behavior on this doctype. classify_message's own prompt
@@ -760,6 +803,13 @@ def _maybe_auto_reply(dealer: str, text: str):
 	off, it falls through to the same silent "not in AUTO_REPLY_INTENTS" early
 	return as before this existed -- zero behavior change by default.
 
+	Asking for a BETTER price than normal ("discount milega kya") classifies
+	as discount_request, distinct from price_check -- same opt-in/silent-by-
+	default shape as category_inquiry above, via WhatsApp Settings' own
+	discount-policy-explanation toggle. _discount_policy_explanation's own
+	docstring covers why its reply only ever explains the real, existing flat
+	policy and defers to a human -- never a number the LLM stated itself.
+
 	Item resolution tries resolve_item_mention (the dealer's own private code)
 	first, then falls back to resolve_item_by_name's "matched" status only
 	(a confident single hit by code-substring or fuzzy name match) -- see the
@@ -789,6 +839,10 @@ def _maybe_auto_reply(dealer: str, text: str):
 	if classification["intent"] == "category_inquiry":
 		if _whatsapp_category_inquiry_enabled():
 			_dispatch_auto_reply(dealer, _category_clarifying_question(dealer), related_type="General")
+		return
+	if classification["intent"] == "discount_request":
+		if _whatsapp_discount_policy_explanation_enabled():
+			_dispatch_auto_reply(dealer, _discount_policy_explanation(dealer), related_type="General")
 		return
 	if classification["intent"] not in AUTO_REPLY_INTENTS:
 		return

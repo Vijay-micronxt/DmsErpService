@@ -36,4 +36,5 @@ def get_status() -> dict:
 		"category_inquiry_enabled": comms_api._whatsapp_category_inquiry_enabled(),
 		"reorder_nudge_enabled": comms_api._whatsapp_reorder_nudge_enabled(),
 		"lead_time_routing_enabled": comms_api._whatsapp_lead_time_routing_enabled(),
+		"discount_policy_explanation_enabled": comms_api._whatsapp_discount_policy_explanation_enabled(),
 	}

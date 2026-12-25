@@ -73,6 +73,27 @@ dealer named a specific item instead of answering the question) falls
 through to the normal item-resolution pipeline for that same message, exactly
 as a fresh one — this never swallows a message it can't make sense of.
 
+A dealer asking for a **better** price than normal ("discount milega kya",
+"best price do") — `classify_message`'s own `discount_request` intent,
+distinct from `price_check` (which just asks what the price *is*) — gets its
+own reply once a site opts into **WhatsApp Settings → Explain the Discount
+Policy When a Dealer Asks for a Better Rate** (off by default; same silent
+fallback as any other unrecognized message when off).
+`_discount_policy_explanation` names the dealer's own real price list/tier
+(`pricing.api.get_dealer_price_list`) and explains the real, existing flat
+policy — any discount beyond their own rate needs a quick review by Pacific's
+team (`approvals.api._discount_approval_threshold_pct`, 0% by default: BRD
+C.7.3's "even a one-rupee change" needs approval) — **never a number the bot
+states, implies, or negotiates itself**. Client decision, Dec 2026: explain
+today's actual flat policy, not design a new per-item/per-tier discount-cap
+structure first — that would be a bigger change to the pricing model itself
+(affecting the staff-side quotation builder too), separate from this one
+WhatsApp-facing explanation. The reply also never cites the configured
+threshold number itself, since there's no WhatsApp-side mechanism to
+self-apply a discount at all today (`flow_api.create_whatsapp_quotation`
+always prices at `markup_pct=0`, no discount lever in that call) — quoting a
+percentage here would imply an action this channel can't actually take.
+
 A `price_check` reply never includes an actual ₹ number by default — same
 policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price
 depends on order/delivery details that only exist once a quotation is
