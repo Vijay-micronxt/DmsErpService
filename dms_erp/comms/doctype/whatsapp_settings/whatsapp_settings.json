@@ -11,6 +11,7 @@
   "whatsapp_credit_heads_up_enabled",
   "whatsapp_credit_heads_up_show_outstanding_dues",
   "whatsapp_category_inquiry_enabled",
+  "whatsapp_reorder_nudge_enabled",
   "status_section",
   "status_html"
  ],
@@ -65,6 +66,13 @@
    "fieldtype": "Check",
    "label": "Ask a Clarifying Question on a Vague Product Need",
    "description": "Off by default. A message with no specific item/code/model named at all, just a general category, room or style need (e.g. \"tiles for my bathroom\"), is left unanswered today, same as any other unresolved message. Ticking this sends a clarifying question instead (category/size/finish), and if the dealer answers with any of those, replies with a short, real, in-stock matching list from their own catalog -- never a price, never a guess at what they meant."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_reorder_nudge_enabled",
+   "fieldtype": "Check",
+   "label": "Nudge a Dealer When They're Due to Reorder",
+   "description": "Off by default. When on, a reply to the dealer's own inbound message may carry one extra line naming the single item their own order history says they're most overdue to reorder, with an invitation to place the usual order -- never a cold, dealer-uninitiated message (always rides along inside the 24-hour session their own message opened), and never more than once every few days per dealer. Needs at least 2 real past orders of an item, at roughly the same spacing, before any pattern is claimed at all."
   },
   {
    "fieldname": "status_section",

@@ -933,3 +933,83 @@ class TestUpdateMyEmail(FrappeTestCase):
 	def test_update_my_email_requires_a_value(self):
 		with self.assertRaises(frappe.ValidationError):
 			dealer_portal_api.update_my_email(email="")
+
+
+class TestReorderNudgeCandidate(FrappeTestCase):
+	"""comms' "purchase-history-aware reorder nudges" backlog item -- derived
+	purely from a dealer's own real Sales Order history, never a fixed/assumed
+	cadence."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		ensure_company()
+		setup_catalog()
+		setup_pricing()
+		supplier = make_supplier("Reorder Nudge Test Supplier")
+		cls.dealer = make_dealer("Reorder Nudge Test Dealer")
+		cls.billing_address, cls.shipping_address = make_dealer_addresses(cls.dealer)
+
+		cls.item = make_item("REORDER-NUDGE-ITEM", "Vitrified")
+		dealer_catalog_api.set_product_visibility(cls.dealer, cls.item, True)
+		pricing_api.ensure_price_record(cls.item, supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=cls.item, final_price=360, reason="Launch")
+
+		cls.fast_item = make_item("REORDER-NUDGE-FAST-ITEM", "Vitrified")
+		dealer_catalog_api.set_product_visibility(cls.dealer, cls.fast_item, True)
+		pricing_api.ensure_price_record(cls.fast_item, supplier, 100, 20, "2026-08-01")
+		pricing_api.approve_price(item=cls.fast_item, final_price=120, reason="Launch")
+
+	def _place_order(self, item, qty=10):
+		order = order_api._create_order(
+			dealer=self.dealer,
+			lines=[{"item": item, "qty": qty}],
+			expected_dispatch=add_days(today(), 7),
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+		)
+		return order["id"]
+
+	def _backdate(self, order_name, days_ago):
+		frappe.db.set_value("Sales Order", order_name, "transaction_date", add_days(today(), -days_ago))
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.delete("Sales Order", {"customer": self.dealer})
+
+	def test_returns_none_with_no_order_history(self):
+		self.assertIsNone(dealer_portal_api._reorder_nudge_candidate(self.dealer))
+
+	def test_returns_none_with_only_a_single_past_order(self):
+		# One order proves nothing about cadence -- never guessed from n=1.
+		self._backdate(self._place_order(self.item), 60)
+		self.assertIsNone(dealer_portal_api._reorder_nudge_candidate(self.dealer))
+
+	def test_due_once_past_the_dealers_own_average_interval(self):
+		self._backdate(self._place_order(self.item), 60)
+		self._backdate(self._place_order(self.item), 30)  # 30-day gap -> last one 30 days ago is "due"
+
+		candidate = dealer_portal_api._reorder_nudge_candidate(self.dealer)
+
+		self.assertEqual(candidate["item"], self.item)
+		self.assertEqual(candidate["avgIntervalDays"], 30)
+		self.assertEqual(candidate["daysSinceLast"], 30)
+
+	def test_not_yet_due_before_the_average_interval_has_passed(self):
+		self._backdate(self._place_order(self.item), 40)
+		self._backdate(self._place_order(self.item), 10)  # 30-day gap, only 10 days since -- not due yet
+
+		self.assertIsNone(dealer_portal_api._reorder_nudge_candidate(self.dealer))
+
+	def test_picks_the_most_overdue_by_ratio_not_by_raw_days(self):
+		# Item A: ~180-day cadence, 200 days since last -> ratio ~1.11.
+		self._backdate(self._place_order(self.item), 380)
+		self._backdate(self._place_order(self.item), 200)
+		# Item B: ~10-day cadence, 15 days since last -> ratio 1.5, smaller
+		# absolute gap but a stronger signal relative to its OWN cadence.
+		self._backdate(self._place_order(self.fast_item), 25)
+		self._backdate(self._place_order(self.fast_item), 15)
+
+		candidate = dealer_portal_api._reorder_nudge_candidate(self.dealer)
+
+		self.assertEqual(candidate["item"], self.fast_item)

@@ -1546,6 +1546,72 @@ def _outstanding_for(dealer: str) -> float:
 	return party_balances("Customer", [dealer], default_company()).get(dealer, 0.0)
 
 
+_REORDER_PATTERN_MIN_ORDERS = 2
+
+
+def _reorder_nudge_candidate(dealer: str) -> dict | None:
+	"""comms' "purchase-history-aware reorder nudges" backlog item: the single
+	item this dealer is most overdue to reorder, derived purely from their own
+	real Sales Order history -- never a fixed/assumed cadence. Item.
+	custom_reorder_frequency (purchase.reorder_api's own field) is deliberately
+	NOT reused here: that's Pacific's own supplier-reorder cadence for an item
+	aggregated across every dealer, not any one dealer's personal buying
+	pattern -- a different question with a different, unrelated answer.
+
+	Needs at least _REORDER_PATTERN_MIN_ORDERS separate past orders of the SAME
+	item (distinct order dates -- two lines in one order are one purchase, not
+	two) before claiming any pattern at all; a single past order proves
+	nothing about cadence, same "don't guess a pattern that isn't there"
+	posture as everywhere else in this app. The average gap between those
+	order dates is the dealer's own implied cadence for that item; "due" means
+	today is at or past (last order date + that average gap), never early.
+
+	Returns the single most-overdue item by how many average-intervals past
+	due it is (not just the largest absolute gap -- an item usually reordered
+	every 6 months and now 7 months overdue is a stronger signal than one
+	reordered every 2 weeks and now 3 weeks overdue, even though the second
+	has the bigger raw number of days), or None when nothing in this dealer's
+	history qualifies at all."""
+	from frappe.utils import getdate, today
+
+	rows = frappe.db.sql(
+		"""
+		select soi.item_code, so.transaction_date
+		from `tabSales Order Item` soi
+		join `tabSales Order` so on so.name = soi.parent
+		where so.customer = %(dealer)s and so.docstatus = 1
+		""",
+		{"dealer": dealer},
+		as_dict=True,
+	)
+	if not rows:
+		return None
+
+	dates_by_item: dict[str, set] = {}
+	for row in rows:
+		dates_by_item.setdefault(row.item_code, set()).add(row.transaction_date)
+
+	best = None
+	best_ratio = 0.0
+	for item_code, date_set in dates_by_item.items():
+		dates = sorted(date_set)
+		if len(dates) < _REORDER_PATTERN_MIN_ORDERS:
+			continue
+		intervals = [(dates[i + 1] - dates[i]).days for i in range(len(dates) - 1)]
+		avg_interval = sum(intervals) / len(intervals)
+		if avg_interval <= 0:
+			continue
+		days_since_last = (getdate(today()) - dates[-1]).days
+		if days_since_last < avg_interval:
+			continue
+		ratio = days_since_last / avg_interval
+		if ratio > best_ratio:
+			best_ratio = ratio
+			best = {"item": item_code, "avgIntervalDays": round(avg_interval), "daysSinceLast": days_since_last}
+
+	return best
+
+
 @frappe.whitelist(methods=["GET"])
 def my_dues() -> dict:
 	"""BRD C.13.1 — outstanding dues."""

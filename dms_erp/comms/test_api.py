@@ -290,6 +290,114 @@ class TestCommsAutoReply(FrappeTestCase):
 		self.assertIn("out of stock", reply["text"])
 		self.assertNotIn("check alternatives", reply["text"])
 
+	@patch("dms_erp.sales.dealer_portal_api._reorder_nudge_candidate")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_no_reorder_nudge_when_the_setting_is_off(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_candidate
+	):
+		# Off is the default -- a real candidate exists but is never even asked for.
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+		mock_candidate.return_value = {"item": "REORDER-ITEM", "avgIntervalDays": 30, "daysSinceLast": 35}
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
+
+		mock_candidate.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertNotIn(comms_api._REORDER_NUDGE_MARKER, reply["text"])
+
+	@patch("dms_erp.sales.dealer_portal_api._reorder_nudge_candidate")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_reorder_nudge_rides_along_with_a_normal_reply_when_enabled(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_candidate
+	):
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+		mock_candidate.return_value = {"item": "REORDER-ITEM", "avgIntervalDays": 30, "daysSinceLast": 35}
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("Nordic Oak", reply["text"])  # the normal reply is still there
+		self.assertIn(comms_api._REORDER_NUDGE_MARKER, reply["text"])
+		self.assertIn("35 days", reply["text"])
+		self.assertIn("30 days", reply["text"])
+
+	@patch("dms_erp.sales.dealer_portal_api._reorder_nudge_candidate")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_no_reorder_nudge_within_the_cooldown_window(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_candidate
+	):
+		# A nudge already went out earlier today -- too soon for another one,
+		# regardless of which item it was about.
+		comms_api._send_message(self.dealer, comms_api._REORDER_NUDGE_MARKER + " already sent once", related_type="General")
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+		mock_candidate.return_value = {"item": "REORDER-ITEM", "avgIntervalDays": 30, "daysSinceLast": 35}
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 0)
+
+		mock_candidate.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertNotIn("35 days", reply["text"])
+
+	@patch("dms_erp.sales.dealer_portal_api._reorder_nudge_candidate")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_reorder_nudge_fires_again_once_the_cooldown_has_passed(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_candidate
+	):
+		old_message = comms_api._send_message(
+			self.dealer, comms_api._REORDER_NUDGE_MARKER + " already sent once", related_type="General"
+		)
+		frappe.db.set_value(
+			"WhatsApp Message", old_message["id"], "sent_at", frappe.utils.add_days(frappe.utils.now_datetime(), -30)
+		)
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 40.0
+		mock_send_text.return_value = True
+		mock_candidate.return_value = {"item": "REORDER-ITEM", "avgIntervalDays": 30, "daysSinceLast": 35}
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 stock hai kya")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("35 days", reply["text"])
+
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")

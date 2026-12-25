@@ -154,6 +154,29 @@ mentioning the dues figure alongside the heads-up is its own separate toggle
 (**Also Mention Outstanding Dues in the Heads-Up**, also off by default), a
 more sensitive disclosure than the credit-limit math itself.
 
+`_dispatch_auto_reply` — the one choke point every auto-reply path above
+already funnels through — also gives every reply one chance to carry a
+**reorder nudge** along for the ride, once a site opts into **WhatsApp
+Settings → Nudge a Dealer When They're Due to Reorder** (off by default):
+"By the way, you're usually due to reorder {item} — it's been N days since
+your last order, and you typically reorder about every M days..."
+`sales.dealer_portal_api._reorder_nudge_candidate` derives that cadence
+purely from the dealer's own real Sales Order history — never a fixed or
+assumed number, and never claimed from a single past order (at least 2 real
+past orders of the same item, at roughly the same spacing, before any
+pattern is trusted at all) — and picks the single item most overdue
+*relative to its own cadence* (a slow mover 1.1× overdue loses to a fast
+mover 1.5× overdue, even though the slow mover's raw day-count is bigger).
+**This is never a cold, proactive WhatsApp message** — it only ever rides
+along inside the 24-hour customer-service session the dealer's own
+just-received inbound message already opened, so it needs no Meta-approved
+message template the way the (separate, still-blocked) proactive
+unresolved-inquiry reminders would; there is no scheduled job behind this,
+only this one call site, so it structurally cannot fire outside that window.
+A short cooldown (`_REORDER_NUDGE_COOLDOWN_DAYS`, checked the same
+marker-on-recent-messages way every other deterministic check in this module
+works) keeps it from repeating on every single message.
+
 The webhook endpoints are `allow_guest` (no staff JWT — middleware isn't a
 logged-in user) but gated behind a shared secret in `site_config.json`
 (`dms_erp_whatsapp_webhook_secret`), the same pattern as Phase 0's JWT signing

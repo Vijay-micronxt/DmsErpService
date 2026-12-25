@@ -611,13 +611,79 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 	return True
 
 
+def _whatsapp_reorder_nudge_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_reorder_nudge_enabled -- off by default, same
+	as every other opt-in behavior on this doctype. sales.dealer_portal_api.
+	_reorder_nudge_candidate does the real data work; this only gates whether
+	_dispatch_auto_reply ever asks it."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled")))
+
+
+# Fixed, untranslated prefix -- our own generated text, never dealer input, so
+# string-matching it for the cooldown check below is safe, same convention as
+# every other marker in this module.
+_REORDER_NUDGE_MARKER = "By the way, you're usually due to reorder"
+_REORDER_NUDGE_COOLDOWN_DAYS = 7
+
+
+def _maybe_reorder_nudge(dealer: str) -> str | None:
+	"""Appended to whatever reply _dispatch_auto_reply is about to send below --
+	never a standalone, dealer-uninitiated message. This only ever rides along
+	inside the WhatsApp 24-hour customer-service session the dealer's own
+	just-received inbound message already opened, so it needs no Meta-approved
+	message template the way a genuinely proactive, cold-outbound nudge would
+	(see comms/README.md for the full reasoning) -- client's own question that
+	prompted this design: "why would a template be needed if the dealer
+	started the conversation?" It wouldn't, as long as this never fires
+	outside that window, which it structurally can't (there is no scheduled
+	job here, only this one call site).
+
+	Off by default. Cooldown: skip if any reorder nudge already went out to
+	this dealer in the last _REORDER_NUDGE_COOLDOWN_DAYS days, regardless of
+	which item -- checked via the marker on recent outbound messages, not a
+	new doctype, same convention as every other deterministic marker check in
+	this module. Never more than one nudge line per reply."""
+	if not _whatsapp_reorder_nudge_enabled():
+		return None
+
+	from frappe.utils import add_days, getdate, today
+
+	cutoff = getdate(add_days(today(), -_REORDER_NUDGE_COOLDOWN_DAYS))
+	for message in reversed(list_all_messages(dealer)):
+		if message["direction"] != "Outbound":
+			continue
+		if getdate(message["sentAt"]) < cutoff:
+			break
+		if _REORDER_NUDGE_MARKER in message["text"]:
+			return None
+
+	from dms_erp.sales.dealer_portal_api import _reorder_nudge_candidate
+
+	candidate = _reorder_nudge_candidate(dealer)
+	if not candidate:
+		return None
+
+	item_name = frappe.db.get_value("Item", candidate["item"], "item_name") or candidate["item"]
+	return _REORDER_NUDGE_MARKER + " " + _(
+		"{0} — it's been {1} days since your last order, and you typically reorder about every {2} "
+		"days. Want to place the usual order?"
+	).format(item_name, candidate["daysSinceLast"], candidate["avgIntervalDays"])
+
+
 def _dispatch_auto_reply(
 	dealer: str, reply: str, related_reference: str | None = None, related_type: str = "Inquiry"
 ):
 	"""The real-send-then-log pair every auto-reply path shares -- see
 	_maybe_auto_reply's own docstring for why only this module's auto-reply
-	paths get a real send at all."""
+	paths get a real send at all. Every call also gets one chance to carry a
+	reorder nudge along for the ride (_maybe_reorder_nudge, off by default) --
+	a single choke point every reply path already funnels through, so nothing
+	about the many call sites above needs to know this exists."""
 	from dms_erp.comms.whats91 import send_text_message
+
+	nudge = _maybe_reorder_nudge(dealer)
+	if nudge:
+		reply = reply + "\n\n" + nudge
 
 	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
 	sent = send_text_message(phone, reply) if phone and _whatsapp_auto_reply_send_enabled() else False

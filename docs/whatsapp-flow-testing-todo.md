@@ -292,10 +292,24 @@ the rest are headline-only until picked up next:
   when the reply can't act on price wouldn't be honest. See `comms/README.md`'s own
   paragraph for the full behavior and `docs/qa-usecase-testcase-guide.md`'s
   TC-CRM-05j/05k/05l/05m for the manual QA cases.
-- Purchase-history-aware reorder nudges ("you usually order X monthly, want the usual
-  again?") — not built; the data access already exists (same Sales Order query
-  `get_recent_orders` already runs), this is purely a new proactive-suggestion path on
-  top of it.
+- Purchase-history-aware reorder nudges — **BUILT**. `sales.dealer_portal_api.
+  _reorder_nudge_candidate` derives a dealer's own reorder cadence per item from their
+  real Sales Order history (never a fixed number, never claimed from a single past
+  order), and picks the single item most overdue relative to its own cadence.
+  `comms.api._dispatch_auto_reply` — the one choke point every auto-reply path already
+  shares — gives every reply one chance to carry that nudge along, gated behind
+  **WhatsApp Settings → Nudge a Dealer When They're Due to Reorder** (off by default)
+  plus a cooldown so it never repeats on every message. Client's own question mid-scope
+  ("why would a template be needed if the dealer started the conversation?") turned out
+  to be the key insight that made this buildable *now*, unlike the still-blocked
+  proactive-reminders item just above: this never sends a standalone, dealer-
+  uninitiated message — it only ever rides along inside the 24-hour session the
+  dealer's own inbound message already opened, so no Meta template is needed at all, as
+  long as it structurally never fires outside that window (there is no scheduled job
+  here, only the one call site inside `_dispatch_auto_reply`). See `comms/README.md`'s
+  own paragraph for the full behavior and `docs/qa-usecase-testcase-guide.md`'s
+  TC-WA-16q/16r/16s for the manual QA cases, including the cooldown and the
+  never-a-cold-message check.
 - Lead-time-aware routing for an urgent need ("X has a 10-day lead time, but Y — same
   finish, in stock now — would make it") — not built; same attribute-matching core as
   the alternative-suggestion item below, plus `lead_time_days` already on the Item.

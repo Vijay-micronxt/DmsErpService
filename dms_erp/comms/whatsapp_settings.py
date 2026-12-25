@@ -34,4 +34,5 @@ def get_status() -> dict:
 		"credit_heads_up_enabled": comms_api._whatsapp_credit_heads_up_enabled(),
 		"credit_heads_up_show_outstanding_dues": comms_api._whatsapp_credit_heads_up_show_outstanding_dues(),
 		"category_inquiry_enabled": comms_api._whatsapp_category_inquiry_enabled(),
+		"reorder_nudge_enabled": comms_api._whatsapp_reorder_nudge_enabled(),
 	}
