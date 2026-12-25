@@ -262,3 +262,145 @@ photography/document quality.
 number and captured in Whats91 Webhook Log to confirm the event name and payload shape.
 **Do not start (3) at all until (1) is built, proven, and the client explicitly asks for
 Wave 2** — the BRD itself scopes it separately and later.
+
+## Consultant-like dealer conversation behaviors
+
+Client direction: the WhatsApp bot should feel more like "almost a sales consultant,"
+not just a rigid Q&A/menu bot. The load-bearing constraint on every item below: this
+app's whole existing posture is "answer from real data, ask rather than guess the
+moment confidence runs out" (no raw price without a quotation, never silently pick an
+ambiguous item, honest zero over a fabricated number) — a sales-consultant *persona*
+where the LLM freely recommends/negotiates/improvises would cut directly against that,
+on the one channel that reaches a dealer directly. So every item here is scoped as a
+**specific, bounded behavior backed by real data already in this app**, not a general
+"be more conversational" instruction to the model. Two are scoped out in full below;
+the rest are headline-only until picked up next:
+
+- Consultative clarifying questions for a vague, category-level request ("tiles for a
+  bathroom" → ask size/finish/budget, then filter the real catalog) — not built; would
+  need a new intent beyond `classify_message`'s current single-item availability/price
+  pair, and a short follow-up turn (similar shape to `_maybe_follow_up_reply`, but
+  asking a question of our own rather than answering a prior one).
+- Purchase-history-aware reorder nudges ("you usually order X monthly, want the usual
+  again?") — not built; the data access already exists (same Sales Order query
+  `get_recent_orders` already runs), this is purely a new proactive-suggestion path on
+  top of it.
+- Lead-time-aware routing for an urgent need ("X has a 10-day lead time, but Y — same
+  finish, in stock now — would make it") — not built; same attribute-matching core as
+  the alternative-suggestion item below, plus `lead_time_days` already on the Item.
+- Transparent price-policy explanation when a dealer asks for a better rate — explain
+  the real tier/classification rule, then route to the existing approval gate
+  (`discount_approval_threshold_pct`) rather than ever appear to negotiate a number
+  itself. Not built — and must never let the LLM state a discount on its own.
+- Batch/quantity guidance explained in plain language, not just listed — `
+  suggest_batch_combination` already returns the real data; this is a phrasing-only
+  change to `flow_api.get_item_info`'s `describe()`, the smallest item on this list.
+- Side-by-side comparison of two named items ("X or Y, which one") — not built; same
+  `Item` fields `_serialize` already exposes (size/finish/price/stock), laid out
+  together instead of one at a time.
+- Quotation-expiry nudge ("your quotation lapses soon, confirm now?") — not built;
+  overlaps with the already-backlogged proactive follow-up reminders item above
+  (BRD §C.2.6) and is blocked on the same thing: a Meta-approved template for any
+  WhatsApp message we send unprompted, outside the 24-hour customer-service window.
+
+Explicitly **not** on this list: a general "goes well with this" cross-sell (floor tile
++ matching trim/adhesive) — there's no such relationship modeled in the catalog today,
+only the single 1:1 `Item Alternative` link. That's a data-modeling project before it's
+a bot-behavior project, and isn't scoped here until the catalog itself grows that
+relationship.
+
+### Smarter alternative suggestions (beyond the single configured Item Alternative)
+
+Today, an out-of-stock reply offers at most one alternative — whatever a staff member
+explicitly linked via the `Item Alternative` doctype (`catalog.api._get_alt_item`,
+one row, two-way or not). That's deliberately conservative (a human chose it), but it
+means an item with no `Item Alternative` configured at all gets no suggestion, even
+when the catalog plainly holds close substitutes (same `Product Series`, same size,
+same finish, different colour — the kind of thing a real sales consultant would
+mention without being asked).
+
+**Scope**: when `_get_alt_item` returns nothing (or even alongside it, ranked first),
+look for other catalog-visible, in-stock items sharing the out-of-stock item's
+`Product Series` and/or `custom_size`/`custom_finish`/`custom_base_colour` (the same
+fields `catalog.api._serialize` already exposes — no new data needed), rank by how many
+of those attributes match, and offer the top 1-2 by name. Still never a free-text LLM
+guess at "similar" — this stays the same kind of deterministic, attribute-based
+matching `resolve_item_by_name`'s fuzzy fallback already uses for names, just applied
+to item *attributes* instead of item *names*. Confidence bar matters here too: an item
+sharing only "same series" with nothing else in common is a weaker suggestion than one
+matching series + size + finish — worth its own explicit ranking rule (e.g. require at
+least 2 of 3 attributes to match before suggesting at all), not just "closest available
+by any measure," so a consultant-feeling suggestion doesn't become a random one.
+
+**Where it plugs in**: `catalog.api._get_alt_item`'s caller sites
+(`comms.api._maybe_auto_reply`'s out-of-stock branch, `flow_api.get_item_info`'s
+`describe()`, `flow_api._alt_item_suggestion`) all already have a single "alt item or
+None" slot to fill — this extends what fills that slot into a short ranked list rather
+than a single configured link, without changing any of those call sites' own contracts.
+
+**Configurability** (per this app's white-label convention, same as every other item
+in this backlog): its own **WhatsApp Settings** toggle, off by default — a client may
+prefer to keep the conservative, staff-curated-only behavior. The attribute-match
+ranking rule (how many attributes must match, which attributes count) should be
+configurable too, not a hardcoded rule baked into one client's catalog conventions —
+a site with thinner catalog tagging (fewer items with `custom_base_colour` filled in,
+say) needs a looser bar than one with rich attribute data, same reasoning as the
+configurable confidence threshold already noted for the image-matching backlog item
+above.
+
+**Do not start building this until:** confirming with the client how loose a
+suggestion is actually welcome (e.g. does "same series, different colour" count as a
+good suggestion, or only "same series, same size, same finish, different colour"?) —
+this is a product judgment call on what "a close substitute" means for tile dealers
+specifically, not something to guess at in code first.
+
+### Credit/outstanding-aware order heads-up
+
+Today the credit-limit check (`sales.credit_limit.gate_credit_limit`) already runs at
+order-creation time, on every order-creating path except the dealer portal's own
+self-service order (`dealer_portal_api.convert_to_order` — deliberately excluded; see
+`sales/credit_limit.py`'s own docstring for why). It compares
+`committed_order_value(dealer)` — the sum of this dealer's own *submitted Sales
+Order* `grand_total`s — plus the new order's estimated value, against
+`get_credit_limit(dealer)` (Customer → Customer Group → Company default fallback,
+mirroring ERPNext's own chain). Over the limit queues for Management approval instead
+of creating the order outright; a dealer with no limit configured at all is never
+gated. **This is a different number from outstanding dues** — `_outstanding_for`
+(real ledger balance via `finance.ledger.party_balances`, already surfaced to a dealer
+via `flow_api.get_outstanding_due`) is unpaid invoices, not committed-but-unbilled
+order value; the two are related but not interchangeable, and this feature must not
+conflate them in what it tells a dealer.
+
+**Scope**: when a dealer is partway through placing a WhatsApp order (the existing
+`create_whatsapp_quotation`/`create_dealer_opportunity` flow) and the order they're
+building would actually trigger the credit-limit gate, say so *before* they reach the
+PO-number step and get an opaque "this needs approval" — e.g. "Heads up: this order
+would bring your committed orders to ₹X, close to/over your ₹Y limit — it may need a
+quick review before we can confirm it," optionally mentioning the separate real
+outstanding-dues figure alongside it (two distinct, both real numbers, each labeled for
+what it actually is — never merged into one). This is explaining an existing, already-
+computed real gate earlier and in plainer language, not adding any new gating logic or
+limit math — `gate_credit_limit`'s own projected-value computation is exactly what
+gets surfaced, just before the PO-number ask instead of only after.
+
+**Where it plugs in**: `flow_api.create_whatsapp_quotation`/`create_dealer_opportunity`
+already have the dealer, the item, and the resolved quantity in hand before the
+quotation is built — `committed_order_value(dealer)` and `get_credit_limit(dealer)` are
+both cheap reads that can run right there, no new data dependency. The actual order
+creation still goes through `gate_credit_limit` exactly as today; this only adds an
+earlier, friendlier heads-up, never a second/different decision about whether to gate.
+
+**Configurability**: its own **WhatsApp Settings** toggle, off by default. Whether to
+mention the outstanding-dues figure alongside the credit-limit heads-up should be a
+second, separate toggle — a client may be fine surfacing committed-order-value
+proximity to the limit but not want outstanding dues volunteered unprompted in the
+same message (that's arguably a collections-sensitive disclosure, a different
+judgment call than the credit-limit math itself).
+
+**Do not start building this until:** confirming the exact wording with the client —
+BRD C.11's own approval-queue message is already carefully worded for the *rejection*
+case; a proactive *heads-up before* that point is new copy that didn't exist before,
+and "this might need approval" language needs to not read as a threat or a hard no when
+the order may, in fact, still go through automatically (a dealer with no limit
+configured, or comfortably under it, never needed this message in the first place —
+only the actually-close-to-the-edge case does, and the wording should make that clear).
