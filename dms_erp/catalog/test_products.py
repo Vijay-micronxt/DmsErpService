@@ -1398,3 +1398,72 @@ class TestSuggestSimilarItems(FrappeTestCase):
 		result = catalog_api._suggest_similar_items(self.dealer, "SIM-SRC", min_matches=2, limit=1)
 
 		self.assertEqual(len(result), 1)
+
+
+class TestDealerCatalogVocabulary(FrappeTestCase):
+	"""comms' "consultative clarifying questions" backlog item -- the real
+	Item Group/size/finish values a category_inquiry clarifying question (and
+	the filtered search answering it) draws from, scoped per-dealer."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		setup_catalog()
+		setup_pricing()
+		cls.supplier = make_supplier("Vocabulary Test Supplier")
+		cls.dealer = make_dealer("Vocabulary Test Dealer")
+		cls.empty_dealer = make_dealer("Vocabulary Test Empty Dealer")
+		cls.series = series_api.create_series(series_name="Vocabulary Test Series", finish="Glossy", pieces_per_box=2)["id"]
+
+	@classmethod
+	def tearDownClass(cls):
+		if frappe.db.exists("Product Series", "Vocabulary Test Series"):
+			frappe.delete_doc("Product Series", "Vocabulary Test Series", force=True, ignore_permissions=True)
+		super().tearDownClass()
+
+	def tearDown(self):
+		from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
+
+		for code in ("VOCAB-A", "VOCAB-B"):
+			if frappe.db.exists("Item", code):
+				_set_product_visibility(self.dealer, code, False)
+				frappe.delete_doc("Item", code, force=True, ignore_permissions=True)
+
+	def test_collects_distinct_real_values_from_the_dealers_own_catalog(self):
+		from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
+
+		catalog_api.create_product(
+			code="VOCAB-A",
+			name="VOCAB-A",
+			category="Vitrified",
+			supplier=self.supplier,
+			purchase_cost=400,
+			margin_pct=25,
+			effective_date="2026-08-01",
+			series_ref=self.series,
+		)
+		catalog_api.update_product("VOCAB-A", {"size": "600x1200", "finish": "Glossy"})
+		catalog_api.create_product(
+			code="VOCAB-B",
+			name="VOCAB-B",
+			category="Ceramic",
+			supplier=self.supplier,
+			purchase_cost=400,
+			margin_pct=25,
+			effective_date="2026-08-01",
+			series_ref=self.series,
+		)
+		catalog_api.update_product("VOCAB-B", {"size": "300x300", "finish": "Matte"})
+		_set_product_visibility(self.dealer, "VOCAB-A", True)
+		_set_product_visibility(self.dealer, "VOCAB-B", True)
+
+		vocab = catalog_api._dealer_catalog_vocabulary(self.dealer)
+
+		self.assertEqual(set(vocab["groups"]), {"Vitrified", "Ceramic"})
+		self.assertEqual(set(vocab["sizes"]), {"600x1200", "300x300"})
+		self.assertEqual(set(vocab["finishes"]), {"Glossy", "Matte"})
+
+	def test_empty_for_a_dealer_with_no_catalog_at_all(self):
+		self.assertEqual(
+			catalog_api._dealer_catalog_vocabulary(self.empty_dealer), {"groups": [], "sizes": [], "finishes": []}
+		)

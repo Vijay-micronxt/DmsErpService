@@ -276,11 +276,22 @@ on the one channel that reaches a dealer directly. So every item here is scoped 
 "be more conversational" instruction to the model. Two are scoped out in full below;
 the rest are headline-only until picked up next:
 
-- Consultative clarifying questions for a vague, category-level request ("tiles for a
-  bathroom" → ask size/finish/budget, then filter the real catalog) — not built; would
-  need a new intent beyond `classify_message`'s current single-item availability/price
-  pair, and a short follow-up turn (similar shape to `_maybe_follow_up_reply`, but
-  asking a question of our own rather than answering a prior one).
+- Consultative clarifying questions for a vague, category-level request — **BUILT**.
+  `classify_message` gained a `category_inquiry` intent for a need with no specific
+  item named at all ("tiles for my bathroom"). `comms.api._category_clarifying_question`
+  asks for a category/size/finish, listing this dealer's own real Item Group names
+  (`catalog.api._dealer_catalog_vocabulary`); `_maybe_category_follow_up` recognizes an
+  answer deterministically (substring match against real catalog values, never a second
+  LLM call) and replies with up to 5 real, in-stock matches (`catalog.api.
+  list_all_products`), never a price. Recognizing nothing falls through to the normal
+  item-resolution pipeline, so a dealer who names a specific item instead still gets
+  answered normally. Gated behind **WhatsApp Settings → Ask a Clarifying Question on a
+  Vague Product Need** (off by default). Deliberately dropped "budget" from the
+  original sketch above — this app never shows a real price over WhatsApp by default
+  (the same Oct-2026 policy as everywhere else in this module), so asking about budget
+  when the reply can't act on price wouldn't be honest. See `comms/README.md`'s own
+  paragraph for the full behavior and `docs/qa-usecase-testcase-guide.md`'s
+  TC-CRM-05j/05k/05l/05m for the manual QA cases.
 - Purchase-history-aware reorder nudges ("you usually order X monthly, want the usual
   again?") — not built; the data access already exists (same Sales Order query
   `get_recent_orders` already runs), this is purely a new proactive-suggestion path on

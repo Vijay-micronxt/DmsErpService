@@ -14,7 +14,12 @@ shape differ:
                             ("GVT-6013", no "stock hai kya" attached) still counts
                             as availability_check -- client feedback: going silent
                             on a dealer who only typed a product name is worse than
-                            assuming they meant to ask about it.
+                            assuming they meant to ask about it. A vague product
+                            NEED with no specific item named ("tiles for my
+                            bathroom") is its own intent, category_inquiry --
+                            comms.api._maybe_auto_reply asks a clarifying question
+                            for that one rather than resolving an item, since
+                            there's no name/code to resolve at all.
   classify_affirmation  -- a dealer's reply after our own out-of-stock message
                             -> yes/no/unclear. comms.api._maybe_follow_up_reply's
                             entry point: covers both a "yes"/"proceed"/"haan"/etc.
@@ -70,12 +75,13 @@ import requests
 
 _REQUEST_TIMEOUT_SECONDS = 15
 
-VALID_INTENTS = {"availability_check", "price_check", "other"}
+VALID_INTENTS = {"availability_check", "price_check", "category_inquiry", "other"}
 
 _SYSTEM_PROMPT = (
 	"You classify a single inbound WhatsApp message from a tile dealer to a distributor. "
 	"Reply with ONLY a JSON object, no other text, matching exactly this shape: "
-	'{"intent": "availability_check" | "price_check" | "other", "item_mention": string or null}. '
+	'{"intent": "availability_check" | "price_check" | "category_inquiry" | "other", "item_mention": '
+	"string or null}. "
 	'"availability_check" is any question about whether/how much stock is available, in any '
 	'language or transliteration (e.g. Hindi/Hinglish like "stock hai kya", "available h", '
 	'"milega kya") -- ALSO classify it as "availability_check" when the message is JUST an item '
@@ -83,12 +89,19 @@ _SYSTEM_PROMPT = (
 	'Diamond Sky 600x1200 GVT", "GVT-6013"): a dealer messaging a distributor with nothing but a '
 	'product name is implicitly asking whether it is available, not making idle conversation -- '
 	'going silent on a named product is worse than assuming they meant to ask about it. '
-	'"price_check" is a question about price/rate. Use "other" only when no specific product is '
-	"named at all (complaints, payment talk, greetings, unrelated chat) — when a real product IS "
-	'named, prefer "availability_check" over "other" even without explicit question wording. '
-	"item_mention is the exact substring of the message that names the item/product/code being "
-	"asked about, copied verbatim and unmodified, or null if no specific item is named. Only "
-	"ever return the JSON object, nothing else."
+	'"price_check" is a question about price/rate. "category_inquiry" is a real product need with '
+	"NO specific item, series, code or model named at all -- only a general category, room/usage, "
+	'or style/size/finish preference (e.g. "need tiles for my bathroom", "kuch matte finish me '
+	'dikhao", "looking for something in 600x600", "any good options for a kitchen floor") -- the '
+	"dealer is browsing, not asking about one named product; don't confuse this with the bare-name "
+	'case above, which always names an actual product/model. Use "other" only when no product need '
+	"is expressed at all (complaints, payment talk, greetings, unrelated chat) — when a real "
+	'product IS named, prefer "availability_check" over "other" or "category_inquiry" even without '
+	"explicit question wording; when only a vague need is expressed, prefer \"category_inquiry\" "
+	'over "other". item_mention is the exact substring of the message that names the item/product/'
+	"code being asked about, copied verbatim and unmodified, or, for category_inquiry, the "
+	"substring describing the category/room/style need (e.g. \"tiles for my bathroom\"); null if "
+	"neither is present. Only ever return the JSON object, nothing else."
 )
 
 

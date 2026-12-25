@@ -10,6 +10,7 @@
   "whatsapp_smart_alt_min_matches",
   "whatsapp_credit_heads_up_enabled",
   "whatsapp_credit_heads_up_show_outstanding_dues",
+  "whatsapp_category_inquiry_enabled",
   "status_section",
   "status_html"
  ],
@@ -57,6 +58,13 @@
    "fieldtype": "Check",
    "label": "Also Mention Outstanding Dues in the Heads-Up",
    "description": "A separate, more sensitive disclosure than the credit-limit math above -- a dealer's real outstanding ledger balance, volunteered unprompted in the same message. Off by default even when the heads-up itself is on."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_category_inquiry_enabled",
+   "fieldtype": "Check",
+   "label": "Ask a Clarifying Question on a Vague Product Need",
+   "description": "Off by default. A message with no specific item/code/model named at all, just a general category, room or style need (e.g. \"tiles for my bathroom\"), is left unanswered today, same as any other unresolved message. Ticking this sends a clarifying question instead (category/size/finish), and if the dealer answers with any of those, replies with a short, real, in-stock matching list from their own catalog -- never a price, never a guess at what they meant."
   },
   {
    "fieldname": "status_section",

@@ -169,6 +169,33 @@ def _suggest_similar_items(dealer: str, item_code: str, min_matches: int, limit:
 	return [{"id": candidate.name, "name": candidate.item_name} for _matches, candidate in ranked[: max(limit, 0)]]
 
 
+def _dealer_catalog_vocabulary(dealer: str) -> dict:
+	"""comms' "consultative clarifying questions" backlog item: the real Item Group/
+	size/finish values actually present in `dealer`'s own orderable catalog
+	(catalog_for, the same visibility boundary _suggest_similar_items/_get_alt_item
+	already use) -- never a fixed/global list, so a clarifying question (and the
+	filtered search answering it) only ever offers or matches against something
+	this dealer can actually order. Deliberately scoped per-dealer rather than
+	catalog-wide: two dealers with different assigned catalogs should be offered
+	different categories, same as every other dealer-scoped read in this module.
+
+	Returns {"groups": [...], "sizes": [...], "finishes": [...]}, each sorted and
+	deduplicated; all three empty for a dealer with no catalog at all (never a
+	throw -- an empty catalog is routine, not an error, same convention as every
+	other early return in this module)."""
+	from dms_erp.catalog.dealer_catalog_api import catalog_for
+
+	codes = catalog_for(dealer)
+	if not codes:
+		return {"groups": [], "sizes": [], "finishes": []}
+	rows = frappe.get_all("Item", filters={"name": ["in", codes]}, fields=["item_group", "custom_size", "custom_finish"])
+	return {
+		"groups": sorted({row.item_group for row in rows if row.item_group}),
+		"sizes": sorted({row.custom_size for row in rows if row.custom_size}),
+		"finishes": sorted({row.custom_finish for row in rows if row.custom_finish}),
+	}
+
+
 def _apply_series_defaults(series_ref, finish, pieces_per_box, sqft_per_box, weight_per_box_kg):
 	"""BRD C.1.1: a Series is the central master an Item is created against.
 	Explicit attribute values passed to create_product still win over the Series'

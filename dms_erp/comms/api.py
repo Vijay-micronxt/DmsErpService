@@ -432,6 +432,118 @@ def _has_smart_alternative(dealer: str, item: dict) -> bool:
 	return bool(_suggest_similar_items(dealer, item["id"], min_matches=_smart_alt_min_matches(), limit=1))
 
 
+def _whatsapp_category_inquiry_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_category_inquiry_enabled -- off by default, same
+	as every other opt-in behavior on this doctype. classify_message's own prompt
+	always recognizes a vague "tiles for my bathroom"-style message as
+	category_inquiry regardless of this toggle (see intent.py); this is only
+	whether _maybe_auto_reply actually acts on that classification with a
+	clarifying question, or lets it fall through to today's silent "not in
+	AUTO_REPLY_INTENTS" early return -- a site that hasn't opted in sees zero
+	behavior change."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled")))
+
+
+# Our own generated text, never dealer input, so string-matching it is safe --
+# same convention as _OUT_OF_STOCK_MARKER above.
+_CATEGORY_INQUIRY_MARKER = "What kind of tiles are you looking for?"
+
+
+def _category_clarifying_question(dealer: str) -> str:
+	"""The reply to a category_inquiry classification -- asks for a category,
+	size, or finish rather than resolving an item (there's no name/code to
+	resolve at all). Lists this dealer's own real Item Group names
+	(catalog.api._dealer_catalog_vocabulary), never a fixed/global list, so the
+	question only ever offers something this dealer can actually order; a dealer
+	with no catalog at all gets the same question without a category list to
+	offer, rather than a different/degraded message."""
+	from dms_erp.catalog.api import _dealer_catalog_vocabulary
+
+	groups = _dealer_catalog_vocabulary(dealer)["groups"]
+	question = _CATEGORY_INQUIRY_MARKER
+	if groups:
+		question += " " + _("We carry: {0}.").format(", ".join(groups[:6]))
+	question += " " + _(
+		"A category, size (e.g. 600x1200) or finish (e.g. Matte/Glossy) is enough — we'll check what's available."
+	)
+	return question
+
+
+def _maybe_category_follow_up(dealer: str, text: str) -> bool:
+	"""Handles a dealer's reply to our own category_inquiry clarifying question --
+	True when handled (the caller must not also run the normal classify-and-reply
+	path on the same message); False otherwise, same contract as
+	_maybe_follow_up_reply above, including the same cheap, deterministic
+	previous-message check before doing any real work (most inbound messages
+	aren't a reply to this question at all).
+
+	Parsing the reply is deliberately NOT a second LLM call: it's matched, as a
+	case-insensitive substring, against this dealer's own real catalog
+	vocabulary (catalog.api._dealer_catalog_vocabulary) -- a category, size,
+	and/or finish actually present in their catalog, never a guess at one that
+	isn't. Recognizing nothing at all (e.g. the dealer ignored the question and
+	named a specific item instead) returns False, so that message still reaches
+	the normal item-resolution pipeline below exactly as any fresh message
+	would -- this never swallows a message it can't itself make sense of.
+
+	Recognizing at least one filter runs catalog.api.list_all_products scoped to
+	this dealer's own orderable catalog (catalog_for -- same visibility boundary
+	as the vocabulary itself), narrowed further in Python by size/finish when
+	given, then to only items with real on-hand stock -- never recommending a
+	dead end, same posture _suggest_similar_items/_alt_item_suggestion already
+	take. Shows up to 5 matches by name/code/size/finish, **never a price**
+	(this is still a stock lookup, not a quotation -- same policy as every other
+	auto-reply path in this module), and invites naming one specifically for an
+	exact answer. No Inquiry is raised here -- no single item was asked about,
+	so there's nothing concrete to log one against (status "General", same as
+	the unresolved-item clarifying reply elsewhere in this module)."""
+	thread = list_all_messages(dealer)
+	if len(thread) < 2:
+		return False
+	previous = thread[-2]
+	if previous["direction"] != "Outbound" or _CATEGORY_INQUIRY_MARKER not in previous["text"]:
+		return False
+
+	from dms_erp.catalog.api import _dealer_catalog_vocabulary, list_all_products
+	from dms_erp.warehouse.utils import total_stock_for_item
+
+	vocab = _dealer_catalog_vocabulary(dealer)
+	lower_text = text.lower()
+	matched_group = next((g for g in vocab["groups"] if g.lower() in lower_text), None)
+	matched_size = next((s for s in vocab["sizes"] if s.lower() in lower_text), None)
+	matched_finish = next((f for f in vocab["finishes"] if f.lower() in lower_text), None)
+	if not (matched_group or matched_size or matched_finish):
+		return False
+
+	candidates = list_all_products(dealer=dealer, category=matched_group)
+	if matched_size:
+		candidates = [c for c in candidates if (c.get("size") or "").lower() == matched_size.lower()]
+	if matched_finish:
+		candidates = [c for c in candidates if (c.get("finish") or "").lower() == matched_finish.lower()]
+	in_stock = [c for c in candidates if total_stock_for_item(c["id"]) > 0]
+
+	if not in_stock:
+		reply = _(
+			"We don't currently have a matching item in stock for that — could you share an item "
+			"code or name, or try a different size/finish?"
+		)
+	else:
+		shown = in_stock[:5]
+		lines = [
+			f"• {c['name']} ({c['id']})" + (f" — {c.get('size') or '—'}/{c.get('finish') or '—'}" if c.get("size") or c.get("finish") else "")
+			for c in shown
+		]
+		intro = (
+			_("Here's what we have:")
+			if len(in_stock) <= 5
+			else _("We found {0} matching items — here are a few:").format(len(in_stock))
+		)
+		reply = intro + "\n" + "\n".join(lines) + "\n" + _("Let us know the item code or name and we'll check exact stock for you.")
+
+	_dispatch_auto_reply(dealer, reply, related_type="General")
+	return True
+
+
 # Must match BOTH out-of-stock reply variants below -- with or without the
 # "check alternatives" invitation (that part is conditional on an alternative
 # actually being mapped) -- a dealer can ask for an alternative on their own
@@ -548,7 +660,17 @@ def _maybe_auto_reply(dealer: str, text: str):
 
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
-	docstring.
+	docstring. Then, once a site opts into WhatsApp Settings' category-inquiry
+	toggle (off by default), whether this is a reply to our own clarifying
+	question for a vague category need (_maybe_category_follow_up) -- same
+	spot, same reasoning, checked before classify_message runs on this message.
+
+	A vague product need with no specific item at all ("tiles for my
+	bathroom") classifies as category_inquiry, not other/availability_check --
+	see intent.py's own system prompt. With the toggle on, that gets a
+	clarifying question (_category_clarifying_question) instead of silence;
+	off, it falls through to the same silent "not in AUTO_REPLY_INTENTS" early
+	return as before this existed -- zero behavior change by default.
 
 	Item resolution tries resolve_item_mention (the dealer's own private code)
 	first, then falls back to resolve_item_by_name's "matched" status only
@@ -566,13 +688,21 @@ def _maybe_auto_reply(dealer: str, text: str):
 		return
 	if _maybe_follow_up_reply(dealer, text):
 		return
+	if _whatsapp_category_inquiry_enabled() and _maybe_category_follow_up(dealer, text):
+		return
 
 	from dms_erp.catalog.api import resolve_item_by_name, resolve_item_mention
 	from dms_erp.sales.inquiry_api import _create_inquiry
 	from dms_erp.warehouse.utils import total_stock_for_item
 
 	classification = classify_message(text)
-	if not classification or classification["intent"] not in AUTO_REPLY_INTENTS:
+	if not classification:
+		return
+	if classification["intent"] == "category_inquiry":
+		if _whatsapp_category_inquiry_enabled():
+			_dispatch_auto_reply(dealer, _category_clarifying_question(dealer), related_type="General")
+		return
+	if classification["intent"] not in AUTO_REPLY_INTENTS:
 		return
 	mention = classification.get("item_mention")
 	if not mention:

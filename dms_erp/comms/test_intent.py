@@ -16,6 +16,12 @@ class TestIntentParsing(FrappeTestCase):
 		raw = '{"intent": "other", "item_mention": null}'
 		self.assertEqual(intent._parse_intent_response(raw), {"intent": "other", "item_mention": None})
 
+	def test_parses_a_category_inquiry_intent(self):
+		raw = '{"intent": "category_inquiry", "item_mention": "tiles for my bathroom"}'
+		self.assertEqual(
+			intent._parse_intent_response(raw), {"intent": "category_inquiry", "item_mention": "tiles for my bathroom"}
+		)
+
 	def test_rejects_invalid_json(self):
 		self.assertIsNone(intent._parse_intent_response("not json at all"))
 
@@ -133,6 +139,29 @@ class TestClassifyMessage(FrappeTestCase):
 		system_prompt = mock_post.call_args[1]["json"]["system"]
 		self.assertIn("JUST an item", system_prompt)
 		self.assertIn("no question wording", system_prompt)
+
+	@patch("dms_erp.comms.intent.requests.post")
+	def test_prompts_the_model_to_treat_a_vague_product_need_as_category_inquiry(self, mock_post):
+		# Regression lock for the "consultative clarifying questions" backlog
+		# item: a vague need with no specific item named ("tiles for my
+		# bathroom") must not fall to "other" and go unanswered -- same
+		# reasoning as the bare-item-name lock above, just for the no-item-
+		# named-at-all case instead.
+		frappe.conf.dms_erp_llm_provider = "anthropic"
+		frappe.conf.dms_erp_anthropic_api_key = "test-key"
+		mock_post.return_value = MagicMock(
+			status_code=200,
+			json=lambda: {
+				"content": [{"type": "text", "text": '{"intent": "category_inquiry", "item_mention": "tiles for my bathroom"}'}]
+			},
+		)
+
+		result = intent.classify_message("need tiles for my bathroom")
+
+		self.assertEqual(result, {"intent": "category_inquiry", "item_mention": "tiles for my bathroom"})
+		system_prompt = mock_post.call_args[1]["json"]["system"]
+		self.assertIn("category_inquiry", system_prompt)
+		self.assertIn("NO specific item, series, code or model named", system_prompt)
 
 
 class TestParseAffirmationResponse(FrappeTestCase):

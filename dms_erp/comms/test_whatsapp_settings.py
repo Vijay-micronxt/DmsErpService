@@ -28,6 +28,7 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches", 2)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 0)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 0)
 
 	def test_everything_unconfigured(self):
 		status = whatsapp_settings.get_status()
@@ -102,3 +103,10 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 
 		self.assertTrue(status["credit_heads_up_enabled"])
 		self.assertTrue(status["credit_heads_up_show_outstanding_dues"])
+
+	def test_reflects_the_category_inquiry_toggle(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["category_inquiry_enabled"])

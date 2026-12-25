@@ -803,3 +803,121 @@ class TestParseSentAt(FrappeTestCase):
 
 	def test_falls_back_to_now_for_an_unparseable_string(self):
 		self.assertIsNotNone(comms_api._parse_sent_at("not a real timestamp"))
+
+
+class TestCommsCategoryInquiry(FrappeTestCase):
+	"""comms' "consultative clarifying questions" backlog item -- a vague product
+	need with no specific item named gets a clarifying question (category/size/
+	finish), and a recognized answer gets a short, real, in-stock matching list
+	from the dealer's own catalog, both gated behind WhatsApp Settings'
+	category-inquiry toggle (off by default)."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		ensure_company()
+		frappe.conf.dms_erp_whatsapp_webhook_secret = TEST_WEBHOOK_SECRET
+		cls.dealer = make_dealer("Comms Category Inquiry Dealer")
+		frappe.db.set_value("Customer", cls.dealer, "custom_phone", "9900011140")
+
+		from dms_erp.catalog.dealer_catalog_api import set_product_visibility
+
+		cls.item = make_item("COMMS-CATEGORY-ITEM", "Vitrified")
+		frappe.db.set_value("Item", cls.item, {"custom_size": "600x1200", "custom_finish": "Glossy"})
+		set_product_visibility(cls.dealer, cls.item, True)
+
+	@classmethod
+	def tearDownClass(cls):
+		frappe.conf.pop("dms_erp_whatsapp_webhook_secret", None)
+		super().tearDownClass()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 0)
+
+	def _give_a_category_question(self):
+		comms_api._send_message(self.dealer, comms_api._category_clarifying_question(self.dealer), related_type="General")
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_does_nothing_when_the_setting_is_off(self, mock_classify, mock_send_text):
+		# Off is the default -- same silent fallback as "other" today.
+		mock_classify.return_value = {"intent": "category_inquiry", "item_mention": "tiles for my bathroom"}
+
+		comms_api.webhook_inbound_message(
+			secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="need tiles for my bathroom"
+		)
+
+		mock_send_text.assert_not_called()
+		self.assertEqual(comms_api.unreplied_inbound_count(self.dealer), 1)
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_asks_a_clarifying_question_with_real_categories_when_enabled(self, mock_classify, mock_send_text):
+		mock_classify.return_value = {"intent": "category_inquiry", "item_mention": "tiles for my bathroom"}
+		mock_send_text.return_value = True
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 1)
+
+		comms_api.webhook_inbound_message(
+			secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="need tiles for my bathroom"
+		)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertEqual(reply["direction"], "Outbound")
+		self.assertIn(comms_api._CATEGORY_INQUIRY_MARKER, reply["text"])
+		self.assertIn("Vitrified", reply["text"])
+
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_a_recognized_answer_lists_a_real_in_stock_match(self, mock_classify, mock_send_text, mock_stock):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 1)
+		self._give_a_category_question()
+		mock_send_text.return_value = True
+		mock_stock.return_value = 40.0
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="Vitrified, 600x1200, Glossy")
+
+		mock_classify.assert_not_called()  # answered deterministically, never a second LLM call
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn(self.item, reply["text"])
+		self.assertIn("600x1200", reply["text"])
+		self.assertNotIn("₹", reply["text"])  # still never a price
+
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_a_recognized_answer_with_no_stock_gives_an_honest_reply(self, mock_classify, mock_send_text, mock_stock):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 1)
+		self._give_a_category_question()
+		mock_send_text.return_value = True
+		mock_stock.return_value = 0.0
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="Vitrified, 600x1200, Glossy")
+
+		mock_classify.assert_not_called()
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("don't currently have", reply["text"])
+		self.assertNotIn(self.item, reply["text"])
+
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_falls_through_to_the_normal_pipeline_when_nothing_is_recognized(
+		self, mock_classify, mock_resolve, mock_send_text
+	):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 1)
+		self._give_a_category_question()
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": self.item}
+		mock_resolve.return_value = {"id": self.item, "name": self.item}
+		mock_send_text.return_value = True
+
+		with patch("dms_erp.warehouse.utils.total_stock_for_item", return_value=40.0), patch(
+			"dms_erp.sales.inquiry_api._create_inquiry", return_value={"id": "INQ-CAT-TEST"}
+		):
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text=self.item)
+
+		# Named a specific item instead of answering with a category/size/finish --
+		# the category follow-up recognizes nothing and falls through, so this
+		# message still reaches classify_message exactly like any fresh one.
+		mock_classify.assert_called_once_with(self.item)

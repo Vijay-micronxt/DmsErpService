@@ -50,6 +50,29 @@ full product name (status `"General"`, no Inquiry created — there's no
 confidently-identified item to log one against). Same client feedback as
 above: asking is better than nothing.
 
+A message with no specific item/code/model named at all, only a general
+category, room/usage, or style/size/finish need ("tiles for my bathroom",
+"kuch matte finish me dikhao") — `classify_message`'s own `category_inquiry`
+intent, distinct from a bare item name (which still counts as
+`availability_check` above) — gets its own treatment once a site opts into
+**WhatsApp Settings → Ask a Clarifying Question on a Vague Product Need**
+(off by default; falls through to today's silent "not in AUTO_REPLY_INTENTS"
+behavior when off). `_category_clarifying_question` asks for a category,
+size or finish, listing this dealer's own real Item Group names
+(`catalog.api._dealer_catalog_vocabulary` — never a fixed/global list, so it
+only ever offers something this dealer can actually order). A reply
+mentioning any of this dealer's own real categories/sizes/finishes
+(`_maybe_category_follow_up`, checked the same cheap-marker way
+`_maybe_follow_up_reply` checks for an out-of-stock answer, and deliberately
+not a second LLM call — matched as a plain substring against real catalog
+values, never guessed) gets a short list of real, in-stock matching items
+(`catalog.api.list_all_products`, scoped to this dealer's own catalog) —
+still **never a price** (same policy as every other auto-reply path here),
+and never more than 5 at once. Recognizing nothing in the reply at all (the
+dealer named a specific item instead of answering the question) falls
+through to the normal item-resolution pipeline for that same message, exactly
+as a fresh one — this never swallows a message it can't make sense of.
+
 A `price_check` reply never includes an actual ₹ number by default — same
 policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price
 depends on order/delivery details that only exist once a quotation is

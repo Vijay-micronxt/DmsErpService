@@ -33,4 +33,5 @@ def get_status() -> dict:
 		"smart_alt_min_matches": comms_api._smart_alt_min_matches(),
 		"credit_heads_up_enabled": comms_api._whatsapp_credit_heads_up_enabled(),
 		"credit_heads_up_show_outstanding_dues": comms_api._whatsapp_credit_heads_up_show_outstanding_dues(),
+		"category_inquiry_enabled": comms_api._whatsapp_category_inquiry_enabled(),
 	}
