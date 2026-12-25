@@ -310,9 +310,21 @@ the rest are headline-only until picked up next:
   own paragraph for the full behavior and `docs/qa-usecase-testcase-guide.md`'s
   TC-WA-16q/16r/16s for the manual QA cases, including the cooldown and the
   never-a-cold-message check.
-- Lead-time-aware routing for an urgent need ("X has a 10-day lead time, but Y — same
-  finish, in stock now — would make it") — not built; same attribute-matching core as
-  the alternative-suggestion item below, plus `lead_time_days` already on the Item.
+- Lead-time-aware routing for an urgent need — **BUILT**. Turned out to split into
+  two parts: (1) the free-text out-of-stock reply now always shows the item's own
+  `leadTimeDays` when set — pure parity with `flow_api.get_item_info`'s own reply,
+  which already did this; no toggle needed, no judgment call, just a gap that was
+  never closed when the free-text path was built. (2) Once a site opts into
+  **WhatsApp Settings → Route Straight to an Alternative When an Item Has a Known
+  Wait** (off by default), a *known* wait skips the usual invite-and-wait-for-yes
+  dance and names a real in-stock alternative immediately in the same reply — reusing
+  `flow_api._alt_item_suggestion` exactly as-is (staff-curated link first, the smart
+  attribute match from the item above as its fallback), never a second lookup
+  mechanism. No urgency-detection NLU needed at all — "a known lead time exists" is
+  itself the concrete, real signal this routes on, not anything inferred from the
+  dealer's own wording. See `comms/README.md`'s own paragraph for the full behavior
+  and `docs/qa-usecase-testcase-guide.md`'s TC-CRM-05n/05o/05p for the manual QA
+  cases.
 - Transparent price-policy explanation when a dealer asks for a better rate — explain
   the real tier/classification rule, then route to the existing approval gate
   (`discount_approval_threshold_pct`) rather than ever appear to negotiate a number

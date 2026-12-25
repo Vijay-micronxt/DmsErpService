@@ -237,6 +237,82 @@ class TestCommsAutoReply(FrappeTestCase):
 		self.assertIn("out of stock", reply["text"])
 		self.assertIn("check alternatives", reply["text"])
 
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_out_of_stock_shows_lead_time_when_known(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text
+	):
+		# Parity with flow_api.get_item_info's own out-of-stock reply, which has
+		# always shown this -- no toggle needed, pure data surfacing.
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak", "leadTimeDays": 14}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
+
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 available?")
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("Expected lead time: 14 days", reply["text"])
+		# Toggle is off by default -- still just the invite, not a named alternative.
+		self.assertNotIn("in stock now", reply["text"])
+
+	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_lead_time_routing_names_the_alternative_immediately_when_enabled(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_alt_suggestion
+	):
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak", "leadTimeDays": 14, "altItemId": "GVT-6020"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
+		mock_alt_suggestion.return_value = "Nordic Ash (GVT-6020)"
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 available?")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("Expected lead time: 14 days", reply["text"])
+		self.assertIn("Nordic Ash (GVT-6020)", reply["text"])
+		self.assertIn("in stock now", reply["text"])
+		self.assertNotIn("check alternatives", reply["text"])  # named directly, never just invited
+
+	@patch("dms_erp.comms.flow_api._alt_item_suggestion")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_lead_time_routing_falls_back_to_plain_reply_when_no_alternative_exists(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_alt_suggestion
+	):
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak", "leadTimeDays": 14}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
+		mock_alt_suggestion.return_value = None
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 available?")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("Expected lead time: 14 days", reply["text"])
+		self.assertNotIn("check alternatives", reply["text"])
+		self.assertNotIn("in stock now", reply["text"])
+
 	@patch("dms_erp.catalog.api._suggest_similar_items")
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")

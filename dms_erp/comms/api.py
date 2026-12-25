@@ -432,6 +432,19 @@ def _has_smart_alternative(dealer: str, item: dict) -> bool:
 	return bool(_suggest_similar_items(dealer, item["id"], min_matches=_smart_alt_min_matches(), limit=1))
 
 
+def _whatsapp_lead_time_routing_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_lead_time_routing_enabled -- off by default,
+	same as every other opt-in behavior on this doctype. Gates only the more
+	opinionated half of the out-of-stock reply's lead-time handling: whether a
+	known wait skips the usual "let us know if you'd like us to check
+	alternatives" invitation and names a real in-stock alternative immediately
+	instead. Showing the lead time itself (when the Item has one on record) is
+	NOT gated by this -- that's pure parity with flow_api.get_item_info's own
+	out-of-stock reply, which has always shown it; only routing straight to an
+	alternative without asking first is the judgment call this toggle covers."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled")))
+
+
 def _whatsapp_category_inquiry_enabled() -> bool:
 	"""WhatsApp Settings.whatsapp_category_inquiry_enabled -- off by default, same
 	as every other opt-in behavior on this doctype. classify_message's own prompt
@@ -724,6 +737,15 @@ def _maybe_auto_reply(dealer: str, text: str):
 	only runs in full via flow_api._alt_item_suggestion once the dealer
 	actually says yes, not for deciding whether to invite the question.
 
+	An out-of-stock reply also always shows the item's own leadTimeDays when
+	one is on record (parity with flow_api.get_item_info's own out-of-stock
+	reply, which already did; the free-text path simply never had), and, once
+	a site opts into WhatsApp Settings' lead-time-routing toggle (off by
+	default), a KNOWN wait skips the invite-and-wait-for-yes dance above
+	entirely and names a real in-stock alternative immediately instead --
+	see _whatsapp_lead_time_routing_enabled's own docstring for exactly which
+	half of this is gated and which isn't.
+
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
 	docstring. Then, once a site opts into WhatsApp Settings' category-inquiry
@@ -824,20 +846,53 @@ def _maybe_auto_reply(dealer: str, text: str):
 			).format(item["name"], int(on_hand))
 			if is_price_check:
 				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
-	elif item.get("altItemId") or _has_smart_alternative(dealer, item):
-		# Only invite the question when there's actually an alternative to answer
-		# it with -- a staff-curated Item Alternative link, or (once a site opts
-		# into WhatsApp Settings' smart-alternatives toggle) a catalog item sharing
-		# enough attributes to clear its own configured confidence bar; see
-		# _has_smart_alternative's own docstring. A dealer can still ask for one
-		# unprompted even without this invitation -- _maybe_follow_up_reply's own
-		# _OUT_OF_STOCK_MARKER matches either reply, since both share the "is
-		# currently out of stock" wording.
-		reply = _(
-			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
-		).format(item["name"])
 	else:
-		reply = _("{0} is currently out of stock. We'll notify you as soon as it's back.").format(item["name"])
+		lead_time = item.get("leadTimeDays")
+		# Parity with flow_api.get_item_info's own out-of-stock reply, which has
+		# always shown this -- the free-text path simply never did. Pure data
+		# surfacing, no judgment call, so unlike everything else below it needs
+		# no WhatsApp Settings toggle.
+		lead_time_line = (
+			" " + _("Expected lead time: {0} day{1}.").format(int(lead_time), "" if lead_time == 1 else "s")
+			if lead_time
+			else ""
+		)
+
+		if lead_time and _whatsapp_lead_time_routing_enabled():
+			# A known wait is a concrete reason to route to a faster option right
+			# away rather than making the dealer ask first and wait a second
+			# round-trip for the name -- see flow_api._alt_item_suggestion's own
+			# docstring for the matching/visibility/stock checks this reuses
+			# as-is (staff-curated link first, smart match as its fallback).
+			from dms_erp.comms.flow_api import _alt_item_suggestion
+
+			alt = _alt_item_suggestion(dealer, item)
+			if alt:
+				reply = _(
+					"{0} is currently out of stock.{1} {2} is in stock now and a close match — want that instead?"
+				).format(item["name"], lead_time_line, alt)
+			else:
+				reply = _("{0} is currently out of stock.{1} We'll notify you as soon as it's back.").format(
+					item["name"], lead_time_line
+				)
+		elif item.get("altItemId") or _has_smart_alternative(dealer, item):
+			# Only invite the question when there's actually an alternative to
+			# answer it with -- a staff-curated Item Alternative link, or (once a
+			# site opts into WhatsApp Settings' smart-alternatives toggle) a
+			# catalog item sharing enough attributes to clear its own configured
+			# confidence bar; see _has_smart_alternative's own docstring. A dealer
+			# can still ask for one unprompted even without this invitation --
+			# _maybe_follow_up_reply's own _OUT_OF_STOCK_MARKER matches every
+			# variant here, since all three share the "is currently out of stock"
+			# wording.
+			reply = _(
+				"{0} is currently out of stock.{1} We'll notify you as soon as it's back — let us know if you'd "
+				"like us to check alternatives."
+			).format(item["name"], lead_time_line)
+		else:
+			reply = _("{0} is currently out of stock.{1} We'll notify you as soon as it's back.").format(
+				item["name"], lead_time_line
+			)
 
 	_dispatch_auto_reply(dealer, reply, related_reference=inquiry["id"])
 

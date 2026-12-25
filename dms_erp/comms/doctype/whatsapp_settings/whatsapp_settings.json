@@ -12,6 +12,7 @@
   "whatsapp_credit_heads_up_show_outstanding_dues",
   "whatsapp_category_inquiry_enabled",
   "whatsapp_reorder_nudge_enabled",
+  "whatsapp_lead_time_routing_enabled",
   "status_section",
   "status_html"
  ],
@@ -73,6 +74,13 @@
    "fieldtype": "Check",
    "label": "Nudge a Dealer When They're Due to Reorder",
    "description": "Off by default. When on, a reply to the dealer's own inbound message may carry one extra line naming the single item their own order history says they're most overdue to reorder, with an invitation to place the usual order -- never a cold, dealer-uninitiated message (always rides along inside the 24-hour session their own message opened), and never more than once every few days per dealer. Needs at least 2 real past orders of an item, at roughly the same spacing, before any pattern is claimed at all."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_lead_time_routing_enabled",
+   "fieldtype": "Check",
+   "label": "Route Straight to an Alternative When an Item Has a Known Wait",
+   "description": "Off by default. An out-of-stock reply always shows the item's own lead time when one is on record, regardless of this setting. Ticking this goes further: when that lead time is set AND a real in-stock alternative exists (staff-curated link, or a smart match if that's also enabled), the alternative is named immediately in the same reply instead of first asking \"would you like us to check alternatives\" and waiting for a yes."
   },
   {
    "fieldname": "status_section",

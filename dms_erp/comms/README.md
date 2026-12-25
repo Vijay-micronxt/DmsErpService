@@ -108,6 +108,23 @@ deciding whether to invite the question — `comms.api._has_smart_alternative`
 is a cheap-as-possible short-circuit for that decision (zero extra cost at
 all when the toggle is off, which is the default).
 
+The out-of-stock reply also always shows the item's own `leadTimeDays` when
+one is on record — pure parity with `flow_api.get_item_info`'s own
+out-of-stock reply, which has always shown this; the free-text path simply
+never had it, no toggle needed for just surfacing real data that already
+exists. Going further — once a site opts into **WhatsApp Settings → Route
+Straight to an Alternative When an Item Has a Known Wait** (off by default)
+— a *known* wait is treated as a concrete reason to skip the
+invite-and-wait-for-yes dance above entirely: the alternative (same
+staff-curated-link-first, smart-match-fallback lookup, reused as-is via
+`flow_api._alt_item_suggestion`) is named immediately in the very same
+message — "X is currently out of stock. Expected lead time: 14 days. Y is in
+stock now and a close match — want that instead?" — rather than making a
+dealer who may need it urgently wait through a second round-trip just to
+learn the name. With no lead time on record (an unknown wait), today's
+ask-first behavior is unchanged either way, since there's no concrete time
+cost yet to justify skipping it.
+
 A dealer's reply after that out-of-stock message is recognized and answered
 by `_maybe_follow_up_reply`, checked first, before any of the above —
 `intent.classify_affirmation` (not a fixed word list, for the same reason

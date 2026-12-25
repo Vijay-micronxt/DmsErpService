@@ -25,6 +25,7 @@ function render_status(frm, status) {
 		[status.credit_heads_up_enabled ? "green" : "gray", status.credit_heads_up_enabled ? __("On") : __("Off"), __("Credit-limit heads-up on WhatsApp orders"), status.credit_heads_up_enabled ? (status.credit_heads_up_show_outstanding_dues ? __("includes outstanding dues") : __("credit limit only")) : __("gate still enforced, just not explained early")],
 		[status.category_inquiry_enabled ? "green" : "gray", status.category_inquiry_enabled ? __("On") : __("Off"), __("Clarifying question on a vague product need"), status.category_inquiry_enabled ? "" : __("left unanswered, same as any other unresolved message")],
 		[status.reorder_nudge_enabled ? "green" : "gray", status.reorder_nudge_enabled ? __("On") : __("Off"), __("Reorder nudge for a dealer who's overdue"), status.reorder_nudge_enabled ? __("rides along with a normal reply, never cold") : ""],
+		[status.lead_time_routing_enabled ? "green" : "gray", status.lead_time_routing_enabled ? __("On") : __("Off"), __("Route straight to an alternative on a known wait"), status.lead_time_routing_enabled ? "" : __("lead time still shown; alternatives still need to be asked for")],
 		["gray", __("Planned"), __("Logistics status"), ""],
 		["gray", __("Planned"), __("Delivery status"), ""],
 	];

@@ -30,6 +30,7 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 0)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 0)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 0)
 
 	def test_everything_unconfigured(self):
 		status = whatsapp_settings.get_status()
@@ -118,3 +119,10 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 		status = whatsapp_settings.get_status()
 
 		self.assertTrue(status["reorder_nudge_enabled"])
+
+	def test_reflects_the_lead_time_routing_toggle(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["lead_time_routing_enabled"])
