@@ -333,7 +333,33 @@ default of 2 shared attributes is a reasonable starting guess, not a client-conf
 number; revisit once real dealer reactions come in, by adjusting the per-site
 threshold rather than the code.
 
-### Credit/outstanding-aware order heads-up
+### Credit/outstanding-aware order heads-up — BUILT
+
+Built: `flow_api._credit_heads_up(dealer, additional_value)` previews
+`sales.credit_limit.gate_credit_limit`'s own already-computed projected-value check
+(`committed_order_value(dealer) + additional_value` against `get_credit_limit(dealer)`)
+and, when it would cross, appends a plain-language "Heads up: this would bring your
+committed orders to ₹X, over your approved credit limit of ₹Y..." line to
+`create_whatsapp_quotation`'s own quotation message — using the quotation's exact
+`grand_total`, not an estimate, since it's already fully priced by that point. Never a
+second/different gating decision: `_accept_whatsapp_quotation` still runs the real
+gate exactly as before, on or off. Gated behind **WhatsApp Settings → Warn Before a
+WhatsApp Order Would Need Credit Approval** (off by default) plus a second, separate
+toggle, **Also Mention Outstanding Dues in the Heads-Up** (also off by default), for
+whether to volunteer the dealer's real outstanding ledger balance
+(`dealer_portal_api._outstanding_for`) alongside it — the two figures are always
+labeled distinctly, never merged into one. See `comms/README.md`'s quotation
+paragraph for the full behavior, and `docs/qa-usecase-testcase-guide.md`'s
+TC-WA-16n/16o/16p for the manual QA cases.
+
+The wording below (used as the actual built copy) hasn't had a dedicated client
+sign-off round — worth confirming it reads as a heads-up, not a threat, once real
+dealers see it, and adjusting the copy in `flow_api._credit_heads_up` if not; nothing
+about the gate itself would need to change either way.
+
+---
+
+Below is this item's original scope-out, kept for the reasoning it captures:
 
 Today the credit-limit check (`sales.credit_limit.gate_credit_limit`) already runs at
 order-creation time, on every order-creating path except the dealer portal's own

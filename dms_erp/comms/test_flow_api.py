@@ -1207,3 +1207,122 @@ class TestWhatsAppQuotationBeforeOrder(FrappeTestCase):
 		again = flow_api.create_dealer_opportunity(lead=lead)
 		self.assertIn("can't be confirmed", again["message"])
 		self.assertEqual(frappe.db.count("Sales Order", {"po_no": "PO-ONCE"}), 1)
+
+
+class TestWhatsAppQuotationCreditHeadsUp(FrappeTestCase):
+	"""comms' "credit/outstanding-aware order heads-up" backlog item -- explains
+	sales.credit_limit.gate_credit_limit's own projected-value check earlier, in
+	the quotation message itself, before the dealer reaches the PO-number step.
+	Never a second/different gating decision -- _accept_whatsapp_quotation's own
+	real gate_credit_limit tests live in test_order_over_credit_limit_is_queued_
+	not_placed above; these only verify the preview."""
+
+	PHONE = "919620204790"
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		from dms_erp.catalog import dealer_catalog_api
+		from dms_erp.catalog.setup import setup_catalog
+		from dms_erp.pricing import api as pricing_api
+		from dms_erp.pricing.setup import setup_pricing
+		from dms_erp.warehouse.test_fixtures import make_item, make_supplier
+
+		ensure_company()
+		setup_catalog()
+		setup_pricing()
+		supplier = make_supplier("WA Credit Heads-Up Test Supplier")
+		cls.dealer = make_dealer("WA Credit Heads-Up Test Dealer")
+		make_dealer_addresses(cls.dealer)
+		frappe.db.set_value("Customer", cls.dealer, "custom_phone", cls.PHONE[2:])
+
+		cls.item = make_item("WAQ-CREDIT-PRICED", "Vitrified")
+		dealer_catalog_api.set_product_visibility(cls.dealer, cls.item, True)
+		pricing_api.ensure_price_record(cls.item, supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=cls.item, final_price=360, reason="Launch")  # 220 x 360 = 79,200
+
+	def tearDown(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 0)
+		doc = frappe.get_doc("Customer", self.dealer)
+		doc.credit_limits = []
+		doc.save(ignore_permissions=True)
+		frappe.db.delete("Sales Order", {"customer": self.dealer})
+
+	def _lead(self, qty="220", **extra):
+		variables = {"order_item_code": self.item, "order_qty_band": qty, "order_note": "No note", **extra}
+		return {"event": "quotation.create", "phone": self.PHONE, "message": "No note", "variables": variables}
+
+	def _set_credit_limit(self, limit):
+		doc = frappe.get_doc("Customer", self.dealer)
+		doc.append("credit_limits", {"company": default_company(), "credit_limit": limit})
+		doc.save(ignore_permissions=True)
+
+	def test_no_heads_up_when_the_setting_is_off(self):
+		# Off is the default -- the gate itself is unaffected either way, but no
+		# extra copy appears in the quotation message.
+		self._set_credit_limit(10000)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertNotIn("Heads up", result["message"])
+
+	def test_heads_up_when_the_order_would_cross_the_limit(self):
+		self._set_credit_limit(10000)  # 220 x 360 = 79,200, well over this
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertIn("Heads up", result["message"])
+		self.assertIn("₹79,200", result["message"])
+		self.assertIn("₹10,000", result["message"])
+
+	def test_no_heads_up_when_comfortably_under_the_limit(self):
+		self._set_credit_limit(1000000)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertNotIn("Heads up", result["message"])
+
+	def test_no_heads_up_when_no_limit_is_configured_at_all(self):
+		# Same "never gated" rule gate_credit_limit itself follows -- an untagged
+		# dealer behaves exactly as it always has.
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertNotIn("Heads up", result["message"])
+
+	@patch("dms_erp.sales.dealer_portal_api._outstanding_for")
+	def test_outstanding_dues_only_shown_with_its_own_toggle_on(self, mock_outstanding):
+		self._set_credit_limit(10000)
+		mock_outstanding.return_value = 5000.0
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		without_dues = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+		self.assertIn("Heads up", without_dues["message"])
+		self.assertNotIn("outstanding dues", without_dues["message"])
+
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 1)
+		with_dues = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+		self.assertIn("₹5,000", with_dues["message"])
+		self.assertIn("outstanding dues", with_dues["message"])
+
+	def test_never_changes_the_real_gate_at_confirmation(self):
+		# The heads-up is a preview, never a second decision -- confirming the
+		# same quotation still queues for approval via the real gate, exactly as
+		# it would with the toggle off (test_order_over_credit_limit_is_queued_
+		# not_placed above covers that path directly; this just confirms the
+		# heads-up doesn't short-circuit or duplicate it).
+		self._set_credit_limit(10000)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		quoted = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+		self.assertIn("Heads up", quoted["message"])
+
+		result = flow_api.create_dealer_opportunity(
+			lead=self._lead(qty="220", message="PO-HEADSUP", po_number="PO-HEADSUP", quotation_id=quoted["quotation_id"])
+		)
+		self.assertIn("needs a quick review", result["message"])
+		self.assertFalse(frappe.db.exists("Sales Order", {"po_no": "PO-HEADSUP"}))

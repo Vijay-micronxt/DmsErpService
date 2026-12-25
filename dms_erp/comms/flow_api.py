@@ -923,6 +923,55 @@ def _quotation_message(doc) -> str:
 	return text
 
 
+def _credit_heads_up(dealer: str, additional_value: float) -> str | None:
+	"""comms' "credit/outstanding-aware order heads-up" backlog item: explains
+	sales.credit_limit.gate_credit_limit's own already-computed projected-value
+	check earlier and in plainer language, before the dealer reaches the
+	PO-number step and gets an opaque "needs approval" reply only after trying
+	to confirm. Never a second/different decision about whether to gate --
+	_accept_whatsapp_quotation below still runs gate_credit_limit exactly as
+	before, whether or not this fires; this only ever previews what it will find,
+	using the same two reads (committed_order_value, get_credit_limit) that
+	function itself uses internally.
+
+	committed_order_value (this dealer's own submitted Sales Order total) and
+	real outstanding ledger dues (dealer_portal_api._outstanding_for) are two
+	different numbers -- see sales/credit_limit.py's own module docstring for
+	why -- so this labels each one for what it actually is and never merges
+	them into a single figure. Returns None (never raises) whenever there's
+	nothing to warn about: no limit configured at all, or comfortably under it."""
+	from dms_erp.comms.api import (
+		_whatsapp_credit_heads_up_enabled,
+		_whatsapp_credit_heads_up_show_outstanding_dues,
+	)
+
+	if not _whatsapp_credit_heads_up_enabled():
+		return None
+
+	from dms_erp.sales.credit_limit import committed_order_value, get_credit_limit
+
+	limit = get_credit_limit(dealer)
+	if not limit:
+		return None
+
+	projected = committed_order_value(dealer) + additional_value
+	if projected <= limit:
+		return None
+
+	text = (
+		f"Heads up: this would bring your committed orders to ₹{projected:,.0f}, over your "
+		f"approved credit limit of ₹{limit:,.0f} — it may need a quick review by our team "
+		"before we can confirm it. We'll notify you once it's approved."
+	)
+	if _whatsapp_credit_heads_up_show_outstanding_dues():
+		from dms_erp.sales.dealer_portal_api import _outstanding_for
+
+		outstanding = _outstanding_for(dealer)
+		if outstanding > 0:
+			text += f" You also have ₹{outstanding:,.0f} in outstanding dues on your account."
+	return text
+
+
 @frappe.whitelist()
 def create_whatsapp_quotation(lead=None, **kwargs):
 	"""Flow event `quotation.create` -- the new step between "Place Order"'s quantity/
@@ -943,7 +992,14 @@ def create_whatsapp_quotation(lead=None, **kwargs):
 	not), and stores it as lead.variables.quotation_id for create_dealer_opportunity.
 	An item outside this dealer's assigned catalog, or one with no approved price
 	yet, gets an enquiry instead of a quotation -- the same outcomes the direct-order
-	path already had for the first of those."""
+	path already had for the first of those.
+
+	Once a site opts into WhatsApp Settings' credit heads-up toggle (off by
+	default), the message may carry an extra line warning the dealer this
+	quotation's own grand_total would push them over their approved credit limit
+	-- see _credit_heads_up's own docstring. This only explains the existing
+	gate earlier, never a second decision: _accept_whatsapp_quotation still runs
+	the real gate_credit_limit check once the dealer actually confirms."""
 	phone, text = _lead_fields(lead)
 	variables = _lead_variables(lead)
 	dealer = dealer_for_phone(phone)
@@ -1011,7 +1067,11 @@ def create_whatsapp_quotation(lead=None, **kwargs):
 		_send_message(dealer, reply, related_type="General")
 		return {"message": reply, "quotation_id": ""}
 
-	reply = _quotation_message(frappe.get_doc("Quotation", quotation["id"]))
+	quotation_doc = frappe.get_doc("Quotation", quotation["id"])
+	reply = _quotation_message(quotation_doc)
+	heads_up = _credit_heads_up(dealer, quotation_doc.grand_total)
+	if heads_up:
+		reply += "\n\n" + heads_up
 	_send_message(dealer, reply, related_type="Quotation", related_reference=quotation["id"])
 	return {"message": reply, "quotation_id": quotation["id"]}
 

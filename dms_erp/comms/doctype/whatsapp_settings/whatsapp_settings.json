@@ -8,6 +8,8 @@
   "whatsapp_price_reply_enabled",
   "whatsapp_smart_alternatives_enabled",
   "whatsapp_smart_alt_min_matches",
+  "whatsapp_credit_heads_up_enabled",
+  "whatsapp_credit_heads_up_show_outstanding_dues",
   "status_section",
   "status_html"
  ],
@@ -40,6 +42,21 @@
    "fieldtype": "Int",
    "label": "Minimum Matching Attributes for a Smart Alternative Suggestion",
    "description": "Out of Series/size/finish/base colour (4 total), how many a catalog item must share with the out-of-stock one before it's confident enough to suggest. Lower is looser (more suggestions, weaker matches); raise it on a catalog with thinner attribute tagging to avoid a suggestion that only superficially resembles the original."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_credit_heads_up_enabled",
+   "fieldtype": "Check",
+   "label": "Warn Before a WhatsApp Order Would Need Credit Approval",
+   "description": "Off by default. The credit-limit check itself (whether an order needs Management approval) always runs the same way regardless of this setting -- this only adds an earlier, friendlier heads-up in the quotation message itself, before the dealer gives a PO number, instead of only finding out after. Never shown at all for a dealer with no credit limit configured, or comfortably under it."
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.whatsapp_credit_heads_up_enabled",
+   "fieldname": "whatsapp_credit_heads_up_show_outstanding_dues",
+   "fieldtype": "Check",
+   "label": "Also Mention Outstanding Dues in the Heads-Up",
+   "description": "A separate, more sensitive disclosure than the credit-limit math above -- a dealer's real outstanding ledger balance, volunteered unprompted in the same message. Off by default even when the heads-up itself is on."
   },
   {
    "fieldname": "status_section",

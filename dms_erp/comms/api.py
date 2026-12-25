@@ -394,6 +394,28 @@ def _smart_alt_min_matches() -> int:
 	return cint(value) if value not in (None, "") else 2
 
 
+def _whatsapp_credit_heads_up_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_credit_heads_up_enabled -- off by default, same
+	reasoning as the other opt-in toggles on this doctype: an earlier, friendlier
+	explanation of an already-existing gate (sales.credit_limit.gate_credit_limit)
+	is a deliberate per-site choice to add this copy, not a change to the gate
+	itself -- flow_api._accept_whatsapp_quotation still runs that gate exactly as
+	before whether or not this is on; this only ever previews what it will find."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled")))
+
+
+def _whatsapp_credit_heads_up_show_outstanding_dues() -> bool:
+	"""WhatsApp Settings.whatsapp_credit_heads_up_show_outstanding_dues -- a
+	second, separate toggle (also off by default) for whether to volunteer the
+	dealer's real outstanding ledger balance (sales.dealer_portal_api.
+	_outstanding_for) alongside the credit-limit heads-up above. Deliberately not
+	bundled into the first toggle: a client may want committed-order-value
+	proximity to the limit surfaced but not want outstanding dues volunteered
+	unprompted in the same message -- a more sensitive disclosure than the
+	credit-limit math itself."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues")))
+
+
 def _has_smart_alternative(dealer: str, item: dict) -> bool:
 	"""Cheap short-circuit for _maybe_auto_reply's out-of-stock branch below,
 	deciding only whether to invite the "check alternatives" question at all --

@@ -115,6 +115,22 @@ dealer-specific availability, dealer-specific price, plus forward-looking
 computes that status; the doctype's own `.js` renders it, same split
 `warehouse/tally_settings.py` uses for Tally Sync Settings' dashboard.
 
+`flow_api.create_whatsapp_quotation`'s own chat quotation can carry an extra
+line once a site opts into **WhatsApp Settings → Warn Before a WhatsApp Order
+Would Need Credit Approval** (off by default): "Heads up: this would bring
+your committed orders to ₹X, over your approved credit limit of ₹Y..." —
+explaining `sales.credit_limit.gate_credit_limit`'s own existing
+projected-value check *before* the dealer gives a PO number and finds out
+only after trying to confirm. It's purely an earlier explanation, never a
+second decision — `_accept_whatsapp_quotation` still runs the real
+`gate_credit_limit` gate exactly as before, on or off. Committed order value
+(what that gate actually checks) and real outstanding ledger dues
+(`dealer_portal_api._outstanding_for`, the same figure `get_outstanding_due`
+already shows a dealer) are two different numbers, never merged into one —
+mentioning the dues figure alongside the heads-up is its own separate toggle
+(**Also Mention Outstanding Dues in the Heads-Up**, also off by default), a
+more sensitive disclosure than the credit-limit math itself.
+
 The webhook endpoints are `allow_guest` (no staff JWT — middleware isn't a
 logged-in user) but gated behind a shared secret in `site_config.json`
 (`dms_erp_whatsapp_webhook_secret`), the same pattern as Phase 0's JWT signing
