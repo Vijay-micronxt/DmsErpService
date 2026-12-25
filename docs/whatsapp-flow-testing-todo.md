@@ -340,9 +340,16 @@ the rest are headline-only until picked up next:
   by default behind its own WhatsApp Settings toggle. See `comms/README.md`'s own
   paragraph for the full behavior and `docs/qa-usecase-testcase-guide.md`'s
   TC-CRM-05q/05r for the manual QA cases.
-- Batch/quantity guidance explained in plain language, not just listed — `
-  suggest_batch_combination` already returns the real data; this is a phrasing-only
-  change to `flow_api.get_item_info`'s `describe()`, the smallest item on this list.
+- Batch/quantity guidance explained in plain language, not just listed —
+  **BUILT**. `flow_api.get_item_info`'s `describe()` now explains the *why* ("to
+  cover your order, we'll combine Batch A030 + Batch B012", "spread across 2
+  batches") instead of a bare concatenated list with no framing. Pure phrasing, as
+  scoped — `suggest_batch_combination`/`all_batches` already returned every number
+  said; nothing about which batches get chosen or how much they hold changed, so
+  it needed no WhatsApp Settings toggle, unlike every other item on this list. See
+  `comms/README.md`'s own paragraph and `docs/qa-usecase-testcase-guide.md`'s
+  TC-WA-02/TC-WA-08 (updated in place, not new rows, since the behavior itself
+  didn't change) for the exact new wording.
 - Side-by-side comparison of two named items ("X or Y, which one") — not built; same
   `Item` fields `_serialize` already exposes (size/finish/price/stock), laid out
   together instead of one at a time.

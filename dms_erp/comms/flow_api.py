@@ -394,7 +394,16 @@ def get_item_info(lead=None, **kwargs):
 	across every batch -- a dealer asking for 40 boxes doesn't actually learn
 	anything useful from "45 available" if that's scattered across five different
 	lots. No quantity given -- the dealer just typed a code/name -- falls back to
-	that same flat total exactly as before this was added."""
+	that same flat total exactly as before this was added.
+
+	comms' "batch/quantity guidance in plain language" backlog item: describe()'s
+	own reply explains WHY a combination of batches is being named ("to cover
+	your order, we'll combine...") rather than just concatenating "Batch A030
+	(150) + Batch A031 (70)" with no framing -- client feedback: that read like a
+	warehouse picking slip, not an answer to a dealer's own question. Phrasing
+	only -- suggest_batch_combination/all_batches already returned every number
+	this says; nothing about which batches get chosen or how much they hold
+	changed."""
 	from dms_erp.warehouse.utils import (
 		all_batches,
 		suggest_batch_combination,
@@ -432,11 +441,32 @@ def get_item_info(lead=None, **kwargs):
 
 		combo = suggest_batch_combination(item["id"], qty) if qty else None
 		if combo and combo["batches"]:
-			parts = " + ".join(f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in combo["batches"])
 			if combo["sufficient"]:
-				line = f"{label} is in stock. For your {qty_text(item['id'], qty)}, we suggest {parts} — {qty_text(item['id'], combo['totalBoxes'])} total."
+				if len(combo["batches"]) == 1:
+					# Plain language, not just a list: a single batch needs no
+					# "combine" framing at all -- it's simply enough on its own.
+					only = combo["batches"][0]
+					line = (
+						f"{label} is in stock. Batch {only['batchNumber']} alone covers your "
+						f"{qty_text(item['id'], qty)} — it has {qty_text(item['id'], only['boxes'])}."
+					)
+				else:
+					# Explains the WHY (combining batches to cover one order), not just
+					# the bare list -- client feedback: "Batch A030 (150) + Batch A031
+					# (70)" reads like a warehouse picking slip, not an answer to a
+					# dealer's own question.
+					parts = " + ".join(
+						f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in combo["batches"]
+					)
+					line = (
+						f"{label} is in stock. To cover your {qty_text(item['id'], qty)}, we'll combine "
+						f"{parts} — {qty_text(item['id'], combo['totalBoxes'])} together."
+					)
 			else:
-				line = f"{label} only has {qty_text(item['id'], combo['totalBoxes'])} across its available batches — short of your {qty_text(item['id'], qty)}."
+				line = (
+					f"{label} only has {qty_text(item['id'], combo['totalBoxes'])} across its available "
+					f"batches — that's short of the {qty_text(item['id'], qty)} you asked for."
+				)
 		else:
 			# No quantity given (WhatsApp gap #2: "if multiple batches are
 			# available, all the batches should list down with the individual
@@ -448,9 +478,15 @@ def get_item_info(lead=None, **kwargs):
 			batches = all_batches(item["id"])
 			if len(batches) > 1:
 				parts = " + ".join(f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in batches)
-				line = f"{label} is in stock — {parts} ({qty_text(item['id'], on_hand)} total)."
+				line = (
+					f"{label} is in stock, spread across {len(batches)} batches: {parts} — "
+					f"{qty_text(item['id'], on_hand)} in total."
+				)
 			elif batches:
-				line = f"{label} is in stock — Batch {batches[0]['batchNumber']} ({qty_text(item['id'], batches[0]['boxes'])})."
+				line = (
+					f"{label} is in stock — Batch {batches[0]['batchNumber']} has all "
+					f"{qty_text(item['id'], batches[0]['boxes'])} of it."
+				)
 			else:
 				line = f"{label} is in stock — {qty_text(item['id'], on_hand)} available."
 

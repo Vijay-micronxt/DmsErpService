@@ -94,6 +94,17 @@ self-apply a discount at all today (`flow_api.create_whatsapp_quotation`
 always prices at `markup_pct=0`, no discount lever in that call) — quoting a
 percentage here would imply an action this channel can't actually take.
 
+`flow_api.get_item_info`'s own in-stock reply explains batch/quantity
+guidance in plain language rather than just concatenating a list — "Batch
+A030 alone covers your 20 boxes" instead of a bare "we suggest Batch A030
+(25)", and "to cover your order, we'll combine Batch A030 + Batch B012"
+instead of listing them with no framing at all, same reasoning for why a
+multi-batch answer reads like an answer to the dealer's own question rather
+than a warehouse picking slip. Pure phrasing — `suggest_batch_combination`/
+`all_batches` already returned every number this says; nothing about which
+batches get chosen or how much they hold changed, so this needed no
+WhatsApp Settings toggle either.
+
 A `price_check` reply never includes an actual ₹ number by default — same
 policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price
 depends on order/delivery details that only exist once a quotation is

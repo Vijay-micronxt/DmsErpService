@@ -200,8 +200,8 @@ class TestGetItemInfo(FrappeTestCase):
 		)
 
 		mock_combo.assert_called_once_with("GVT-6013", 20.0)
-		self.assertIn("Batch A030 (25)", result["message"])
-		self.assertIn("your 20 boxes", result["message"])
+		self.assertIn("Batch A030 alone covers your 20", result["message"])
+		self.assertIn("it has 25", result["message"])
 		# The quantity the dealer actually asked for feeds the Inquiry's own qty too,
 		# not the hardcoded placeholder used when no quantity was given.
 		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=20.0, source="WhatsApp")
@@ -231,8 +231,10 @@ class TestGetItemInfo(FrappeTestCase):
 			lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013 40 boxes"}
 		)
 
-		self.assertIn("Batch A030 (25) + Batch B012 (20)", result["message"])
-		self.assertIn("45 boxes total", result["message"])
+		self.assertIn("we'll combine Batch A030 (25", result["message"])
+		self.assertIn("Batch B012 (20", result["message"])
+		self.assertIn("45", result["message"])
+		self.assertIn("together", result["message"])
 
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.warehouse.utils.suggest_batch_combination")
@@ -256,8 +258,9 @@ class TestGetItemInfo(FrappeTestCase):
 			lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013 100 boxes"}
 		)
 
-		self.assertIn("only has 45 boxes", result["message"])
-		self.assertIn("short of your 100", result["message"])
+		self.assertIn("only has 45", result["message"])
+		self.assertIn("short of the 100", result["message"])
+		self.assertIn("you asked for", result["message"])
 
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.warehouse.utils.suggest_batch_combination")
@@ -287,8 +290,9 @@ class TestGetItemInfo(FrappeTestCase):
 	def test_falls_back_to_the_flat_total_when_quantity_is_given_but_no_batch_lots_exist(
 		self, mock_resolve, mock_create_inquiry, mock_stock, mock_combo, mock_price
 	):
-		# A data inconsistency (real Bin stock with no matching Batch lots) must never
-		# produce a broken "we suggest  -- 0 boxes total" reply.
+		# A data inconsistency (real Bin stock with no matching Batch lots, so
+		# suggest_batch_combination's own "batches" list comes back empty) must
+		# fall back to the flat total, never a broken reply naming no batch at all.
 		mock_resolve.return_value = {"id": "GVT-6013", "code": "GVT-6013", "name": "Nordic Oak"}
 		mock_create_inquiry.return_value = {"id": "INQ-0024"}
 		mock_stock.return_value = 45.0
@@ -324,9 +328,11 @@ class TestGetItemInfo(FrappeTestCase):
 
 		result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
 
-		self.assertIn("Batch A030 (45)", result["message"])
-		self.assertIn("Batch A031 (25)", result["message"])
-		self.assertIn("70 boxes total", result["message"])
+		self.assertIn("spread across 2 batches", result["message"])
+		self.assertIn("Batch A030 (45", result["message"])
+		self.assertIn("Batch A031 (25", result["message"])
+		self.assertIn("70", result["message"])
+		self.assertIn("in total", result["message"])
 
 	@patch("dms_erp.warehouse.utils.all_batches")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
@@ -342,7 +348,8 @@ class TestGetItemInfo(FrappeTestCase):
 
 		result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
 
-		self.assertIn("is in stock — Batch A030 (45 boxes)", result["message"])
+		self.assertIn("is in stock — Batch A030 has all 45", result["message"])
+		self.assertIn("of it", result["message"])
 
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
