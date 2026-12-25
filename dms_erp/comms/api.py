@@ -371,6 +371,45 @@ def _whatsapp_price_reply_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled")))
 
 
+def _whatsapp_smart_alternatives_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_smart_alternatives_enabled -- off by default,
+	same reasoning as _whatsapp_price_reply_enabled above: this is a deliberate,
+	per-site opt-in departure from "only ever suggest the one staff-curated Item
+	Alternative link," not a replacement for it -- see catalog.api.
+	_suggest_similar_items' own docstring for the attribute-matching it does once
+	a site opts in."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled")))
+
+
+def _smart_alt_min_matches() -> int:
+	"""WhatsApp Settings.whatsapp_smart_alt_min_matches -- how many shared
+	attributes (series/size/finish/base colour) a catalog item must match before
+	it's confident enough to suggest. Per-site configurable rather than a number
+	picked once in code: a thinly-tagged catalog (fewer items with every
+	attribute actually filled in) needs a looser bar than a richly-tagged one.
+	Defaults to 2 when unset/invalid -- a never-saved Int field reads back as
+	None, same trap _whatsapp_auto_reply_send_enabled's own docstring already
+	documents for the Check fields on this same doctype."""
+	value = frappe.db.get_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches")
+	return cint(value) if value not in (None, "") else 2
+
+
+def _has_smart_alternative(dealer: str, item: dict) -> bool:
+	"""Cheap short-circuit for _maybe_auto_reply's out-of-stock branch below,
+	deciding only whether to invite the "check alternatives" question at all --
+	mirrors item.get("altItemId")'s own role right next to this call, not the
+	heavier catalog-visibility/real-stock check flow_api._alt_item_suggestion
+	does for the actual answer once a dealer says yes. Only runs the real
+	attribute-matching query at all once the configured-link case above has
+	already come up empty AND the toggle is on (off by default) -- a site that
+	hasn't opted in pays zero extra cost here."""
+	if not _whatsapp_smart_alternatives_enabled():
+		return False
+	from dms_erp.catalog.api import _suggest_similar_items
+
+	return bool(_suggest_similar_items(dealer, item["id"], min_matches=_smart_alt_min_matches(), limit=1))
+
+
 # Must match BOTH out-of-stock reply variants below -- with or without the
 # "check alternatives" invitation (that part is conditional on an alternative
 # actually being mapped) -- a dealer can ask for an alternative on their own
@@ -425,7 +464,7 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 		from dms_erp.catalog.api import _get_alt_item
 		from dms_erp.comms.flow_api import _alt_item_suggestion
 
-		alt = _alt_item_suggestion(dealer, {"altItemId": _get_alt_item(item_code)})
+		alt = _alt_item_suggestion(dealer, {"id": item_code, "altItemId": _get_alt_item(item_code)})
 		reply = (
 			_("You may also consider {0}.").format(alt)
 			if alt
@@ -473,12 +512,17 @@ def _maybe_auto_reply(dealer: str, text: str):
 	depends on order details.
 
 	An out-of-stock reply only invites "let us know if you'd like us to check
-	alternatives" when resolve_item_mention's own altItemId says one is
-	actually mapped -- client request, Dec 2026: don't ask a question with no
-	possible useful answer. (item.get("altItemId") alone, not the full
-	catalog-visibility/real-stock check _alt_item_suggestion does for the
-	actual yes/no reply -- that fuller check only matters once the dealer says
-	yes, not for deciding whether to invite the question at all.)
+	alternatives" when there's actually an alternative to answer it with --
+	resolve_item_mention's own altItemId says one is explicitly mapped
+	(client request, Dec 2026: don't ask a question with no possible useful
+	answer), or, once a site opts into WhatsApp Settings' smart-alternatives
+	toggle (off by default), _has_smart_alternative finds a catalog item
+	sharing enough attributes to clear its own configured confidence bar --
+	see that helper's own docstring for why this check is still cheap for a
+	site that hasn't opted in. Either way, the actual catalog-visibility/
+	real-stock check (and, for the smart case, the attribute-ranking itself)
+	only runs in full via flow_api._alt_item_suggestion once the dealer
+	actually says yes, not for deciding whether to invite the question.
 
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
@@ -562,12 +606,15 @@ def _maybe_auto_reply(dealer: str, text: str):
 			).format(item["name"], int(on_hand))
 			if is_price_check:
 				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
-	elif item.get("altItemId"):
-		# Only invite the question when there's actually a mapped alternative to
-		# answer it with. A dealer can still ask for one unprompted even without
-		# this invitation -- _maybe_follow_up_reply's own _OUT_OF_STOCK_MARKER
-		# matches either reply, since both share the "is currently out of stock"
-		# wording.
+	elif item.get("altItemId") or _has_smart_alternative(dealer, item):
+		# Only invite the question when there's actually an alternative to answer
+		# it with -- a staff-curated Item Alternative link, or (once a site opts
+		# into WhatsApp Settings' smart-alternatives toggle) a catalog item sharing
+		# enough attributes to clear its own configured confidence bar; see
+		# _has_smart_alternative's own docstring. A dealer can still ask for one
+		# unprompted even without this invitation -- _maybe_follow_up_reply's own
+		# _OUT_OF_STOCK_MARKER matches either reply, since both share the "is
+		# currently out of stock" wording.
 		reply = _(
 			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
 		).format(item["name"])

@@ -1290,3 +1290,111 @@ class TestProductListBatching(FrappeTestCase):
 		frappe.db.sql("update `tabItem Price` set modified = '2026-05-01 00:00:00' where item_code = %s and price_list_rate = 999", code)
 		self.assertEqual(catalog_api._serialize(frappe.get_doc("Item", code))["dealerPrice"], 111)
 		self.assertEqual(catalog_api._serialize_many([code])[0]["dealerPrice"], 111)
+
+
+class TestSuggestSimilarItems(FrappeTestCase):
+	"""comms' "smarter alternative suggestions" backlog item -- the fallback once
+	an out-of-stock item has no staff-curated Item Alternative link at all."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		setup_catalog()
+		setup_pricing()
+		cls.supplier = make_supplier("Similar Items Test Supplier")
+		cls.dealer = make_dealer("Similar Items Test Dealer")
+		cls.series = series_api.create_series(series_name="Similar Items Test Series", finish="Glossy", pieces_per_box=2)["id"]
+		cls.other_series = series_api.create_series(series_name="Similar Items Other Series", finish="Matte", pieces_per_box=2)["id"]
+
+	@classmethod
+	def tearDownClass(cls):
+		for series in ("Similar Items Test Series", "Similar Items Other Series"):
+			if frappe.db.exists("Product Series", series):
+				frappe.delete_doc("Product Series", series, force=True, ignore_permissions=True)
+		super().tearDownClass()
+
+	def tearDown(self):
+		from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
+
+		for code in ("SIM-SRC", "SIM-BEST", "SIM-WEAK", "SIM-OUT-OF-STOCK", "SIM-UNRELATED", "SIM-NO-TAGS"):
+			if frappe.db.exists("Item", code):
+				_set_product_visibility(self.dealer, code, False)
+				frappe.delete_doc("Item", code, force=True, ignore_permissions=True)
+
+	def _make_item(self, code, *, series_ref, size=None, finish=None, base_colour=None, visible=True):
+		from dms_erp.catalog.dealer_catalog_api import _set_product_visibility
+
+		catalog_api.create_product(
+			code=code,
+			name=code,
+			category="Vitrified",
+			supplier=self.supplier,
+			purchase_cost=400,
+			margin_pct=25,
+			effective_date="2026-08-01",
+			series_ref=series_ref,
+		)
+		patch = {}
+		if size is not None:
+			patch["size"] = size
+		if finish is not None:
+			patch["finish"] = finish
+		if base_colour is not None:
+			patch["baseColour"] = base_colour
+		if patch:
+			catalog_api.update_product(code, patch)
+		if visible:
+			_set_product_visibility(self.dealer, code, True)
+		return code
+
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	def test_ranks_by_how_many_attributes_match_and_requires_the_minimum(self, mock_stock):
+		mock_stock.return_value = 10.0
+		self._make_item("SIM-SRC", series_ref=self.series, size="600x1200", finish="Glossy", base_colour="Beige")
+		# All 3 tagged attributes match -- the best suggestion.
+		self._make_item("SIM-BEST", series_ref=self.series, size="600x1200", finish="Glossy", base_colour="Ivory")
+		# Only the series matches -- below a min_matches=2 bar, excluded entirely.
+		self._make_item("SIM-WEAK", series_ref=self.series, size="300x300", finish="Matte", base_colour="Grey")
+		# Shares nothing at all.
+		self._make_item("SIM-UNRELATED", series_ref=self.other_series, size="300x300", finish="Matte", base_colour="Grey")
+
+		result = catalog_api._suggest_similar_items(self.dealer, "SIM-SRC", min_matches=2, limit=2)
+
+		self.assertEqual([r["id"] for r in result], ["SIM-BEST"])
+
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	def test_never_suggests_an_out_of_stock_candidate(self, mock_stock):
+		self._make_item("SIM-SRC", series_ref=self.series, size="600x1200", finish="Glossy")
+		self._make_item("SIM-OUT-OF-STOCK", series_ref=self.series, size="600x1200", finish="Glossy")
+		mock_stock.return_value = 0.0
+
+		self.assertEqual(catalog_api._suggest_similar_items(self.dealer, "SIM-SRC", min_matches=2, limit=2), [])
+
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	def test_only_considers_items_in_the_dealers_own_catalog(self, mock_stock):
+		mock_stock.return_value = 10.0
+		self._make_item("SIM-SRC", series_ref=self.series, size="600x1200", finish="Glossy")
+		# Never added to this dealer's own Dealer Catalog -- catalog_for excludes it,
+		# same visibility boundary the single-configured-link case already uses.
+		self._make_item("SIM-UNRELATED", series_ref=self.series, size="600x1200", finish="Glossy", visible=False)
+
+		self.assertEqual(catalog_api._suggest_similar_items(self.dealer, "SIM-SRC", min_matches=2, limit=2), [])
+
+	def test_returns_nothing_for_an_untagged_source_item(self):
+		# Nothing to confidently claim "similar" against at all -- cleared after
+		# creation, since create_product itself requires a Series master (BRD C.1.1).
+		self._make_item("SIM-NO-TAGS", series_ref=self.series)
+		catalog_api.update_product("SIM-NO-TAGS", {"seriesRef": None, "size": None, "finish": None, "baseColour": None})
+
+		self.assertEqual(catalog_api._suggest_similar_items(self.dealer, "SIM-NO-TAGS", min_matches=2, limit=2), [])
+
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	def test_limit_truncates_the_ranked_list(self, mock_stock):
+		mock_stock.return_value = 10.0
+		self._make_item("SIM-SRC", series_ref=self.series, size="600x1200", finish="Glossy", base_colour="Beige")
+		self._make_item("SIM-BEST", series_ref=self.series, size="600x1200", finish="Glossy", base_colour="Ivory")
+		self._make_item("SIM-WEAK", series_ref=self.series, size="600x1200", finish="Glossy", base_colour="Charcoal")
+
+		result = catalog_api._suggest_similar_items(self.dealer, "SIM-SRC", min_matches=2, limit=1)
+
+		self.assertEqual(len(result), 1)

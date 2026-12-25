@@ -63,12 +63,27 @@ already use) when one is published; otherwise it falls back to the same
 acknowledgment-only wording as off.
 
 The out-of-stock reply only invites "...let us know if you'd like us to
-check alternatives." when `resolve_item_mention`'s own `altItemId` says one
-is actually mapped — client request, Dec 2026: don't ask a question with no
-possible useful answer. (Just the mapping, not the fuller catalog-
-visibility/real-stock check `_alt_item_suggestion` does below — that only
-matters once the dealer says yes, not for deciding whether to invite the
-question.)
+check alternatives." when there's actually an alternative to answer it with
+— `resolve_item_mention`'s own `altItemId` says one is explicitly mapped
+(client request, Dec 2026: don't ask a question with no possible useful
+answer), or, once a site opts into **WhatsApp Settings → Suggest
+Catalog-Matched Alternatives When None Is Configured** (off by default),
+`catalog.api._suggest_similar_items` finds another item in the dealer's own
+catalog sharing enough attributes (Series, size, finish, base colour — how
+many is itself a configurable threshold, **Minimum Matching Attributes for a
+Smart Alternative Suggestion**, default 2 of 4) with the out-of-stock one.
+Deterministic attribute matching, the same spirit as `resolve_item_by_name`'s
+own fuzzy name matching — never an LLM guessing at "looks similar" (that's
+the separate, later BRD C.12.5 Wave 2 visual-similarity feature, not this
+one). A staff-curated `Item Alternative` link, when one exists, always wins
+over an attribute-matched guess — this never second-guesses a human's own
+explicit choice; the smart match is purely the fallback for when no such
+link exists at all. Either way, the full catalog-visibility/real-stock check
+(and, for the smart case, the attribute ranking itself) only runs via
+`flow_api._alt_item_suggestion` once the dealer actually says yes, not for
+deciding whether to invite the question — `comms.api._has_smart_alternative`
+is a cheap-as-possible short-circuit for that decision (zero extra cost at
+all when the toggle is off, which is the default).
 
 A dealer's reply after that out-of-stock message is recognized and answered
 by `_maybe_follow_up_reply`, checked first, before any of the above —

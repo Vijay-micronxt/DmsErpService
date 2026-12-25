@@ -6,6 +6,8 @@
  "field_order": [
   "whatsapp_auto_reply_send_enabled",
   "whatsapp_price_reply_enabled",
+  "whatsapp_smart_alternatives_enabled",
+  "whatsapp_smart_alt_min_matches",
   "status_section",
   "status_html"
  ],
@@ -23,6 +25,21 @@
    "fieldtype": "Check",
    "label": "Include a Real Price in the Price Auto-Reply",
    "description": "Off by default: Pacific's own WhatsApp bot (the numbered-menu one) deliberately never shows a price over WhatsApp (price depends on order/delivery details that only exist once a quotation is prepared) -- this keeps that same policy for the availability/price auto-reply above. Ticking it is a deliberate, per-site departure from that policy: a price question that resolves to an in-stock item gets the dealer's own real rate instead of just an acknowledgement."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_smart_alternatives_enabled",
+   "fieldtype": "Check",
+   "label": "Suggest Catalog-Matched Alternatives When None Is Configured",
+   "description": "Off by default: an out-of-stock reply only ever suggests the one staff-curated Item Alternative link today. Ticking this adds a fallback for when no such link exists at all -- other catalog items sharing enough attributes (Series, size, finish, base colour) with the out-of-stock one are ranked and offered instead, deterministic attribute matching, never an LLM guess. A staff-curated link, when one exists, always wins over this."
+  },
+  {
+   "default": "2",
+   "depends_on": "eval:doc.whatsapp_smart_alternatives_enabled",
+   "fieldname": "whatsapp_smart_alt_min_matches",
+   "fieldtype": "Int",
+   "label": "Minimum Matching Attributes for a Smart Alternative Suggestion",
+   "description": "Out of Series/size/finish/base colour (4 total), how many a catalog item must share with the out-of-stock one before it's confident enough to suggest. Lower is looser (more suggestions, weaker matches); raise it on a catalog with thinner attribute tagging to avoid a suggestion that only superficially resembles the original."
   },
   {
    "fieldname": "status_section",

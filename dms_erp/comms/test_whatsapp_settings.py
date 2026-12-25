@@ -24,6 +24,8 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 			frappe.conf.pop(key, None)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled", 1)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches", 2)
 
 	def test_everything_unconfigured(self):
 		status = whatsapp_settings.get_status()
@@ -80,3 +82,12 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 
 		self.assertFalse(status["auto_reply_enabled"])
 		self.assertTrue(status["price_reply_enabled"])
+
+	def test_reflects_the_smart_alternatives_toggle_and_its_threshold(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 1)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches", 3)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["smart_alternatives_enabled"])
+		self.assertEqual(status["smart_alt_min_matches"], 3)

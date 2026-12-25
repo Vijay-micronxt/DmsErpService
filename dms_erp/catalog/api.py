@@ -111,6 +111,64 @@ def _set_alt_item(item_code: str, alt_item_code: str | None):
 		).insert(ignore_permissions=True)
 
 
+_SIMILAR_ITEM_ATTRIBUTES = ("custom_series_ref", "custom_size", "custom_finish", "custom_base_colour")
+
+
+def _suggest_similar_items(dealer: str, item_code: str, min_matches: int, limit: int = 2) -> list[dict]:
+	"""comms' "smarter alternative suggestions" backlog item: when no staff-curated
+	Item Alternative link exists at all (_get_alt_item above returns None), this is
+	the fallback -- other items in `dealer`'s own orderable catalog (catalog_for,
+	the same visibility boundary the configured-link case already uses) ranked by
+	how many of _SIMILAR_ITEM_ATTRIBUTES they share with item_code. custom_series_ref
+	(the real link to the Series master) is used rather than custom_series (its
+	derived free-text label) specifically so "same series" means the same master,
+	not two items that happen to have an identical label string.
+
+	Deterministic attribute matching, the same spirit as resolve_item_by_name's own
+	fuzzy name matching below -- just applied to item *attributes* instead of item
+	*names* -- never an LLM guessing at "looks similar" (that's the explicitly later,
+	separate BRD C.12.5 Wave 2 visual-similarity feature, not this one). min_matches
+	is the confidence bar: an item sharing only one attribute with nothing else in
+	common is a weak suggestion, not a confident one, so it's a per-site WhatsApp
+	Settings threshold (comms.api._smart_alt_min_matches), not a number picked once
+	here for every catalog's own tagging density. Returns [] (never raises) whenever
+	the source item has nothing to match on at all, or nothing in the dealer's own
+	catalog clears the bar -- "no suggestion" over a weak one, same posture every
+	other matching function in this module already takes.
+
+	Only considers candidates with real on-hand stock, same reasoning
+	_alt_item_suggestion already applies to the single-configured-link case:
+	suggesting another dead end isn't a suggestion at all."""
+	source = frappe.db.get_value("Item", item_code, _SIMILAR_ITEM_ATTRIBUTES, as_dict=True)
+	if not source:
+		return []
+	source_attrs = {attr: value for attr, value in source.items() if value}
+	if not source_attrs:
+		return []
+
+	from dms_erp.catalog.dealer_catalog_api import catalog_for
+	from dms_erp.warehouse.utils import total_stock_for_item
+
+	candidate_codes = [code for code in catalog_for(dealer) if code != item_code]
+	if not candidate_codes:
+		return []
+
+	candidates = frappe.get_all(
+		"Item",
+		filters={"name": ["in", candidate_codes], "disabled": 0},
+		fields=["name", "item_name", *_SIMILAR_ITEM_ATTRIBUTES],
+	)
+
+	ranked = []
+	for candidate in candidates:
+		matches = sum(1 for attr, value in source_attrs.items() if candidate.get(attr) == value)
+		if matches >= min_matches and total_stock_for_item(candidate.name) > 0:
+			ranked.append((matches, candidate))
+
+	ranked.sort(key=lambda pair: (-pair[0], pair[1].item_name or ""))
+	return [{"id": candidate.name, "name": candidate.item_name} for _matches, candidate in ranked[: max(limit, 0)]]
+
+
 def _apply_series_defaults(series_ref, finish, pieces_per_box, sqft_per_box, weight_per_box_kg):
 	"""BRD C.1.1: a Series is the central master an Item is created against.
 	Explicit attribute values passed to create_product still win over the Series'

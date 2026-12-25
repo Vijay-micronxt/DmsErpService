@@ -427,6 +427,42 @@ class TestGetItemInfo(FrappeTestCase):
 		self.assertNotIn("consider", result["message"])
 		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=1, source="WhatsApp")
 
+	@patch("dms_erp.catalog.api._suggest_similar_items")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	def test_smart_suggestion_used_when_no_alternative_is_configured_and_setting_is_on(
+		self, mock_resolve, mock_create_inquiry, mock_stock, mock_similar
+	):
+		# No altItemId at all -- the staff-curated link case above never applies here.
+		mock_resolve.return_value = {"id": "GVT-6013", "code": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-0019"}
+		mock_stock.return_value = 0.0
+		mock_similar.return_value = [{"id": "GVT-6099", "name": "Nordic Ash"}]
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 1)
+		try:
+			result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 0)
+
+		self.assertIn("Nordic Ash (GVT-6099)", result["message"])
+		mock_similar.assert_called_once_with(self.dealer, "GVT-6013", min_matches=2, limit=2)
+
+	@patch("dms_erp.catalog.api._suggest_similar_items")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	def test_smart_suggestion_not_used_when_the_setting_is_off(self, mock_resolve, mock_create_inquiry, mock_stock, mock_similar):
+		# Off is the default -- today's "only ever the one staff-curated link" behavior.
+		mock_resolve.return_value = {"id": "GVT-6013", "code": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-0020"}
+		mock_stock.return_value = 0.0
+
+		result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
+
+		self.assertNotIn("consider", result["message"])
+		mock_similar.assert_not_called()
+
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")

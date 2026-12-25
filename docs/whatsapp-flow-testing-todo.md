@@ -309,50 +309,29 @@ only the single 1:1 `Item Alternative` link. That's a data-modeling project befo
 a bot-behavior project, and isn't scoped here until the catalog itself grows that
 relationship.
 
-### Smarter alternative suggestions (beyond the single configured Item Alternative)
+### Smarter alternative suggestions (beyond the single configured Item Alternative) — BUILT
 
-Today, an out-of-stock reply offers at most one alternative — whatever a staff member
-explicitly linked via the `Item Alternative` doctype (`catalog.api._get_alt_item`,
-one row, two-way or not). That's deliberately conservative (a human chose it), but it
-means an item with no `Item Alternative` configured at all gets no suggestion, even
-when the catalog plainly holds close substitutes (same `Product Series`, same size,
-same finish, different colour — the kind of thing a real sales consultant would
-mention without being asked).
+Built: `catalog.api._suggest_similar_items` ranks other catalog-visible, in-stock
+items by how many of `custom_series_ref`/`custom_size`/`custom_finish`/
+`custom_base_colour` they share with an out-of-stock item, as the fallback once
+`_get_alt_item` finds no staff-curated `Item Alternative` link at all. Wired into
+`flow_api._alt_item_suggestion` (so both `flow_api.get_item_info` and
+`comms.api._maybe_follow_up_reply`'s "yes" answer get it for free) and into
+`comms.api._maybe_auto_reply`'s out-of-stock invitation decision
+(`_has_smart_alternative`). Gated behind **WhatsApp Settings → Suggest
+Catalog-Matched Alternatives When None Is Configured** (off by default) and
+**Minimum Matching Attributes for a Smart Alternative Suggestion** (default 2 of 4,
+configurable per the open question below). A staff-curated link always wins over a
+smart match — this never second-guesses a human's own explicit choice. See
+`comms/README.md`'s out-of-stock paragraph for the full behavior, and
+`docs/qa-usecase-testcase-guide.md`'s TC-CRM-05g/05h/05i for the manual QA cases.
 
-**Scope**: when `_get_alt_item` returns nothing (or even alongside it, ranked first),
-look for other catalog-visible, in-stock items sharing the out-of-stock item's
-`Product Series` and/or `custom_size`/`custom_finish`/`custom_base_colour` (the same
-fields `catalog.api._serialize` already exposes — no new data needed), rank by how many
-of those attributes match, and offer the top 1-2 by name. Still never a free-text LLM
-guess at "similar" — this stays the same kind of deterministic, attribute-based
-matching `resolve_item_by_name`'s fuzzy fallback already uses for names, just applied
-to item *attributes* instead of item *names*. Confidence bar matters here too: an item
-sharing only "same series" with nothing else in common is a weaker suggestion than one
-matching series + size + finish — worth its own explicit ranking rule (e.g. require at
-least 2 of 3 attributes to match before suggesting at all), not just "closest available
-by any measure," so a consultant-feeling suggestion doesn't become a random one.
-
-**Where it plugs in**: `catalog.api._get_alt_item`'s caller sites
-(`comms.api._maybe_auto_reply`'s out-of-stock branch, `flow_api.get_item_info`'s
-`describe()`, `flow_api._alt_item_suggestion`) all already have a single "alt item or
-None" slot to fill — this extends what fills that slot into a short ranked list rather
-than a single configured link, without changing any of those call sites' own contracts.
-
-**Configurability** (per this app's white-label convention, same as every other item
-in this backlog): its own **WhatsApp Settings** toggle, off by default — a client may
-prefer to keep the conservative, staff-curated-only behavior. The attribute-match
-ranking rule (how many attributes must match, which attributes count) should be
-configurable too, not a hardcoded rule baked into one client's catalog conventions —
-a site with thinner catalog tagging (fewer items with `custom_base_colour` filled in,
-say) needs a looser bar than one with rich attribute data, same reasoning as the
-configurable confidence threshold already noted for the image-matching backlog item
-above.
-
-**Do not start building this until:** confirming with the client how loose a
-suggestion is actually welcome (e.g. does "same series, different colour" count as a
-good suggestion, or only "same series, same size, same finish, different colour"?) —
-this is a product judgment call on what "a close substitute" means for tile dealers
-specifically, not something to guess at in code first.
+Still open, now that it's live: confirming with the client how loose a suggestion is
+actually welcome in practice (e.g. does "same series, different colour" read as
+helpful, or does it need "same series, same size, same finish" to feel right?) — the
+default of 2 shared attributes is a reasonable starting guess, not a client-confirmed
+number; revisit once real dealer reactions come in, by adjusting the per-site
+threshold rather than the code.
 
 ### Credit/outstanding-aware order heads-up
 

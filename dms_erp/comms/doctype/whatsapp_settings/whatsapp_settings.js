@@ -21,6 +21,7 @@ function render_status(frm, status) {
 		["green", __("Active"), __("Dealer identification"), ""],
 		[core_ready ? "green" : "orange", core_ready ? __("Active") : __("Needs config"), __("Dealer-specific item availability"), core_ready ? "" : __("needs whats91 + LLM configured above")],
 		[status.price_reply_enabled ? "green" : "gray", status.price_reply_enabled ? __("On") : __("Off"), __("Dealer-specific price"), status.price_reply_enabled ? "" : __("acknowledges only, no price shown")],
+		[status.smart_alternatives_enabled ? "green" : "gray", status.smart_alternatives_enabled ? __("On") : __("Off"), __("Catalog-matched alternative suggestions"), status.smart_alternatives_enabled ? __("min {0} matching attributes", [status.smart_alt_min_matches]) : __("only the staff-curated link, if any")],
 		["gray", __("Planned"), __("Logistics status"), ""],
 		["gray", __("Planned"), __("Delivery status"), ""],
 	];

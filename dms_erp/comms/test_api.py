@@ -237,6 +237,59 @@ class TestCommsAutoReply(FrappeTestCase):
 		self.assertIn("out of stock", reply["text"])
 		self.assertIn("check alternatives", reply["text"])
 
+	@patch("dms_erp.catalog.api._suggest_similar_items")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_out_of_stock_invites_checking_alternatives_via_smart_suggestion_when_enabled(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_similar
+	):
+		# No altItemId at all -- the staff-curated link case above never applies
+		# here. Once WhatsApp Settings' smart-alternatives toggle is on and a
+		# real catalog match exists, the question is still worth inviting.
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
+		mock_similar.return_value = [{"id": "GVT-6099", "name": "Nordic Ash"}]
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 available?")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("out of stock", reply["text"])
+		self.assertIn("check alternatives", reply["text"])
+
+	@patch("dms_erp.catalog.api._suggest_similar_items")
+	@patch("dms_erp.comms.whats91.send_text_message")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	@patch("dms_erp.comms.api.classify_message")
+	def test_out_of_stock_does_not_invite_when_smart_suggestion_finds_nothing(
+		self, mock_classify, mock_resolve, mock_create_inquiry, mock_stock, mock_send_text, mock_similar
+	):
+		mock_classify.return_value = {"intent": "availability_check", "item_mention": "GVT 6013"}
+		mock_resolve.return_value = {"id": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-TEST"}
+		mock_stock.return_value = 0.0
+		mock_send_text.return_value = True
+		mock_similar.return_value = []
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 1)
+		try:
+			comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="GVT 6013 available?")
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 0)
+
+		reply = comms_api.last_message(self.dealer)
+		self.assertIn("out of stock", reply["text"])
+		self.assertNotIn("check alternatives", reply["text"])
+
 	@patch("dms_erp.comms.whats91.send_text_message")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
@@ -310,6 +363,19 @@ class TestCommsAutoReply(FrappeTestCase):
 		self.assertIsNone(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled"))
 		self.assertTrue(comms_api._whatsapp_auto_reply_send_enabled())
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled", 1)
+
+	def test_smart_alt_min_matches_defaults_to_two_when_never_saved_on_this_site(self):
+		# Same unset-vs-off trap as the Check fields above, but for an Int field:
+		# a never-saved value reads back as None, which must fall back to the
+		# documented default (2), not cint(None) == 0 (which would mean "any
+		# single shared attribute is confident enough," far looser than intended).
+		frappe.db.sql(
+			"delete from `tabSingles` where doctype = 'WhatsApp Settings' and field = %s",
+			("whatsapp_smart_alt_min_matches",),
+		)
+		self.assertIsNone(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches"))
+		self.assertEqual(comms_api._smart_alt_min_matches(), 2)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches", 2)
 
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.comms.whats91.send_text_message")
@@ -635,7 +701,7 @@ class TestCommsFollowUpReply(FrappeTestCase):
 
 		mock_affirmation.assert_called_once_with("proceed")
 		mock_get_alt.assert_called_once_with(self.item_code)
-		mock_alt_suggestion.assert_called_once_with(self.dealer, {"altItemId": "ALT-CODE"})
+		mock_alt_suggestion.assert_called_once_with(self.dealer, {"id": self.item_code, "altItemId": "ALT-CODE"})
 		reply = comms_api.last_message(self.dealer)
 		self.assertIn("Nordic Ash (ALT-CODE)", reply["text"])
 

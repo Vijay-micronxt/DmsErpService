@@ -314,21 +314,38 @@ def _alt_item_suggestion(dealer: str, item: dict) -> str | None:
 	item lookup itself) and itself has real stock -- suggesting another dead end
 	isn't an alternative at all. Returns None (not a placeholder) whenever either
 	check fails, same "don't guess, say nothing" convention as elsewhere in this
-	module."""
+	module.
+
+	When there's no staff-curated link at all, falls back to catalog.api.
+	_suggest_similar_items (comms' "smarter alternative suggestions" backlog item)
+	-- gated behind its own WhatsApp Settings toggle (off by default: a site that
+	hasn't opted in keeps today's "only ever the one configured link" behavior
+	exactly, no extra query even run). A staff-curated link, when one exists,
+	always wins over an attribute-matched guess -- this never second-guesses a
+	human's own explicit choice."""
 	alt_id = item.get("altItemId")
-	if not alt_id:
+	if alt_id:
+		from dms_erp.catalog.dealer_catalog_api import catalog_for
+		from dms_erp.warehouse.utils import total_stock_for_item
+
+		if alt_id in catalog_for(dealer) and total_stock_for_item(alt_id) > 0:
+			alt_name = frappe.db.get_value("Item", alt_id, "item_name")
+			return f"{alt_name} ({alt_id})"
+
+	from dms_erp.comms.api import (
+		_smart_alt_min_matches,
+		_whatsapp_smart_alternatives_enabled,
+	)
+
+	if not item.get("id") or not _whatsapp_smart_alternatives_enabled():
 		return None
 
-	from dms_erp.catalog.dealer_catalog_api import catalog_for
-	from dms_erp.warehouse.utils import total_stock_for_item
+	from dms_erp.catalog.api import _suggest_similar_items
 
-	if alt_id not in catalog_for(dealer):
+	similar = _suggest_similar_items(dealer, item["id"], min_matches=_smart_alt_min_matches(), limit=2)
+	if not similar:
 		return None
-	if total_stock_for_item(alt_id) <= 0:
-		return None
-
-	alt_name = frappe.db.get_value("Item", alt_id, "item_name")
-	return f"{alt_name} ({alt_id})"
+	return " or ".join(f"{s['name']} ({s['id']})" for s in similar)
 
 
 @frappe.whitelist()
