@@ -389,7 +389,7 @@ class TestAllocation(FrappeTestCase):
 		next_page = allocation_api.list_allocations(item=item, limit=2, offset=2)
 		self.assertEqual(len(next_page["items"]), 1)
 
-	def test_get_allocation_qr_codes_one_per_bay_split_and_resolves_via_scan(self):
+	def test_lot_qr_rows_one_per_bay_split_and_resolves_via_scan(self):
 		alloc = allocation_api.create_allocation(
 			item=self.item,
 			batch_no="ALLOC-BATCH-6",
@@ -398,7 +398,7 @@ class TestAllocation(FrappeTestCase):
 			supplier=self.supplier,
 		)
 
-		codes = allocation_api.get_allocation_qr_codes(alloc["id"])
+		codes = allocation_api._lot_qr_rows(alloc["id"])
 		self.assertEqual(len(codes), 2)
 		by_bay_code = {c["bayCode"]: c for c in codes}
 		self.assertIn("ALLOC-A-01", by_bay_code)

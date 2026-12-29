@@ -34,6 +34,12 @@ def show_tally_to_erp_by_default():
 	execute()
 
 
+def show_item_discount_in_item_tables():
+	from dms_erp.sales.setup import show_item_discount_in_item_tables as show
+
+	show()
+
+
 def after_install():
 	create_app_roles()
 	setup_auth()
@@ -45,6 +51,7 @@ def after_install():
 	setup_print_formats()
 	setup_permissions()
 	show_tally_to_erp_by_default()  # a new site runs no patches, so tick it here as well
+	show_item_discount_in_item_tables()  # likewise: applied by patch on existing sites, here on a new one
 
 
 def after_migrate():

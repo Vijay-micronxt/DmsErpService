@@ -214,22 +214,50 @@ class TestSampleApi(FrappeTestCase):
 		self.assertEqual(data["qrPayload"], result["sampleRequest"]["sampleQrCode"])
 		self.assertTrue(data["qrCode"].startswith("data:image/png;base64,"))
 
+	def test_the_dealers_item_code_is_on_the_sample_and_its_sticker_data(self):
+		result = sample_api.issue_sample(self._approved_request()["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
+		request_id = result["sampleRequest"]["id"]
+		# Issuing generates a code if the dealer has none; set a known one so the assertion is exact.
+		frappe.db.set_value(
+			"Item Customer Detail",
+			{"parent": self.item, "customer_name": self.dealer},
+			"ref_code",
+			"ZZZ-0042",
+		)
+
+		self.assertEqual(sample_api._serialize_request(frappe.get_doc("Sample Request", request_id))["dealerItemCode"], "ZZZ-0042")
+		self.assertEqual(sample_api.get_sample_sticker_data(request_id)["dealerItemCode"], "ZZZ-0042")
+
 	def test_get_sample_sticker_data_refuses_a_not_yet_issued_request(self):
 		request = sample_api.create_sample_request(item=self.item, dealer=self.dealer)
 		with self.assertRaises(frappe.ValidationError):
 			sample_api.get_sample_sticker_data(request["id"])
 
-	def test_render_sample_sticker_html_includes_qr_and_escapes_item_name(self):
-		frappe.db.set_value("Item", self.item, "item_name", "Statuario <script>alert(1)</script>")
-		result = sample_api.issue_sample(self._approved_request()["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
+	def test_the_sample_sticker_is_the_erp_print_format_and_only_once_issued(self):
+		from unittest import mock
 
-		html = sample_api.render_sample_sticker_html(result["sampleRequest"]["id"])
-		self.assertEqual(html.count('class="sticker"'), 1)
-		self.assertIn("data:image/png;base64,", html)
-		self.assertNotIn("<script>", html)
-		# Frappe already sanitizes the tag out of item_name on save, so the exact encoding
-		# varies; what matters is that the name still shows and no live tag reaches the page.
-		self.assertIn("alert(1)", html)
+		from dms_erp import print_api
+
+		request = self._approved_request()
+		# Not issued yet: no QR, so nothing to stick on a tile.
+		with self.assertRaises(frappe.ValidationError):
+			print_api.render_sample_sticker_html(request["id"])
+
+		issued = sample_api.issue_sample(request["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
+		name = issued["sampleRequest"]["id"]
+		fmt = print_api.SAMPLE_STICKER_FORMAT
+		# A real Print Format cannot be made here: saving one commits, which the test rollback cannot undo.
+		with mock.patch.object(print_api.frappe.db, "exists", return_value=True), mock.patch.object(
+			print_api, "_print_from_desk", return_value="<p>sticker</p>"
+		) as printed:
+			self.assertEqual(print_api.render_sample_sticker_html(name), "<p>sticker</p>")
+		printed.assert_called_once_with("Sample Request", name, fmt)
+
+		# The layout is the client's to make in Desk: with none, the message says which one to create.
+		with mock.patch.object(print_api.frappe.db, "exists", return_value=False):
+			with self.assertRaises(frappe.DoesNotExistError) as ctx:
+				print_api.render_sample_sticker_html(name)
+		self.assertIn(fmt, str(ctx.exception))
 
 	def test_pullback_display_records_condition_and_decision_without_moving_stock(self):
 		result = sample_api.issue_sample(self._approved_request()["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")

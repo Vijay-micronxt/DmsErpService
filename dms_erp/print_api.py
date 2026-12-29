@@ -151,7 +151,7 @@ def _print_from_desk(doctype: str, name: str, print_format: str | None = None, a
 
 PRINTABLE = {
 	"Quotation", "Sales Order", "Purchase Order", "Inquiry", "Delivery Note", "Sales Invoice",
-	"Purchase Receipt", "Pickup Run", "Route Plan",
+	"Purchase Receipt", "Pickup Run", "Route Plan", "Bay Allocation", "Sample Request",
 }
 
 
@@ -211,6 +211,50 @@ def render_pickup_run_html(pickup_run: str, print_format: str | None = None) -> 
 @frappe.whitelist(methods=["GET"])
 def render_route_plan_html(route_plan: str, print_format: str | None = None) -> str:
 	return _print_from_desk("Route Plan", route_plan, print_format)
+
+
+# The two layouts the warehouse prints from an allocation. They are Print Formats made in Desk, so the
+# label size and wording are the client's to change there; naming them here (rather than relying on the
+# doctype default) keeps the slip and the 90x45 sticker from being swapped for one another.
+BAY_ALLOCATION_SLIP_FORMAT = "Pacific Bay Allocation Slip"
+INWARD_BOX_STICKER_FORMAT = "Pacific - Inward Box Stickers 90x45"
+
+
+def _render_named_format(doctype: str, name: str, print_format: str) -> str:
+	if not frappe.db.exists("Print Format", print_format):
+		frappe.throw(
+			_('The print format "{0}" does not exist in ERP. Create it in Desk (Print Format) and try again.').format(print_format),
+			frappe.DoesNotExistError,
+		)
+	return _print_from_desk(doctype, name, print_format)
+
+
+def _render_allocation(allocation: str, print_format: str) -> str:
+	return _render_named_format("Bay Allocation", allocation, print_format)
+
+
+@frappe.whitelist(methods=["GET"])
+def render_allocation_slip_html(allocation: str) -> str:
+	return _render_allocation(allocation, BAY_ALLOCATION_SLIP_FORMAT)
+
+
+@frappe.whitelist(methods=["GET"])
+def render_allocation_stickers_html(allocation: str) -> str:
+	return _render_allocation(allocation, INWARD_BOX_STICKER_FORMAT)
+
+
+# The dealer sample sticker (BRD C.10/D.3), pasted on the sample tile. Like the two above it is a Desk
+# Print Format, so what it shows (dealer, item, batch, QR) is the client's to change there; the app's
+# own HTML sticker was dropped so there is one layout, not two that drift apart.
+SAMPLE_STICKER_FORMAT = "Pacific - Dealer Sample Sticker 90x45"
+
+
+@frappe.whitelist(methods=["GET"])
+def render_sample_sticker_html(request: str) -> str:
+	doc = frappe.get_doc("Sample Request", request)
+	if not doc.sample_qr_code:
+		frappe.throw(_("{0} has not been issued yet — no sticker to print.").format(request), frappe.ValidationError)
+	return _render_named_format("Sample Request", request, SAMPLE_STICKER_FORMAT)
 
 
 @frappe.whitelist(methods=["GET"])

@@ -193,6 +193,9 @@ for _doctype in ("Quotation", "Sales Order", "Delivery Note", "Sales Invoice"):
 		"dms_erp.catalog.dealer_codes.fill_lines",
 	]
 
+# A discount typed in Desk is priced to the whole rupee, as the staff app prices it (sales/quotation_api.py).
+doc_events["Quotation"]["before_validate"].append("dms_erp.sales.quotation_api.round_discounted_rates")
+
 doc_events.setdefault("Inquiry", {})["before_validate"] = "dms_erp.catalog.dealer_codes.fill_lines"
 # An item a dealer wants and we have none of is asked about with its supplier (purchase/supplier_enquiry.py).
 doc_events["Inquiry"]["on_update"] = "dms_erp.purchase.supplier_enquiry.on_inquiry_update"

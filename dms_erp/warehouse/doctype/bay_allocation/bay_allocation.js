@@ -19,20 +19,6 @@ frappe.ui.form.on("Bay Allocation", {
 				})
 			).addClass("btn-primary");
 		}
-		frm.add_custom_button(__("Print Box Stickers"), () => wh.print_stickers(frm.doc.name, () => frm.reload_doc()));
-		frm.add_custom_button(__("Slip QR Codes"), async () => {
-			const codes = await wh.read("allocation_api.get_allocation_qr_codes", { allocation: frm.doc.name });
-			frappe.msgprint({
-				title: __("Slip QR Codes"),
-				message: codes
-					.map(
-						(c) => `<div class="text-center" style="display:inline-block;margin:8px">
-						<img src="${c.qrCode}" width="140" height="140" alt="QR">
-						<div><b>${wh.esc(c.bayCode)}</b> · ${wh.esc(dms_erp.qty_text([{ item: c.itemCode, qty: c.qty }]))}</div>
-						<div class="small text-muted">${wh.esc(c.itemCode)}</div></div>`
-					)
-					.join(""),
-			});
-		});
+		// No custom print buttons: the form's own Print menu uses the print formats set up for Bay Allocation.
 	},
 });

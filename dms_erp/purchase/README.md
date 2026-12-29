@@ -199,17 +199,6 @@ instead of a `0` stub, now that Warehouse exists.
   `Bank Account` (party_type Supplier, `is_default`), read/written through `bank` on create/update_supplier --
   not a custom field, so Payment Entries see the same record. Only the default non-company account is managed;
   others set up in Desk are left alone. The `Bank` master is created on first use.
-- **Box stickers before goods arrive (sheet 7.6, 26 Oct 2026)** — `get_po_sticker_data`/
-  `print_po_stickers`/`render_po_stickers_html` mirror `warehouse.allocation_api`'s own box-sticker
-  functions exactly (same QR payload shape, same 4x2in label CSS, reused via import rather than
-  duplicated), but keyed off a PO line instead of a Bay Allocation — so a label can be printed the
-  moment a PO is raised, before the truck even leaves the supplier, not only after put-away. There
-  is no batch or bay yet at this point (`batchNumber`/`bayCode` are always `None`; the rendered
-  sticker shows "Pending allocation" / "TBD"), and this sticker is never fed into `resolve_scan` —
-  it's a physical label only, replaced by the real post-allocation sticker once the goods are
-  actually received and allocated. Gated by `PO_STICKER_ROLES` (Purchase or Warehouse), since
-  either team may be the one tagging material before it reaches the bay.
-
 - **Ready quantity** (`po_api.set_line_ready`) — typed by hand once the supplier says material is ready; there is no
   supplier-facing channel, so the app now tells the people who act on it: saving a new non-zero number sends a Notification Log
   to every other Purchase and Warehouse user (not Management, not whoever saved it; the same number again or 0 tells nobody).

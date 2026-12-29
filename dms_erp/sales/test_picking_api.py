@@ -212,6 +212,26 @@ class TestPickingApi(FrappeTestCase):
 		with self.assertRaises(frappe.PermissionError):
 			picking_api.auto_allocate(task["id"])
 
+	def test_pending_first_lists_work_to_do_before_finished_picks_and_pages_across_both(self):
+		item = self._stocked_item(stock=30)
+		orders = [self._make_order_in_picking(qty=5, item=item) for _ in range(3)]
+		first = picking_api.list_pick_tasks(orders[0]["id"])["items"][0]["id"]
+		picking_api.auto_allocate(first)
+		picking_api.patch_task(first, {"status": "Picked"})
+
+		plain = [t["id"] for t in picking_api.list_pick_tasks(search=item, limit=10)["items"]]
+		self.assertEqual(plain[0], first, "the default order is still oldest first")
+
+		ordered = [t["id"] for t in picking_api.list_pick_tasks(search=item, limit=10, pending_first=True)["items"]]
+		self.assertEqual(ordered[-1], first)
+		self.assertEqual(sorted(ordered), sorted(plain))
+
+		paged = []
+		for offset in range(3):
+			page = picking_api.list_pick_tasks(search=item, limit=1, offset=offset, pending_first=True)["items"]
+			paged += [t["id"] for t in page]
+		self.assertEqual(paged, ordered)
+
 	def test_list_pick_tasks_is_paginated(self):
 		items = []
 		for i in range(3):
