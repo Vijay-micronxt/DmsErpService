@@ -104,6 +104,59 @@ class TestSampleApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			sample_api.issue_sample(request["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
 
+	def test_list_sample_requests_filters_by_item_and_request_date(self):
+		other_item = make_item("SAMPLE-TEST-ITEM-2", "Vitrified")
+		mine = sample_api.create_sample_request(item=self.item, dealer=self.dealer)
+		other = sample_api.create_sample_request(item=other_item, dealer=self.dealer)
+
+		def ids(**kw):
+			return {r["id"] for r in sample_api.list_sample_requests(limit=100, **kw)["items"]}
+
+		self.assertIn(mine["id"], ids(item=self.item))
+		self.assertNotIn(other["id"], ids(item=self.item))
+		self.assertIn(mine["id"], ids(from_date=today(), to_date=today()))
+		self.assertNotIn(mine["id"], ids(to_date=add_months(today(), -1)))
+		self.assertNotIn(mine["id"], ids(from_date=add_months(today(), 1)))
+
+	def test_an_approved_request_can_be_cancelled_then_deleted(self):
+		approved = self._approved_request()
+
+		cancelled = sample_api.cancel_sample_request(approved["id"])
+		self.assertEqual(cancelled["approvalStatus"], "Cancelled")
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.issue_sample(approved["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
+
+		sample_api.delete_sample_request(approved["id"])
+		self.assertFalse(frappe.db.exists("Sample Request", approved["id"]))
+
+	def test_delete_refuses_a_request_that_was_not_cancelled_first(self):
+		approved = self._approved_request()
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.delete_sample_request(approved["id"])
+		# The document's own guard covers a delete made from Desk.
+		with self.assertRaises(frappe.ValidationError):
+			frappe.delete_doc("Sample Request", approved["id"])
+		self.assertTrue(frappe.db.exists("Sample Request", approved["id"]))
+
+	def test_cancel_refuses_pending_and_issued_requests(self):
+		pending = sample_api.create_sample_request(item=self.item, dealer=self.dealer)
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.cancel_sample_request(pending["id"])
+
+		issued = sample_api.issue_sample(self._approved_request()["id"], bay="SAMPLE-MAIN-01", batch_no="SAMPLE-BATCH-1")
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.cancel_sample_request(issued["sampleRequest"]["id"])
+		with self.assertRaises(frappe.ValidationError):
+			sample_api.delete_sample_request(issued["sampleRequest"]["id"])
+
+	def test_cancel_and_delete_require_warehouse_or_management_role(self):
+		approved = self._approved_request()
+		frappe.set_user("Guest")
+		with self.assertRaises(frappe.PermissionError):
+			sample_api.cancel_sample_request(approved["id"])
+		with self.assertRaises(frappe.PermissionError):
+			sample_api.delete_sample_request(approved["id"])
+
 	def test_issue_sources_offers_only_bays_holding_the_item_with_their_batches(self):
 		make_bay("SAMPLE-EMPTY-01", bay_type="main", categories=["Vitrified"])
 		sources = sample_api.list_issue_sources([self._approved_request()["id"]])

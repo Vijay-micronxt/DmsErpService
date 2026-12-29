@@ -1,3 +1,4 @@
+import json
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -665,6 +666,56 @@ class TestProducts(FrappeTestCase):
 		self.assertTrue(frappe.db.get_value("Item", "ALT-DST-1", "allow_alternative_item"))
 		# and it can be cleared again
 		self.assertIsNone(catalog_api.update_product("ALT-SRC-1", {"altItemId": None})["altItemId"])
+
+	def test_an_item_can_have_several_alternatives(self):
+		codes = ["ALTS-SRC", "ALTS-ONE", "ALTS-TWO", "ALTS-THREE"]
+		for code in codes:
+			catalog_api.create_product(
+				code=code,
+				name=code,
+				category="Vitrified",
+				supplier=self.supplier,
+				purchase_cost=400,
+				margin_pct=25,
+				effective_date="2026-08-01",
+				series_ref=self.series,
+			)
+
+		updated = catalog_api.update_product("ALTS-SRC", {"altItemIds": ["ALTS-ONE", "ALTS-TWO", "ALTS-THREE"]})
+
+		self.assertEqual(updated["altItemIds"], ["ALTS-ONE", "ALTS-TWO", "ALTS-THREE"])
+		# the old single field is the first one, so a screen that reads only that keeps working
+		self.assertEqual(updated["altItemId"], "ALTS-ONE")
+		# two-way: each alternative lists the source back
+		self.assertEqual(catalog_api.get_product("ALTS-TWO")["altItemIds"], ["ALTS-SRC"])
+		self.assertEqual(catalog_api.get_product("ALTS-SRC")["altItemIds"], catalog_api._serialize_many(["ALTS-SRC"])[0]["altItemIds"])
+
+		# replacing the list drops the ones left out and keeps the order sent
+		updated = catalog_api.update_product("ALTS-SRC", {"altItemIds": ["ALTS-THREE", "ALTS-ONE"]})
+		self.assertEqual(updated["altItemIds"], ["ALTS-THREE", "ALTS-ONE"])
+		self.assertEqual(catalog_api.get_product("ALTS-TWO")["altItemIds"], [])
+
+		self.assertEqual(catalog_api.update_product("ALTS-SRC", {"altItemIds": []})["altItemIds"], [])
+
+	def test_the_alternatives_list_is_cleaned_before_it_is_saved(self):
+		for code in ("ALTC-SRC", "ALTC-ONE"):
+			catalog_api.create_product(
+				code=code,
+				name=code,
+				category="Vitrified",
+				supplier=self.supplier,
+				purchase_cost=400,
+				margin_pct=25,
+				effective_date="2026-08-01",
+				series_ref=self.series,
+			)
+
+		# blanks, repeats and the item itself are dropped; a form may send the list as JSON text
+		updated = catalog_api.update_product("ALTC-SRC", {"altItemIds": json.dumps(["", "ALTC-ONE", "ALTC-ONE", "ALTC-SRC"])})
+		self.assertEqual(updated["altItemIds"], ["ALTC-ONE"])
+
+		with self.assertRaises(frappe.ValidationError):
+			catalog_api.update_product("ALTC-SRC", {"altItemIds": ["NO-SUCH-ITEM"]})
 
 	def test_a_very_short_word_does_not_match_the_whole_catalog(self):
 		self.assertEqual(catalog_api.resolve_item_by_name(self.dealer, "a"), {"status": "none"})

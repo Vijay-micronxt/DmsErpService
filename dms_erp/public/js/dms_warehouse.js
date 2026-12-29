@@ -276,7 +276,7 @@ frappe.provide("dms_erp.warehouse");
 
 	// ---- Create a row of bays ---------------------------------------------------------------------
 
-	const MM = { ft: 304.8, m: 1000, mm: 1 };
+	const MM = { mm: 1, cm: 10, m: 1000, inch: 25.4, ft: 304.8 };
 
 	wh.create_bays = (preset = {}, on_done) => {
 		const size = (fieldname, label) => ({ fieldname, fieldtype: "Float", label, reqd: 1 });
@@ -292,18 +292,20 @@ frappe.provide("dms_erp.warehouse");
 				{ fieldname: "zone", fieldtype: "Data", label: __("Zone"), reqd: 1 },
 				{ fieldname: "categories", fieldtype: "MultiSelectList", label: __("Suitable Item Groups"), get_data: (txt) => frappe.db.get_link_options("Item Group", txt) },
 				{ fieldtype: "Column Break" },
-				{ fieldname: "unit", fieldtype: "Select", label: __("Length, Width and Height in"), options: ["ft", "m", "mm"], default: "ft", reqd: 1 },
+				{ fieldname: "unit", fieldtype: "Select", label: __("Length, Width and Height in"), options: ["ft", "m", "inch", "cm", "mm"], default: "ft", reqd: 1 },
 				size("length", __("Length")),
 				size("width", __("Width")),
 				size("height", __("Height")),
-				{ fieldname: "slot_gap_mm", fieldtype: "Float", label: __("Gap between Slots (mm)"), default: 100 },
+				{ fieldname: "small_unit", fieldtype: "Select", label: __("Slot Gap and Top Clearance in"), options: ["mm", "cm", "inch", "ft", "m"], default: "mm", reqd: 1 },
+				{ fieldname: "slot_gap", fieldtype: "Float", label: __("Gap between Slots"), default: 100 },
 				{ fieldname: "back_margin_boxes", fieldtype: "Int", label: __("Back Margin (boxes)"), default: 4 },
 				{ fieldname: "front_margin_boxes", fieldtype: "Int", label: __("Front Margin (boxes)"), default: 5 },
-				{ fieldname: "top_clearance_mm", fieldtype: "Float", label: __("Top Clearance (mm)"), default: 15 },
+				{ fieldname: "top_clearance", fieldtype: "Float", label: __("Top Clearance"), default: 15 },
 			],
 			primary_action_label: __("Create"),
 			primary_action: async (v) => {
 				const mm = (value) => value * MM[v.unit];
+				const small_mm = (value) => (value || 0) * MM[v.small_unit];
 				const result = await wh.write("bay_api.create_bay_grid", {
 					prefix: v.prefix,
 					count: v.count,
@@ -316,11 +318,11 @@ frappe.provide("dms_erp.warehouse");
 					width_mm: mm(v.width),
 					height_mm: mm(v.height),
 					// Sent even when zero: a bay with no gap or margin is a real bay.
-					slot_gap_mm: v.slot_gap_mm || 0,
+					slot_gap_mm: small_mm(v.slot_gap),
 					back_margin_boxes: v.back_margin_boxes || 0,
 					front_margin_boxes: v.front_margin_boxes || 0,
-					top_clearance_mm: v.top_clearance_mm || 0,
-					units: { length: v.unit, width: v.unit, height: v.unit },
+					top_clearance_mm: small_mm(v.top_clearance),
+					units: { length: v.unit, width: v.unit, height: v.unit, slotGap: v.small_unit, topClearance: v.small_unit },
 				});
 				d.hide();
 				frappe.show_alert({ message: __("{0} bays created. Codes already in use were skipped.", [result.created]), indicator: "green" });

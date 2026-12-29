@@ -215,6 +215,64 @@ class TestBayApi(FrappeTestCase):
 		with self.assertRaises(frappe.PermissionError):
 			bay_api.update_bay("TEST-A-03", {"status": "blocked"})
 
+	def _sign_in_with(self, role: str, email: str):
+		if not frappe.db.exists("Role", role):
+			frappe.get_doc({"doctype": "Role", "role_name": role}).insert(ignore_permissions=True)
+		if not frappe.db.exists("User", email):
+			frappe.get_doc({"doctype": "User", "email": email, "first_name": "Bay", "send_welcome_email": 0}).insert(ignore_permissions=True)
+		frappe.get_doc("User", email).add_roles(role)
+		frappe.set_user(email)
+
+	def test_only_a_system_manager_may_change_bays(self):
+		make_bay("TEST-A-90")
+		for role in ("DMS Warehouse", "DMS Management"):
+			with self.subTest(role=role):
+				self._sign_in_with(role, f"bay.{role.split()[-1].lower()}@test.example")
+				with self.assertRaises(frappe.PermissionError):
+					bay_api.update_bay("TEST-A-90", {"zone": "Elsewhere"})
+				with self.assertRaises(frappe.PermissionError):
+					bay_api.delete_bay("TEST-A-90")
+				frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("Warehouse", {"custom_bay_code": "TEST-A-90"}, "custom_zone"), "Z")
+
+	def test_a_desk_save_of_a_bay_is_refused_for_warehouse_and_management(self):
+		make_bay("TEST-A-91")
+		name = frappe.db.get_value("Warehouse", {"custom_bay_code": "TEST-A-91"}, "name")
+		self._sign_in_with("DMS Warehouse", "bay.desk@test.example")
+		bay = frappe.get_doc("Warehouse", name)
+		bay.custom_zone = "Changed in Desk"
+		with self.assertRaises(frappe.PermissionError):
+			bay.save()
+		frappe.set_user("Administrator")
+		self.assertEqual(frappe.db.get_value("Warehouse", name, "custom_zone"), "Z")
+
+	def test_bay_configurations_can_be_viewed_and_changed_by_warehouse_and_management(self):
+		from dms_erp.warehouse import bay_config_api
+
+		for role, email in (("DMS Warehouse", "bay.cfgview@test.example"), ("DMS Management", "bay.cfgmgmt@test.example")):
+			frappe.set_user("Administrator")
+			self._sign_in_with(role, email)
+			self.assertIsInstance(bay_config_api.list_bay_configs(), list)
+			# Past the permission check: the row does not exist, which is a different error.
+			with self.assertRaises(frappe.DoesNotExistError):
+				bay_config_api.update_bay_config("anything", {})
+
+	def test_bay_configurations_cannot_be_changed_by_sales(self):
+		from dms_erp.warehouse import bay_config_api
+
+		self._sign_in_with("DMS Sales", "bay.cfgsalesw@test.example")
+		with self.assertRaises(frappe.PermissionError):
+			bay_config_api.update_bay_config("anything", {})
+		with self.assertRaises(frappe.PermissionError):
+			bay_config_api.delete_bay_config("anything")
+
+	def test_bay_configurations_are_not_viewable_by_sales(self):
+		from dms_erp.warehouse import bay_config_api
+
+		self._sign_in_with("DMS Sales", "bay.cfgsales@test.example")
+		with self.assertRaises(frappe.PermissionError):
+			bay_config_api.list_bay_configs()
+
 	def test_list_bays_is_paginated_and_searchable(self):
 		for code in ("PAGE-B-01", "PAGE-B-02", "PAGE-B-03"):
 			make_bay(code)

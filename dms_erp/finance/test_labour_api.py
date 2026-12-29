@@ -1,8 +1,19 @@
+from unittest import mock
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import add_days, today
 
 from dms_erp.finance import labour_api
 from dms_erp.warehouse.test_fixtures import ensure_company
+
+CONTROLLER = "dms_erp.finance.doctype.labour_attendance_and_payment.labour_attendance_and_payment"
+
+
+def add_day(record_id, date, **kwargs):
+	"""The site only takes attendance for today, so a test enters each day as if it were that date."""
+	with mock.patch(f"{CONTROLLER}.today", return_value=date):
+		return labour_api.add_attendance_day(record_id, date=date, **kwargs)
 
 
 class TestLabourApi(FrappeTestCase):
@@ -28,48 +39,48 @@ class TestLabourApi(FrappeTestCase):
 	def test_add_attendance_day_recomputes_amount_due_from_present_days_only(self):
 		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=500)
 
-		record = labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True, work_done="Unloading")
+		record = add_day(record["id"], "2026-09-01", present=True, work_done="Unloading")
 		self.assertEqual(record["amountDue"], 500)
 
-		record = labour_api.add_attendance_day(record["id"], date="2026-09-02", present=True, work_done="Movement")
+		record = add_day(record["id"], "2026-09-02", present=True, work_done="Movement")
 		self.assertEqual(record["amountDue"], 1000)
 
 		# An absent day doesn't add to amount due.
-		record = labour_api.add_attendance_day(record["id"], date="2026-09-03", present=False)
+		record = add_day(record["id"], "2026-09-03", present=False)
 		self.assertEqual(record["amountDue"], 1000)
 		self.assertEqual(len(record["attendance"]), 3)
 
 	def test_add_attendance_day_links_back_to_an_unloading_voucher(self):
 		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=500)
-		record = labour_api.add_attendance_day(
-			record["id"], date="2026-09-01", present=True, work_done="Unloading", linked_unloading_voucher="UNL-2026-0001"
+		record = add_day(
+			record["id"], "2026-09-01", present=True, work_done="Unloading", linked_unloading_voucher="UNL-2026-0001"
 		)
 		self.assertEqual(record["attendance"][0]["linkedUnloadingVoucher"], "UNL-2026-0001")
 
 	def test_a_night_shift_on_the_same_date_is_a_second_payment(self):
 		record = labour_api.create_labour_record(labourer_name="Double Shift Labourer", daily_rate=600)
-		labour_api.add_attendance_day(record["id"], date="2026-09-01", shift="Day")
+		add_day(record["id"], "2026-09-01", shift="Day")
 
-		record = labour_api.add_attendance_day(record["id"], date="2026-09-01", shift="Night")
+		record = add_day(record["id"], "2026-09-01", shift="Night")
 
 		self.assertEqual(record["amountDue"], 1200)
 		self.assertEqual([a["shift"] for a in record["attendance"]], ["Day", "Night"])
 		with self.assertRaises(frappe.ValidationError):
-			labour_api.add_attendance_day(record["id"], date="2026-09-02", shift="Evening")
+			add_day(record["id"], "2026-09-02", shift="Evening")
 
 	def test_the_same_date_cannot_be_recorded_twice(self):
 		record = labour_api.create_labour_record(labourer_name="Duplicate Day Labourer", daily_rate=600)
-		labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
+		add_day(record["id"], "2026-09-01", present=True)
 
 		with self.assertRaises(frappe.DuplicateEntryError):
-			labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
+			add_day(record["id"], "2026-09-01", present=True)
 
 		self.assertEqual(labour_api.get_labour_record(record["id"])["amountDue"], 600)
 
 	def test_record_payment_transitions_pending_to_partially_paid_to_paid(self):
 		record = labour_api.create_labour_record(labourer_name="Suresh Bhai", daily_rate=500)
-		record = labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
-		record = labour_api.add_attendance_day(record["id"], date="2026-09-02", present=True)
+		record = add_day(record["id"], "2026-09-01", present=True)
+		record = add_day(record["id"], "2026-09-02", present=True)
 		self.assertEqual(record["amountDue"], 1000)
 
 		partially = labour_api.record_payment(record["id"], amount_paid=400, payment_mode="Cash")
@@ -88,7 +99,7 @@ class TestLabourApi(FrappeTestCase):
 
 	def test_record_payment_never_posts_when_setting_unchecked(self):
 		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=500)
-		labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
+		add_day(record["id"], "2026-09-01", present=True)
 		paid = labour_api.record_payment(record["id"], amount_paid=500, payment_mode="Cash")
 		self.assertIsNone(paid["paymentEntry"])
 
@@ -105,7 +116,7 @@ class TestLabourApi(FrappeTestCase):
 		frappe.db.set_single_value("DMS Accounting Settings", "unloading_expense_account", expense_account)
 
 		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=500)
-		labour_api.add_attendance_day(record["id"], date="2026-09-01", present=True)
+		add_day(record["id"], "2026-09-01", present=True)
 		paid = labour_api.record_payment(record["id"], amount_paid=500, payment_mode="Cash")
 
 		self.assertIsNotNone(paid["paymentEntry"])
@@ -128,3 +139,42 @@ class TestLabourApi(FrappeTestCase):
 
 		pending = labour_api.list_labour_records(status="Pending")
 		self.assertGreaterEqual(pending["total"], 2)
+
+	def test_attendance_can_only_be_marked_for_today(self):
+		record = labour_api.create_labour_record(labourer_name="Today Only Labourer", daily_rate=500)
+
+		for other_day in (add_days(today(), -1), add_days(today(), 1)):
+			with self.assertRaises(frappe.ValidationError):
+				labour_api.add_attendance_day(record["id"], date=other_day, present=True)
+
+		record = labour_api.add_attendance_day(record["id"], date=today(), present=True)
+		self.assertEqual(record["amountDue"], 500)
+
+	def test_a_desk_save_follows_the_same_rule(self):
+		"""ERP Desk saves the document directly, so the rule is on the document, not only the API."""
+		record = labour_api.create_labour_record(labourer_name="Desk Labourer", daily_rate=500)
+
+		doc = frappe.get_doc("Labour Attendance And Payment", record["id"])
+		doc.append("attendance", {"date": add_days(today(), -3), "shift": "Day", "present": 1})
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+
+		doc = frappe.get_doc("Labour Attendance And Payment", record["id"])
+		doc.append("attendance", {"date": today(), "shift": "Day", "present": 1})
+		doc.append("attendance", {"date": today(), "shift": "Day", "present": 1})
+		with self.assertRaises(frappe.DuplicateEntryError):
+			doc.save()
+
+		doc = frappe.get_doc("Labour Attendance And Payment", record["id"])
+		doc.append("attendance", {"date": today(), "shift": "Day", "present": 1})
+		doc.append("attendance", {"date": today(), "shift": "Night", "present": 1})
+		doc.save()
+		self.assertEqual(len(doc.attendance), 2)
+
+	def test_old_days_on_a_record_never_block_a_payment(self):
+		record = labour_api.create_labour_record(labourer_name="History Labourer", daily_rate=500)
+		add_day(record["id"], "2026-09-01", present=True)
+
+		record = labour_api.record_payment(record["id"], amount_paid=500, payment_mode="Cash")
+
+		self.assertEqual(record["status"], "Paid")

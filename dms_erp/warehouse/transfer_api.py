@@ -17,10 +17,10 @@ from dms_erp.catalog.utils import (
 from dms_erp.pagination import clamp, date_range_filter
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
 from dms_erp.warehouse.utils import (
-	bay_occupancy,
 	default_company,
 	get_bay,
 	list_stock_lots,
+	validate_allocation,
 )
 
 
@@ -149,6 +149,8 @@ def transfer_stock(
 
 	source_bay = get_bay(from_bay)
 	dest_bay = get_bay(to_bay)
+	if source_bay.name == dest_bay.name:
+		frappe.throw(_("Pick a different bay to move the stock to."), frappe.ValidationError)
 
 	available = sum(
 		l["boxes"] for l in list_stock_lots(bay=source_bay.name, item=item) if l["batchNumber"] == batch_no
@@ -156,9 +158,13 @@ def transfer_stock(
 	if float(qty) > available:
 		frappe.throw(_("Only {0} of this batch in {1}.").format(qty_text(item, available), source_bay.custom_bay_code), frappe.ValidationError)
 
-	free = bay_occupancy(dest_bay)["free"]
-	if float(qty) > free:
-		frappe.throw(_("{0} has only {1} boxes of free capacity.").format(dest_bay.custom_bay_code, free), frappe.ValidationError)
+	# A transfer follows the same bay rules as a receipt (strict categories, size list, slots, wall and floor
+	# capacity), so it asks the same validator rather than keeping its own free-space figure: the old
+	# capacity-minus-boxes figure let a transfer mix another batch into a part-filled slot or wall strip.
+	category = frappe.db.get_value("Item", item, "item_group")
+	errors = [i["message"] for i in validate_allocation(dest_bay.custom_bay_code, float(qty), category, item, batch_no) if i["level"] == "error"]
+	if errors:
+		frappe.throw(errors[0], frappe.ValidationError)
 
 	entry = frappe.get_doc(
 		{

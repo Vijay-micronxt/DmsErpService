@@ -16,8 +16,11 @@ class BayConfiguration(Document):
 				frappe.throw(_("A wall configuration needs the number of boxes one wall bay holds."))
 			if not (self.series or "").strip():
 				frappe.throw(_("A wall configuration needs the bay series that have a wall bay, for example A, B."))
-		if self.applies_to == "floor" and ((self.floor_max_pile_mm or 0) < 0 or (self.floor_stack_boxes or 0) < 0):
-			frappe.throw(_("The highest pile and the most boxes in a stack cannot be negative."))
+		if self.applies_to == "floor":
+			if (self.floor_max_pile_mm or 0) < 0 or (self.floor_stack_boxes or 0) < 0 or (self.interlock_below_mm or 0) < 0:
+				frappe.throw(_("The highest pile, the most boxes in a stack and the interlock size cannot be negative."))
+			if not self.floor_method:
+				frappe.throw(_("A floor configuration is either Interlocked or Flat. Pick the Stacking Method."))
 		seen = set()
 		for row in self.sizes or []:
 			if (row.width_mm or 0) <= 0 or (row.height_mm or 0) <= 0:

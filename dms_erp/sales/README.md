@@ -257,12 +257,18 @@ Pick Tasks; everyone reads.
   ISS-2026-00635) — daily job over open Sales Orders (not Dispatched/Delivered/
   Cancelled), counted from the order date: one reminder at `DMS Sales Settings.
   reservation_reminder_day` (7) to the dealer's salesperson (Management if none),
-  then an actual auto-cancel once older than `reservation_max_days` (14) — the
-  client's final call reversed ISS-2026-00635's original "flag only, never
-  auto-cancel" rule outright. Both dates are stored on the order and never
+  then — per `reservation_expiry_action` — an actual auto-cancel (default) or a
+  flag for review once older than `reservation_max_days` (14). The client went
+  both ways (ISS-2026-00635 flag only, ISS-2026-00711 auto-cancel), so it is a
+  setting; a flagged order stays open and is not re-flagged. Both dates are stored on the order and never
   cleared, so each happens once; `order_api` returns the state as `reservation`
   (dealer-facing responses strip it entirely — see `dealer_portal_api.
-  _INTERNAL_ORDER_KEYS`).
+  _INTERNAL_ORDER_KEYS`). Dealers get `hold` instead (`reservation.dealer_hold`):
+  the shorter hold the client wants them nudged with (`dealer_hold_days`, 3),
+  with a reminder flag once `dealer_hold_reminder_days` (1) are left. It is
+  display only — nothing cancels on the dealer's number — and it's capped at the
+  real window. Desk's Sales Order shows the staff timeline as a banner
+  (`get_reservation_banner`).
 - **Real stock reservation** (`warehouse.utils.available_to_promise`, BRD C.3.1)
   — "stock is reserved on confirmation" had never actually been true: confirming
   an order never reduced what another dealer saw as available, so two dealers

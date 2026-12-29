@@ -24,7 +24,10 @@ app_include_js = [
 	"/assets/dms_erp/js/dms_documents.js",
 	"/assets/dms_erp/js/dms_dealer_po.js",
 ]
-doctype_list_js = {"Sales Order": "public/js/dms_order_list.js"}
+doctype_list_js = {
+	"Sales Order": "public/js/dms_order_list.js",
+	"Sample Display Reconciliation": "public/js/dms_reconcile_samples.js",
+}
 doctype_js = {
 	"Warehouse": "public/js/dms_warehouse_form.js",
 	"Quotation": ["public/js/dms_quotation_actions.js", "public/js/dms_discounts.js", "public/js/dms_dealer_price_list.js"],
@@ -34,6 +37,7 @@ doctype_js = {
 	"Purchase Receipt": "public/js/dms_zero_rate.js",
 	"Item Price Proposal": "public/js/dms_status_actions.js",
 	"Sample Request": "public/js/dms_status_actions.js",
+	"Customer": "public/js/dms_reconcile_samples.js",
 	"Display Placement Slip": "public/js/dms_status_actions.js",
 	"Unloading Charge": "public/js/dms_status_actions.js",
 	"Insurance Claim": "public/js/dms_status_actions.js",

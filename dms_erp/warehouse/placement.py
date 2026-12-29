@@ -88,42 +88,87 @@ def _stands_here(config: dict | None, dims: tuple[float, float]) -> bool:
 	return any(_size_key(w, h) == _size_key(*dims) for w, h in config["sizes"])
 
 
-def plan(dims: tuple[float, float] | None, qty: float, config: dict | None = None, settings: dict | None = None) -> dict | None:
-	"""{method, stacks, text} for `qty` boxes of a `dims` tile in a bay with this configuration, or None
-	when the tile has no size or the rules don't cover its height."""
+def floor_settings(settings: dict, config: dict) -> dict:
+	"""The site figures with a floor bay's own rows laid over them. A floor bay has an Interlocked row and a
+	Flat row (config["floor_rows"]); each overrides only what it sets, and a row with no method (an older one)
+	speaks for both. What a row leaves empty keeps the DMS Warehouse Settings figure."""
+	out = dict(settings)
+	for row in config.get("floor_rows") or [config]:
+		method = row.get("floor_method")
+		boxes = row.get("floor_stack_boxes")
+		limits = parse_exceptions(row.get("floor_size_limits"))
+		if method in (None, "", "Interlocked"):
+			if row.get("floor_max_pile_mm"):
+				out["interlock_max_height_mm"] = row["floor_max_pile_mm"]
+			if boxes:
+				out["interlock_stack_boxes"] = boxes
+			if method == "Interlocked":
+				if row.get("interlock_below_mm"):
+					out["interlock_below_mm"] = row["interlock_below_mm"]
+				if limits:
+					out["interlock_per_tier"] = limits
+		if method in (None, "", "Flat"):
+			if boxes:
+				out["flat_stack_boxes"] = boxes
+			if method == "Flat" and limits:
+				out["flat_exceptions"] = limits
+	return out
+
+
+def stack_limit(
+	dims: tuple[float, float] | None,
+	config: dict | None = None,
+	settings: dict | None = None,
+	box_thickness_mm: float | None = None,
+) -> tuple[str, int, int | None] | None:
+	"""(method, most boxes in a stack, boxes in one tier) for a tile of these sizes in a bay with this
+	configuration, or None when the tile has no size or the rules don't cover its height. Shared by plan()
+	(how a lot is split) and a floor bay's capacity (how many stacks of that many it holds).
+
+	An interlocked tier is a full layer: one group of boxes on edge side by side across the tile's long side, so
+	it holds long side / box thickness boxes (the next tier is turned a right angle). With no box thickness known
+	there is no derived figure; a count the warehouse entered for the size always wins."""
 	if not dims:
 		return None
 	settings = settings or placement_settings()
-	if config and config.get("applies_to") == "floor":
-		# A floor row's own pile height and boxes a stack replace the site-wide figures for the bays it is on.
-		settings = {
-			**settings,
-			**({"interlock_max_height_mm": config["floor_max_pile_mm"]} if config.get("floor_max_pile_mm") else {}),
-			**(
-				{"interlock_stack_boxes": config["floor_stack_boxes"], "flat_stack_boxes": config["floor_stack_boxes"]}
-				if config.get("floor_stack_boxes")
-				else {}
-			),
-		}
+	if config and (config.get("applies_to") == "floor" or config.get("floor_rows")):
+		settings = floor_settings(settings, config)
 	height = max(dims)
 	per_tier = None
 	cap = settings["flat_exceptions"].get(_size_key(*dims))
 	if cap:
-		method = FLAT
-	elif _stands_here(config, dims) or height >= settings["stand_from_mm"]:
-		method = STAND
-	elif height < settings["interlock_below_mm"]:
-		method, cap = INTERLOCK, int(settings["interlock_stack_boxes"])
+		return FLAT, int(cap), None
+	if _stands_here(config, dims) or height >= settings["stand_from_mm"]:
+		return STAND, 0, None
+	if height < settings["interlock_below_mm"]:
+		cap = int(settings["interlock_stack_boxes"])
 		per_tier = settings["interlock_per_tier"].get(_size_key(*dims))
+		if not per_tier and box_thickness_mm:
+			per_tier = int(max(dims) // box_thickness_mm) or None
 		if per_tier:
 			# On edge, a tier stands as high as the tile's short side.
 			tiers = int(flt(settings["interlock_max_height_mm"]) // min(dims))
 			if tiers:
 				cap = min(cap, tiers * per_tier)
-	elif height <= FOUR_FT_MM:
-		method, cap = FLAT, int(settings["flat_stack_boxes"])
-	else:
+		return INTERLOCK, cap, per_tier
+	if height <= FOUR_FT_MM:
+		return FLAT, int(settings["flat_stack_boxes"]), None
+	return None
+
+
+def plan(
+	dims: tuple[float, float] | None,
+	qty: float,
+	config: dict | None = None,
+	settings: dict | None = None,
+	box_thickness_mm: float | None = None,
+) -> dict | None:
+	"""{method, stacks, text} for `qty` boxes of a `dims` tile in a bay with this configuration, or None
+	when the tile has no size or the rules don't cover its height."""
+	limit = stack_limit(dims, config, settings, box_thickness_mm)
+	if not limit:
 		return None
+	method, cap, per_tier = limit
 
 	if method == STAND:
 		return {"method": STAND, "stacks": [], "text": "Stand"}

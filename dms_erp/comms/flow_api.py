@@ -316,21 +316,25 @@ def _alt_item_suggestion(dealer: str, item: dict) -> str | None:
 	check fails, same "don't guess, say nothing" convention as elsewhere in this
 	module.
 
-	When there's no staff-curated link at all, falls back to catalog.api.
-	_suggest_similar_items (comms' "smarter alternative suggestions" backlog item)
-	-- gated behind its own WhatsApp Settings toggle (off by default: a site that
-	hasn't opted in keeps today's "only ever the one configured link" behavior
-	exactly, no extra query even run). A staff-curated link, when one exists,
-	always wins over an attribute-matched guess -- this never second-guesses a
-	human's own explicit choice."""
-	alt_id = item.get("altItemId")
-	if alt_id:
+	When no mapped alternative is usable (none configured, or none visible to this
+	dealer with stock), falls back to catalog.api._suggest_similar_items (comms'
+	"smarter alternative suggestions" backlog item) -- gated behind its own WhatsApp
+	Settings toggle (off by default: a site that hasn't opted in keeps the "only ever
+	the configured links" behavior exactly, no extra query even run). A staff-curated
+	link that works always wins over an attribute-matched guess -- this never
+	second-guesses a human's own explicit choice."""
+	# An item can have several mapped alternatives (altItemIds, in the order staff added them); the
+	# first one this dealer can see and that has stock is the one worth mentioning.
+	alt_ids = item.get("altItemIds") or ([item["altItemId"]] if item.get("altItemId") else [])
+	if alt_ids:
 		from dms_erp.catalog.dealer_catalog_api import catalog_for
 		from dms_erp.warehouse.utils import total_stock_for_item
 
-		if alt_id in catalog_for(dealer) and total_stock_for_item(alt_id) > 0:
-			alt_name = frappe.db.get_value("Item", alt_id, "item_name")
-			return f"{alt_name} ({alt_id})"
+		visible = catalog_for(dealer)
+		for alt_id in alt_ids:
+			if alt_id in visible and total_stock_for_item(alt_id) > 0:
+				alt_name = frappe.db.get_value("Item", alt_id, "item_name")
+				return f"{alt_name} ({alt_id})"
 
 	from dms_erp.comms.api import (
 		_smart_alt_min_matches,

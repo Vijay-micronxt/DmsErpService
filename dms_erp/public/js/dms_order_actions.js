@@ -59,9 +59,32 @@
 		if (transport) load_vehicles();
 	}
 
+	// How long the order still holds stock, as the staff app shows it. The window and the reminder day are
+	// DMS Sales Settings, so the banner reads them from the server rather than knowing any number itself.
+	async function show_reservation(frm) {
+		const { message: r } = await frappe.call({
+			method: "dms_erp.sales.reservation.get_reservation_banner",
+			args: { order: frm.doc.name },
+		});
+		if (!r) return;
+		const left = r.daysLeft >= 0
+			? __("{0} day(s) left", [r.daysLeft])
+			: __("{0} day(s) over", [-r.daysLeft]);
+		let text = __("Stock is held until {0} ({1}).", [frappe.datetime.str_to_user(r.reservedUntil), left]);
+		if (r.state === "Flagged for Review") {
+			text += " " + __("It is past its window: dispatch it, or cancel it to release the stock.");
+		} else if (r.state === "Reminder Sent") {
+			text += " " + (r.expiryAction === "Flag for Review"
+				? __("Reminder sent {0}. It is flagged for review if not dispatched in time.", [frappe.datetime.str_to_user(r.reminderSentOn)])
+				: __("Reminder sent {0}. It is cancelled automatically if not dispatched in time.", [frappe.datetime.str_to_user(r.reminderSentOn)]));
+		}
+		frm.dashboard.set_headline_alert(text, r.state !== "Active" || r.daysLeft <= 0 ? "orange" : "blue");
+	}
+
 	frappe.ui.form.on("Sales Order", {
 		refresh(frm) {
 			if (frm.doc.docstatus !== 1) return;
+			show_reservation(frm);
 			const stage = frm.doc.custom_fulfillment_stage;
 			const next = NEXT[stage];
 

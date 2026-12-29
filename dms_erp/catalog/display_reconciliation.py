@@ -13,7 +13,7 @@ the same series that the dealer is not already showing. A mapped alternative ite
 import frappe
 from frappe.utils import add_days, date_diff, getdate, today
 
-from dms_erp.catalog.api import _get_alt_item
+from dms_erp.catalog.api import _get_alt_items
 from dms_erp.catalog.display_monitoring import _answered
 from dms_erp.catalog.sample_api import _assert_can_manage_display
 from dms_erp.catalog.utils import is_reorderable
@@ -153,10 +153,10 @@ def suggestions_for(item: str, dealer: str) -> list[dict]:
 	)
 
 	out, seen = [], set()
-	mapped = _get_alt_item(item)
-	if mapped and mapped not in showing and is_reorderable(frappe.db.get_value("Item", mapped, "custom_discontinuation_status") or "Active"):
-		out.append({"item": mapped, "itemName": frappe.db.get_value("Item", mapped, "item_name"), "mapped": True, "newer": False})
-		seen.add(mapped)
+	for mapped in _get_alt_items(item):
+		if mapped not in showing and is_reorderable(frappe.db.get_value("Item", mapped, "custom_discontinuation_status") or "Active"):
+			out.append({"item": mapped, "itemName": frappe.db.get_value("Item", mapped, "item_name"), "mapped": True, "newer": False})
+			seen.add(mapped)
 	for c in candidates:
 		if c.name in seen or c.name in showing or not is_reorderable(c.custom_discontinuation_status or "Active"):
 			continue
@@ -164,8 +164,9 @@ def suggestions_for(item: str, dealer: str) -> list[dict]:
 		seen.add(c.name)
 		if len(out) >= PUT_UP_SUGGESTIONS:
 			break
-	# newer designs ahead of older ones; the mapped alternative stays first
-	return sorted(out, key=lambda s: (not s["mapped"], not s["newer"]))[:PUT_UP_SUGGESTIONS]
+	# newer designs ahead of older ones; the mapped alternatives stay first and are never cut by the limit
+	mapped_count = sum(1 for s in out if s["mapped"])
+	return sorted(out, key=lambda s: (not s["mapped"], not s["newer"]))[: max(PUT_UP_SUGGESTIONS, mapped_count)]
 
 
 def _latest_reconciliation(slip: str) -> dict | None:

@@ -64,6 +64,7 @@ SAMPLE_DISPLAY_ROLES = {"DMS Sales", "DMS Warehouse", "DMS Management", "System 
 # live list (catalog.display_monitoring.reminder_months).
 REMINDER_INTERVALS_MONTHS = (3, 6, 12)
 
+RECONCILIATION_ACTIONS = ("Keep", "Put-up Replacement", "Pullback")
 # BRD Figure 12: a dealer's reconciliation reply drives the follow-up action.
 # "Still Displayed" alone doesn't distinguish "selling well" from "slow-moving" --
 # staff can override `action` explicitly on record_reconciliation when they know
@@ -232,17 +233,41 @@ def create_sample_request(item: str, dealer: str, qty: float = 1):
 
 
 @frappe.whitelist(methods=["GET"])
-def list_sample_requests(status: str | None = None, dealer: str | None = None, limit: int = 20, offset: int = 0):
+def list_sample_requests(
+	status: str | None = None,
+	dealer: str | None = None,
+	item: str | None = None,
+	from_date: str | None = None,
+	to_date: str | None = None,
+	limit: int = 20,
+	offset: int = 0,
+):
+	"""`from_date`/`to_date` bound the request date, inclusive. They are applied here, not on the page already
+	loaded, because the list is paged and a filter over one page would miss requests on the next."""
 	limit, offset = clamp(limit, offset)
 	filters = {}
 	if status:
 		filters["approval_status"] = status
 	if dealer:
 		filters["dealer"] = dealer
+	if item:
+		filters["item"] = item
+	if from_date and to_date:
+		filters["request_date"] = ["between", [from_date, to_date]]
+	elif from_date:
+		filters["request_date"] = [">=", from_date]
+	elif to_date:
+		filters["request_date"] = ["<=", to_date]
 
 	total = frappe.db.count("Sample Request", filters=filters)
 	names = frappe.get_all(
-		"Sample Request", filters=filters, pluck="name", order_by="request_date desc", limit_start=offset, limit_page_length=limit
+		"Sample Request",
+		filters=filters,
+		pluck="name",
+		# creation breaks the tie within a day, so the items of one visit stay next to each other across pages
+		order_by="request_date desc, creation desc",
+		limit_start=offset,
+		limit_page_length=limit,
 	)
 	return {
 		"items": [_serialize_request(frappe.get_doc("Sample Request", name)) for name in names],
@@ -272,6 +297,39 @@ def approve_sample_request(request: str, approve: bool, batch: str | None = None
 	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 	return _serialize_request(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def cancel_sample_request(request: str):
+	"""Withdraws an Approved request that was never issued. Only Approved: a Pending one is Rejected
+	instead, and an Issued one has a stock entry, a QR, a placement slip and a catalog entry behind
+	it that a status flip would leave dangling, so it goes through pull-back, not here."""
+	_assert_can_approve_samples()
+
+	doc = frappe.get_doc("Sample Request", request)
+	if doc.approval_status != "Approved":
+		frappe.throw(_("Only an Approved request that has not been issued can be cancelled."), frappe.ValidationError)
+
+	doc.approval_status = "Cancelled"
+	doc.flags.dms_action = True
+	doc.save(ignore_permissions=True)
+	return _serialize_request(doc)
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_sample_request(request: str):
+	"""Deletes a Cancelled request. Cancel comes first on purpose, so an approved request is never
+	removed in one click; the document's own on_trash enforces the same rule for Desk deletes."""
+	_assert_can_approve_samples()
+
+	status = frappe.db.get_value("Sample Request", request, "approval_status")
+	if status is None:
+		frappe.throw(_("No sample request {0}.").format(request), frappe.DoesNotExistError)
+	if status != "Cancelled":
+		frappe.throw(_("Cancel the request before deleting it."), frappe.ValidationError)
+
+	frappe.delete_doc("Sample Request", request, ignore_permissions=True)
+	return {"success": True}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -432,15 +490,20 @@ def issue_samples_bulk(requests: list[str], bay: str, batch_no: str | None = Non
 	return {"items": [issue_sample(name, bay, batch_no) for name in requests]}
 
 
+# The page is the label and has no margin of its own: a page margin inside a 2x1in page left the 2x1in
+# sticker taller than the printable area, so the browser spilled it onto a second sheet (reported).
+# A name is clamped to a few lines because tile names run to 80 characters and must not push the label over.
 _SAMPLE_STICKER_CSS = """
-	@page { size: 2in 1in; margin: 0.06in; }
+	@page { size: 2in 1in; margin: 0; }
 	* { box-sizing: border-box; }
-	body { margin: 0; font-family: -apple-system, Helvetica, Arial, sans-serif; }
-	.sticker { width: 2in; height: 1in; padding: 0.08in; display: flex; gap: 0.08in; align-items: center; }
-	.sticker .qr { width: 0.82in; height: 0.82in; flex-shrink: 0; }
-	.sticker .info { font-size: 8pt; line-height: 1.3; overflow: hidden; }
-	.sticker .info .code { font-size: 10pt; font-weight: 700; }
+	html, body { margin: 0; width: 2in; height: 1in; overflow: hidden; font-family: -apple-system, Helvetica, Arial, sans-serif; }
+	.sticker { width: 2in; height: 1in; padding: 0.06in; display: flex; gap: 0.06in; align-items: center; break-inside: avoid; page-break-inside: avoid; }
+	.sticker .qr { width: 0.8in; height: 0.8in; flex-shrink: 0; image-rendering: pixelated; }
+	.sticker .info { min-width: 0; flex: 1; font-size: 6.5pt; line-height: 1.2; overflow: hidden; }
+	.sticker .info .code { font-size: 7pt; font-weight: 700; word-break: break-word; }
+	.sticker .info .name, .sticker .info .row { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; word-break: break-word; }
 	.sticker .info .name { font-weight: 600; }
+	.sticker .info .row { -webkit-line-clamp: 2; margin-top: 0.03in; }
 """
 
 
@@ -477,11 +540,14 @@ def render_sample_sticker_html(request: str) -> str:
 	Print Format; this API-only app never redirects into /app), opened in a new
 	tab and handed to the browser's own Print / Save-as-PDF."""
 	data = get_sample_sticker_data(request)
+	# Most items are named the same as their code; printing both just doubled the text on a 2in label.
+	name = data.get("itemName") or ""
+	name_line = f"""<div class="name">{_esc(name)}</div>""" if name and name != data["itemCode"] else ""
 	card = f"""<div class="sticker">
 	<img class="qr" src="{data['qrCode']}" alt="QR">
 	<div class="info">
 		<div class="code">{_esc(data['itemCode'])}</div>
-		<div class="name">{_esc(data.get('itemName') or '')}</div>
+		{name_line}
 		<div class="row">{_esc(data.get('dealerName') or '')}</div>
 	</div>
 </div>"""
@@ -582,6 +648,82 @@ def record_reconciliation(
 ):
 	_assert_can_manage_display()
 	return _record_reconciliation(placement_slip, response, responded_via, responded_by, action, remarks)
+
+
+@frappe.whitelist(methods=["GET"])
+def list_dealer_displays(dealer: str):
+	"""Every sample this dealer has on display now, with the latest answer on record for each: what the
+	"reconcile this dealer" screen shows, so a visit or a call is one pass over the dealer rather than
+	one slip at a time."""
+	_assert_can_manage_display()
+	slips = frappe.get_all(
+		"Display Placement Slip",
+		filters={"dealer": dealer, "status": "Active"},
+		fields=["name", "item", "display_qty", "placement_date"],
+		order_by="placement_date asc, name asc",
+	)
+	if not slips:
+		return []
+	names = {r.name: r.item_name for r in frappe.get_all("Item", filters={"name": ["in", [s.item for s in slips]]}, fields=["name", "item_name"])}
+	latest: dict[str, dict] = {}
+	for row in frappe.get_all(
+		"Sample Display Reconciliation",
+		filters={"placement_slip": ["in", [s.name for s in slips]]},
+		fields=["placement_slip", "response", "recon_date"],
+		order_by="recon_date desc, creation desc",
+	):
+		latest.setdefault(row.placement_slip, row)
+	return [
+		{
+			"placement": s.name,
+			"item": s.item,
+			"itemName": names.get(s.item) or s.item,
+			"displayQty": s.display_qty,
+			"placementDate": s.placement_date,
+			"lastResponse": latest[s.name].response if s.name in latest else None,
+			"lastResponseDate": latest[s.name].recon_date if s.name in latest else None,
+		}
+		for s in slips
+	]
+
+
+@frappe.whitelist(methods=["POST"])
+def record_reconciliations_bulk(dealer: str, entries: list | str):
+	"""One dealer's displays answered in a single save. `entries` is `[{placementSlip, response, action?, remarks?}]`.
+	Each entry still becomes its own Sample Display Reconciliation, so every sample keeps its own history.
+
+	All entries are checked before any is written, so one mistaken row (a slip of another dealer, one
+	already pulled back, a repeated slip) leaves the whole batch unsaved rather than half recorded."""
+	_assert_can_manage_display()
+
+	entries = frappe.parse_json(entries) if isinstance(entries, str) else entries
+	if not entries:
+		frappe.throw(_("Choose at least one display to record."), frappe.ValidationError)
+
+	seen = set()
+	for entry in entries:
+		slip = entry.get("placementSlip")
+		if slip in seen:
+			frappe.throw(_("{0} appears twice.").format(slip), frappe.ValidationError)
+		seen.add(slip)
+		if entry.get("response") not in RESPONSE_DEFAULT_ACTION:
+			frappe.throw(_("Invalid response: {0}").format(entry.get("response")), frappe.ValidationError)
+		if entry.get("action") and entry["action"] not in RECONCILIATION_ACTIONS:
+			frappe.throw(_("Invalid action: {0}").format(entry["action"]), frappe.ValidationError)
+		row = frappe.db.get_value("Display Placement Slip", slip, ["dealer", "status"], as_dict=True)
+		if not row or row.dealer != dealer:
+			frappe.throw(_("{0} is not one of this dealer's displays.").format(slip), frappe.ValidationError)
+		if row.status != "Active":
+			frappe.throw(_("{0} is no longer on display.").format(slip), frappe.ValidationError)
+
+	return {
+		"items": [
+			_record_reconciliation(
+				entry["placementSlip"], entry["response"], "Staff", None, entry.get("action") or None, entry.get("remarks")
+			)
+			for entry in entries
+		]
+	}
 
 
 def _record_reconciliation(

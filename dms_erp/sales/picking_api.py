@@ -14,6 +14,7 @@ moment that movement is real).
 
 import frappe
 from frappe import _
+from frappe.utils import flt
 
 from dms_erp.pagination import clamp
 from dms_erp.warehouse.utils import available_for_item, suggest_bays
@@ -38,6 +39,10 @@ def _serialize(doc) -> dict:
 		"suggestedBayId": doc.suggested_bay,
 		"picker": doc.picker,
 		"status": doc.status,
+		# Whether the box was scanned when the pick was confirmed -- the server cannot see a scan
+		# itself, so this is the floor screen's own word for it, kept so a hand-confirmed pick is
+		# visible afterwards instead of looking the same as a scanned one.
+		"scanned": bool(doc.get("confirmed_by_scan")),
 		# When it last changed: for a Picked task that is when it was picked (nothing edits it afterwards).
 		"updatedAt": str(doc.modified),
 	}
@@ -145,5 +150,32 @@ def patch_task(task: str, patch: dict | str):
 		fieldname = field_map.get(key)
 		if fieldname:
 			doc.set(fieldname, value)
+	if patch.get("status") == "Picked":
+		doc.confirmed_by_scan = 1 if patch.get("scanned") else 0
+	_assert_allocation_is_sane(doc)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
+
+
+def _assert_allocation_is_sane(doc) -> None:
+	"""The rules the picking screen used to enforce on its own (a disabled button), checked
+	here on the final state of the task so no other caller -- the Desk button, a script, a
+	stale tab -- can get around them.
+
+	Picked without anything allocated is the case that mattered: dispatch only checks that a
+	task is Picked, so a task ticked off with nothing behind it let the order through as if
+	the boxes had been pulled. Over-allocating is refused for the same reason -- more than
+	the order asked for is never a real pick."""
+	allocated = flt(doc.allocated_qty)
+	if allocated < 0:
+		frappe.throw(_("Allocated quantity cannot be negative."), frappe.ValidationError)
+	if allocated > flt(doc.qty):
+		frappe.throw(
+			_("Cannot allocate {0} boxes of {1}: the order only asks for {2}.").format(allocated, doc.item, doc.qty),
+			frappe.ValidationError,
+		)
+	if doc.status == "Picked" and allocated <= 0:
+		frappe.throw(
+			_("Allocate stock for {0} before marking it picked -- nothing is allocated yet.").format(doc.item),
+			frappe.ValidationError,
+		)
