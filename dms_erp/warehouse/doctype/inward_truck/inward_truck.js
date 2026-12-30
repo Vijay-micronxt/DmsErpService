@@ -20,6 +20,14 @@ frappe.ui.form.on("Inward Truck", {
 	refresh(frm) {
 		if (frm.is_new()) return;
 		const wh = dms_erp.warehouse;
+		const missing_batch = (frm.doc.items || []).filter((i) => !i.batch_no).length;
+		if (frm.doc.allocation_slip) {
+			frm.set_intro(__("This load is received. Open the Bay Allocation to see where each lot goes and to confirm the put-away."), "green");
+		} else if (missing_batch) {
+			frm.set_intro(__("Next: set the batch for {0} item(s) (Set Batch), then press Receive into Bays.", [missing_batch]), "orange");
+		} else {
+			frm.set_intro(__("Next: press Receive into Bays. The system suggests a bay for each lot by tile size and free space, and checks every bay before it receives."), "blue");
+		}
 		if (frm.doc.allocation_slip) {
 			frm.set_df_property("items", "read_only", 1);
 			frm.add_custom_button(__("Open Bay Allocation"), () => frappe.set_route("Form", "Bay Allocation", frm.doc.allocation_slip));

@@ -12,10 +12,11 @@ work was consignment-related").
 
 GL posting on `record_payment` is optional and config-gated, same pattern as
 claims_api.py and unloading_api.py. `record_payment` can be called more than once
-(partial payments accumulate into `amount_paid`); `payment_entry` holds only the
-most recent posting's reference, same single-voucher simplification Unloading
-Charge already makes — a full payment history table is a bigger ask than this
-gap item scopes to.
+(partial payments accumulate into `amount_paid`). Every call adds a line to the
+`payments` table (amount, date, mode, reference, who, and the Payment Entry it posted),
+so each part-payment's entry stays listed; `payment_entry` still holds the latest one,
+for callers that read a single value. A line is added even while posting is switched off
+(its Payment Entry is then blank), so the amounts paid are on the record either way.
 """
 
 import frappe
@@ -69,6 +70,17 @@ def _serialize(doc) -> dict:
 		"paidBy": doc.paid_by,
 		"paidAt": doc.paid_at,
 		"paymentEntry": doc.payment_entry,
+		"payments": [
+			{
+				"paidAt": row.paid_at,
+				"amount": row.amount,
+				"paymentMode": row.payment_mode,
+				"paymentReference": row.payment_reference,
+				"paymentEntry": row.payment_entry,
+				"paidBy": row.paid_by,
+			}
+			for row in sorted(doc.payments, key=lambda r: r.idx)
+		],
 		"remarks": doc.remarks,
 	}
 
@@ -206,9 +218,21 @@ def record_payment(record: str, amount_paid: float, payment_mode: str, payment_r
 	doc.paid_by = frappe.session.user
 	doc.paid_at = today()
 	_recompute_status(doc)
+	posted = None
 	if doc.status in ("Partially Paid", "Paid"):
 		posted = accounting.post_labour_payment(amount_paid, doc.name)
 		doc.payment_entry = posted or doc.payment_entry
+	doc.append(
+		"payments",
+		{
+			"paid_at": today(),
+			"amount": amount_paid,
+			"payment_mode": payment_mode,
+			"payment_reference": payment_reference,
+			"payment_entry": posted,
+			"paid_by": frappe.session.user,
+		},
+	)
 	doc.flags.dms_action = True
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)

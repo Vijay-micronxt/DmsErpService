@@ -635,14 +635,16 @@ def create_bay_grid(
 	zone: str,
 	length_mm: float,
 	width_mm: float,
-	height_mm: float,
-	slot_gap_mm: float,
-	back_margin_boxes: int,
-	front_margin_boxes: int,
-	top_clearance_mm: float,
+	height_mm: float | None = None,
+	slot_gap_mm: float | None = None,
+	back_margin_boxes: int | None = None,
+	front_margin_boxes: int | None = None,
+	top_clearance_mm: float | None = None,
 	categories: list[str] | str | None = None,
 	units: dict | str | None = None,
+	placement: str | None = None,
 ):
+	"""A floor or buffer bay needs only length and width; the rest may be left out."""
 	_assert_can_manage_bays()
 	categories = frappe.parse_json(categories) if isinstance(categories, str) else categories
 
@@ -667,6 +669,7 @@ def create_bay_grid(
 			top_clearance_mm=top_clearance_mm,
 			suitable_categories=categories,
 			units=units,
+			placement=placement,
 		)
 		created += 1
 	return {"created": created}

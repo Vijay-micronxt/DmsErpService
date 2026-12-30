@@ -69,8 +69,11 @@ def on_submit(doc, method=None):
 	# The inquiry should lead to the live document, not the cancelled one.
 	field = {"Quotation": "linked_quotation", "Sales Order": "linked_sales_order"}.get(doc.doctype)
 	if field and frappe.get_meta("Inquiry").has_field(field):
-		for inquiry in frappe.get_all("Inquiry", filters={field: doc.amended_from}, pluck="name"):
-			frappe.db.set_value("Inquiry", inquiry, field, doc.name)
+		for inquiry in frappe.get_all("Inquiry", filters={field: doc.amended_from}, fields=["name", "status"]):
+			frappe.db.set_value("Inquiry", inquiry.name, field, doc.name)
+			# Cancelling the order put the inquiry back to Open; its amendment is the order again.
+			if doc.doctype == "Sales Order" and inquiry.status == "Open":
+				frappe.db.set_value("Inquiry", inquiry.name, "status", "Converted to Order")
 
 	if not (doc.flags.dms_gated or doc.flags.dms_prevalidated):
 		_record(doc, "submit_amendment", f"submitted {doc.name}, an amendment of {doc.doctype} {doc.amended_from}")
@@ -99,6 +102,11 @@ def on_cancel(doc, method=None):
 		# Nothing left to pick. Picked ones stay as the record of stock someone has already moved.
 		for task in frappe.get_all("Pick Task", filters={"sales_order": doc.name, "status": ["!=", "Picked"]}, pluck="name"):
 			frappe.delete_doc("Pick Task", task, ignore_permissions=True, force=True)
+		# An amendment is the same order again, not a withdrawn request.
+		if not doc.flags.dms_amending:
+			from dms_erp.sales.order_api import reopen_inquiry_of
+
+			reopen_inquiry_of(doc.name)
 	if not (doc.flags.dms_gated or doc.flags.dms_amending):
 		_record(doc, "cancel_document", f"cancelled {doc.doctype} {doc.name}")
 

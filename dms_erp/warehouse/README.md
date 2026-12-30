@@ -222,3 +222,5 @@ are shown and edited under Bay Configuration as well as in DMS Warehouse Setting
 fields. Interlocked boxes stand on edge (from the warehouse photos, not the client's "flat"); boxes per tier
 is entered per size once counted, and only then are tiers and the 7 ft limit applied. A tile under 610 mm, which includes 600x600, is interlocked; to stack one such size flat, add it
 to the sizes list (`600x600=50`) rather than lowering the threshold, which would also flatten 300x600.
+
+- **Weight per box when receiving is a setting, off by default.** DMS Warehouse Settings > Receiving > "Require Weight Per Box When Receiving". On, `create_allocation` refuses a batch that has no weight typed, none on the Batch and no standard weight on the Item. It is off because an item with no standard weight would otherwise not be receivable until someone typed one; turn it on once the items carry weights (BRD C.1.3 says the weight is captured at inward, not that it is required).

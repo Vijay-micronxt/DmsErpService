@@ -48,6 +48,15 @@ frappe.provide("dms_erp.warehouse");
 			size: "extra-large",
 			fields: [
 				{
+					fieldtype: "HTML",
+					fieldname: "steps",
+					options: `<div class="text-muted small" style="margin-bottom:8px"><b>${__("How this works")}</b><br>
+						1. ${__("Pick the Inward Truck: its items and boxes fill in.")}<br>
+						2. ${__("Press Suggest Bays: each lot is offered the bays it fits, by tile size and free space (floor bays for short tiles, stand bays for the sizes a stand lists).")}<br>
+						3. ${__("Change a bay if you want, then press Check Bays: each row says OK, or why that bay cannot take it.")}<br>
+						4. ${__("Press Receive. Then place the boxes as shown on the Bay Allocation and confirm the put-away.")}</div>`,
+				},
+				{
 					fieldname: "inward_truck",
 					fieldtype: "Link",
 					options: "Inward Truck",
@@ -61,6 +70,9 @@ frappe.provide("dms_erp.warehouse");
 				{ fieldname: "supplier_invoice_date", fieldtype: "Date", label: __("Supplier Invoice Date") },
 				{ fieldtype: "Section Break", label: __("Items and Bays") },
 				{ fieldname: "suggest", fieldtype: "Button", label: __("Suggest Bays"), click: () => suggest() },
+				{ fieldtype: "Column Break" },
+				{ fieldname: "check_bays", fieldtype: "Button", label: __("Check Bays"), click: () => check_rows(true) },
+				{ fieldtype: "Section Break" },
 				{
 					fieldname: "rows",
 					fieldtype: "Table",
@@ -71,12 +83,13 @@ frappe.provide("dms_erp.warehouse");
 					get_data: () => rows,
 					fields: [
 						{ fieldname: "item", fieldtype: "Link", options: "Item", label: __("Item"), in_list_view: 1, reqd: 1, columns: 2 },
-						{ fieldname: "batch_no", fieldtype: "Data", label: __("Batch No"), in_list_view: 1, columns: 2 },
+						{ fieldname: "batch_no", fieldtype: "Data", label: __("Batch No"), in_list_view: 1, columns: 1 },
 						{ fieldname: "bay", fieldtype: "Link", options: "Warehouse", label: __("Bay"), in_list_view: 1, get_query: bayQuery, columns: 2 },
 						{ fieldname: "qty", fieldtype: "Float", label: __("Boxes"), in_list_view: 1, columns: 1 },
 						{ fieldname: "shortage_qty", fieldtype: "Float", label: __("Short"), in_list_view: 1, columns: 1 },
 						{ fieldname: "damaged_qty", fieldtype: "Float", label: __("Damaged"), in_list_view: 1, columns: 1 },
-						{ fieldname: "weight_per_box_kg", fieldtype: "Float", label: __("Batch kg/Box"), in_list_view: 1, columns: 1 },
+						{ fieldname: "weight_per_box_kg", fieldtype: "Float", label: __("Batch kg/Box"), columns: 1 },
+						{ fieldname: "check", fieldtype: "Data", label: __("Bay Check"), read_only: 1, in_list_view: 1, columns: 2 },
 					],
 				},
 				{
@@ -112,6 +125,43 @@ frappe.provide("dms_erp.warehouse");
 
 		const group_of = async (item) => (await frappe.db.get_value("Item", item, "item_group")).message.item_group;
 
+		// Asks the server the same question receiving will ask, so a bay that cannot take a row says so here, in
+		// words, before the user presses Receive. Returns the blocking messages (and warnings) found.
+		async function check_rows(show) {
+			const errors = [];
+			const warnings = [];
+			const placed = rows.filter((row) => row.item && row.bay && row.qty);
+			const codes = placed.length ? await wh.bay_codes(placed.map((row) => row.bay)) : {};
+			for (const row of rows) {
+				if (!(row.item && row.qty)) {
+					row.check = "";
+					continue;
+				}
+				if (!row.bay) {
+					row.check = __("Choose a bay");
+					continue;
+				}
+				const issues = await wh.read("stock_api.validate_allocation", {
+					bay: codes[row.bay],
+					qty: row.qty,
+					category: await group_of(row.item),
+					item: row.item,
+					batch: row.batch_no,
+				});
+				const bad = issues.filter((i) => i.level === "error");
+				const warn = issues.filter((i) => i.level === "warning");
+				row.check = bad.length ? `\u2716 ${bad[0].message}` : warn.length ? `\u26A0 ${warn[0].message}` : `\u2714 ${__("OK")}`;
+				bad.forEach((i) => errors.push(`${esc(row.item)} in ${esc(codes[row.bay])}: ${esc(i.message)}`));
+				warn.forEach((i) => warnings.push(`${esc(row.item)} in ${esc(codes[row.bay])}: ${esc(i.message)}`));
+			}
+			redraw();
+			if (show) {
+				if (errors.length) frappe.msgprint({ title: __("Fix these first"), message: errors.join("<br>"), indicator: "red" });
+				else frappe.show_alert({ message: warnings.length ? __("Bays are possible, with warnings (see Bay Check).") : __("Every bay can take its row."), indicator: warnings.length ? "orange" : "green" });
+			}
+			return { errors, warnings };
+		}
+
 		async function suggest() {
 			const open = rows.filter((row) => row.item && row.qty && !row.bay);
 			if (!open.length) return frappe.msgprint(__("Every row with boxes already has a bay."));
@@ -136,6 +186,7 @@ frappe.provide("dms_erp.warehouse");
 				used[fit.bay.id] = (used[fit.bay.id] || 0) + row.qty;
 			}
 			redraw();
+			await check_rows(false);
 			if (how.length) frappe.msgprint({ title: __("How to keep them"), message: how.join("<br>") });
 			if (unplaced.length) frappe.msgprint(__("No single bay has room for: {0}. Split it over two rows.", [unplaced.join(", ")]));
 		}
@@ -171,12 +222,8 @@ frappe.provide("dms_erp.warehouse");
 			const placed = filled.filter((row) => row.bay && row.qty);
 			if (!placed.length) return frappe.msgprint(__("Add at least one bay."));
 			const codes = await wh.bay_codes(placed.map((row) => row.bay));
-			const warnings = [];
-			for (const row of placed) {
-				const category = await group_of(row.item);
-				const issues = await wh.read("stock_api.validate_allocation", { bay: codes[row.bay], qty: row.qty, category, item: row.item });
-				warnings.push(...issues.filter((i) => i.level === "warning").map((i) => esc(i.message)));
-			}
+			const { errors, warnings } = await check_rows(false);
+			if (errors.length) return frappe.msgprint({ title: __("A bay cannot take its row"), message: errors.join("<br>"), indicator: "red" });
 			const send = async () => {
 				d.disable_primary_action();
 				try {
@@ -221,8 +268,8 @@ frappe.provide("dms_erp.warehouse");
 			fields: [
 				{ fieldname: "from_bay", fieldtype: "Link", options: "Warehouse", label: __("From Bay"), reqd: 1, get_query: bayQuery, onchange: () => load_lots() },
 				{ fieldname: "lot", fieldtype: "Select", label: __("Stock to Move"), reqd: 1 },
-				{ fieldname: "qty", fieldtype: "Float", label: __("Boxes"), reqd: 1 },
-				{ fieldname: "to_bay", fieldtype: "Link", options: "Warehouse", label: __("To Bay"), reqd: 1, get_query: bayQuery },
+				{ fieldname: "qty", fieldtype: "Float", label: __("Boxes"), reqd: 1, onchange: () => on_bays_changed() },
+				{ fieldname: "to_bay", fieldtype: "Link", options: "Warehouse", label: __("To Bay"), reqd: 1, get_query: bayQuery, onchange: () => on_bays_changed() },
 				{ fieldtype: "Column Break" },
 				{
 					fieldname: "transfer_type",
@@ -261,10 +308,45 @@ frappe.provide("dms_erp.warehouse");
 			},
 		});
 
+		// What kind of move it is follows from the two bays, so the user is not asked to know the names.
+		const TYPE_FOR = {
+			"main>buffer": "Main→Buffer",
+			"buffer>main": "Buffer→Main",
+			"main>damage": "Main→Damage",
+			"buffer>damage": "Main→Damage",
+			"damage>insurance_claim": "Damage→Insurance Claim",
+			"display>main": "Display→Main",
+			"main>display": "Warehouse→Dealer Display",
+		};
+		async function on_bays_changed() {
+			const from = d.get_value("from_bay");
+			const to = d.get_value("to_bay");
+			if (!from || !to) return;
+			const kinds = await Promise.all([from, to].map((n) => frappe.db.get_value("Warehouse", n, "custom_bay_type").then((r) => r.message.custom_bay_type)));
+			const type = TYPE_FOR[`${kinds[0]}>${kinds[1]}`];
+			if (type) d.set_value("transfer_type", type);
+			if (!d.get_value("reason")) d.set_value("reason", type === "Main→Damage" ? "Damage Identified" : "Reallocation");
+			const lot = chosen();
+			const qty = d.get_value("qty");
+			if (!lot || !qty) return;
+			const codes = await wh.bay_codes([to]);
+			const issues = await wh.read("stock_api.validate_allocation", {
+				bay: codes[to], qty, item: lot.itemCode, batch: lot.batchNumber,
+				category: (await frappe.db.get_value("Item", lot.itemCode, "item_group")).message.item_group,
+			});
+			const bad = issues.filter((i) => i.level === "error");
+			const warn = issues.filter((i) => i.level === "warning");
+			const text = bad.length ? `<span style="color:var(--red-500)">\u2716 ${esc(bad[0].message)}</span>`
+				: warn.length ? `<span style="color:var(--orange-500)">\u26A0 ${esc(warn[0].message)}</span>`
+				: `<span style="color:var(--green-600)">\u2714 ${__("This bay can take it.")}</span>`;
+			d.set_df_property("to_bay", "description", text);
+		}
+
 		async function load_lots() {
 			const bay = d.get_value("from_bay");
 			lots = bay ? await wh.read("stock_api.list_stock", { bay }) : [];
 			d.set_df_property("lot", "options", ["", ...lots.map(label)]);
+			d.fields_dict.lot.df.onchange = () => on_bays_changed();
 			const wanted = lots.find((l) => l.itemCode === preset.item && l.batchNumber === preset.batch_no);
 			if (wanted) d.set_value("lot", label(wanted));
 			else if (lots.length === 1) d.set_value("lot", label(lots[0]));
@@ -290,22 +372,33 @@ frappe.provide("dms_erp.warehouse");
 				{ fieldname: "count", fieldtype: "Int", label: __("Number of Bays"), reqd: 1, default: 1 },
 				{ fieldname: "bay_type", fieldtype: "Select", label: __("Bay Type"), reqd: 1, default: "main", options: ["main", "buffer", "wall", "damage", "insurance_claim", "display", "blocked"] },
 				{ fieldname: "zone", fieldtype: "Data", label: __("Zone"), reqd: 1 },
+				{
+					fieldname: "placement",
+					fieldtype: "Select",
+					label: __("Placement"),
+					options: "\nstand\nfloor",
+					depends_on: "eval:doc.bay_type=='main'",
+					description: __("Stand: boxes lean on a stand (needs a height). Floor: boxes are piled on the floor (no height). Empty: by the code's series, C and D are floor bays."),
+				},
 				{ fieldname: "categories", fieldtype: "MultiSelectList", label: __("Suitable Item Groups"), get_data: (txt) => frappe.db.get_link_options("Item Group", txt) },
 				{ fieldtype: "Column Break" },
 				{ fieldname: "unit", fieldtype: "Select", label: __("Length, Width and Height in"), options: ["ft", "m", "inch", "cm", "mm"], default: "ft", reqd: 1 },
 				size("length", __("Length")),
 				size("width", __("Width")),
-				size("height", __("Height")),
+				{ fieldname: "height", fieldtype: "Float", label: __("Height"), depends_on: "eval:doc.bay_type=='main' && doc.placement!='floor'", mandatory_depends_on: "eval:doc.bay_type=='main' && doc.placement=='stand'", description: __("Not needed for floor and buffer bays.") },
 				{ fieldname: "small_unit", fieldtype: "Select", label: __("Slot Gap and Top Clearance in"), options: ["mm", "cm", "inch", "ft", "m"], default: "mm", reqd: 1 },
-				{ fieldname: "slot_gap", fieldtype: "Float", label: __("Gap between Slots"), default: 100 },
-				{ fieldname: "back_margin_boxes", fieldtype: "Int", label: __("Back Margin (boxes)"), default: 4 },
-				{ fieldname: "front_margin_boxes", fieldtype: "Int", label: __("Front Margin (boxes)"), default: 5 },
-				{ fieldname: "top_clearance", fieldtype: "Float", label: __("Top Clearance"), default: 15 },
+				{ fieldname: "slot_gap", fieldtype: "Float", label: __("Gap between Slots"), default: 100, depends_on: "eval:doc.bay_type=='main' && doc.placement!='floor'" },
+				{ fieldname: "back_margin_boxes", fieldtype: "Int", label: __("Back Margin (boxes)"), default: 4, depends_on: "eval:doc.bay_type=='main' && doc.placement!='floor'" },
+				{ fieldname: "front_margin_boxes", fieldtype: "Int", label: __("Front Margin (boxes)"), default: 5, depends_on: "eval:doc.bay_type=='main' && doc.placement!='floor'" },
+				{ fieldname: "top_clearance", fieldtype: "Float", label: __("Top Clearance"), default: 15, depends_on: "eval:doc.bay_type=='main' && doc.placement!='floor'" },
 			],
 			primary_action_label: __("Create"),
 			primary_action: async (v) => {
 				const mm = (value) => value * MM[v.unit];
 				const small_mm = (value) => (value || 0) * MM[v.small_unit];
+				// A floor or buffer bay has no stand: only its floor area is sent.
+				const floor = v.bay_type === "buffer" || (v.bay_type === "main" && v.placement === "floor");
+				const stand = v.bay_type === "main" && !floor;
 				const result = await wh.write("bay_api.create_bay_grid", {
 					prefix: v.prefix,
 					count: v.count,
@@ -316,12 +409,13 @@ frappe.provide("dms_erp.warehouse");
 					categories: v.categories || [],
 					length_mm: mm(v.length),
 					width_mm: mm(v.width),
-					height_mm: mm(v.height),
+					placement: v.bay_type === "main" ? v.placement : undefined,
+					height_mm: floor ? undefined : v.height ? mm(v.height) : undefined,
 					// Sent even when zero: a bay with no gap or margin is a real bay.
-					slot_gap_mm: small_mm(v.slot_gap),
-					back_margin_boxes: v.back_margin_boxes || 0,
-					front_margin_boxes: v.front_margin_boxes || 0,
-					top_clearance_mm: small_mm(v.top_clearance),
+					slot_gap_mm: floor ? undefined : small_mm(v.slot_gap),
+					back_margin_boxes: floor ? undefined : v.back_margin_boxes || 0,
+					front_margin_boxes: floor ? undefined : v.front_margin_boxes || 0,
+					top_clearance_mm: floor ? undefined : small_mm(v.top_clearance),
 					units: { length: v.unit, width: v.unit, height: v.unit, slotGap: v.small_unit, topClearance: v.small_unit },
 				});
 				d.hide();

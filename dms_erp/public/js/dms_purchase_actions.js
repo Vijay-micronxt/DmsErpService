@@ -45,6 +45,12 @@
 	frappe.ui.form.on("Purchase Order", {
 		refresh(frm) {
 			if (frm.doc.docstatus !== 1) return;
+			// The way on from a placed order to the bays, so it is not a hunt through menus: the trucks that
+			// carry it, then receiving a truck into bays.
+			if (frappe.user.has_role(["DMS Warehouse", "DMS Management", "DMS Purchase", "System Manager"])) {
+				frm.add_custom_button(__("Inward Trucks"), () => frappe.set_route("List", "Inward Truck", { po_reference: frm.doc.name }), __("Warehouse"));
+				frm.add_custom_button(__("Receive Stock into Bays"), () => dms_erp.warehouse.receive_stock(), __("Warehouse"));
+			}
 			if (!frappe.user.has_role(WRITE)) return;
 
 			const paid = frm.doc.custom_payment_status === "Paid";

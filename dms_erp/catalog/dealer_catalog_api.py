@@ -2,11 +2,12 @@
 
 No ERPNext doctype models per-customer item visibility, so Dealer Catalog is a
 genuine custom doctype: one row per dealer (Customer), holding a child table of the
-items they're allowed to order. A dealer with no Dealer Catalog record has NO items
-enabled: every item is off until Purchase or Management switches it on for that dealer.
-(It used to fall back to the whole catalog, so a new dealer could order anything; the
-business wants the opposite, items chosen dealer by dealer.) Switching an item on also makes
-that dealer's code row for it (catalog.dealer_codes.ensure_rows).
+items they're allowed to order. Every dealer starts with EVERY item enabled (a catalog made when
+the customer is created, and each new item added to every catalog; see enable_everything), and
+Purchase or Management switch items off per dealer or per category. DMS Sales Settings "Enable
+all items for every dealer" turns that default off, and then a dealer with no Dealer Catalog has
+nothing enabled. Switching an item on also makes that dealer's code row for it, when the
+"Generate Dealer Code" setting is on (catalog.dealer_codes.ensure_rows).
 
 Per the BRD flow, Purchase (and Management) confirm/maintain catalog assignments;
 Sales only needs read access (the /inquiries item picker filters against it).
@@ -69,7 +70,73 @@ def _assert_can_manage_catalog():
 		frappe.throw(_("Only Purchase or Management can manage dealer catalogs."), frappe.PermissionError)
 
 
+def all_items_by_default() -> bool:
+	"""DMS Sales Settings "Enable all items for every dealer", on unless a client has switched it off.
+	Read from the Singles table because a Check that has never been saved has no row, and
+	get_single_value would call that "off" rather than the field's default of on."""
+	rows = frappe.db.sql(
+		"select value from `tabSingles` where doctype = 'DMS Sales Settings' and field = 'enable_all_items_for_dealers'"
+	)
+	return True if not rows else bool(frappe.utils.cint(rows[0][0]))
+
+
+def enable_everything(dealer: str):
+	"""A Dealer Catalog holding every item, for a dealer that has none. Items are switched on by default
+	(client decision, 30 Dec 2026, reversing the December "everything off" rule), and staff narrow it
+	per dealer or per category. It is written as a catalog rather than as a "no catalog means everything"
+	fallback because every reader (the staff app, the dealer portal, the WhatsApp flow, the SQL listings)
+	already treats a missing catalog as nothing switched on; one real catalog needs none of them changed.
+	The old fallback also needed a workaround to avoid a first *hide* leaving a dealer with nothing.
+
+	The rows are bulk-inserted: saving a catalog document inserts its child rows one at a time, and a
+	full catalog is thousands of them."""
+	if frappe.db.exists("Dealer Catalog", dealer):
+		return
+	frappe.get_doc({"doctype": "Dealer Catalog", "dealer": dealer, "items": []}).insert(ignore_permissions=True)
+	now, user = frappe.utils.now(), frappe.session.user
+	frappe.db.bulk_insert(
+		"Dealer Catalog Item",
+		fields=["name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "parent", "parenttype", "parentfield", "item"],
+		values=[
+			(frappe.generate_hash(length=24), user, now, now, user, 0, idx, dealer, "Dealer Catalog", "items", item)
+			for idx, item in enumerate(frappe.get_all("Item", pluck="name", order_by="name asc"), start=1)
+		],
+	)
+
+
+def on_customer_insert(doc, method=None):
+	"""A new dealer starts with every item enabled. A failure here must not stop the customer being
+	created: the catalog can be made later (any first edit of it makes one)."""
+	if not all_items_by_default():
+		return
+	try:
+		enable_everything(doc.name)
+	except Exception:  # noqa: BLE001 -- a catalog that fails to build must not stop the customer being created
+		frappe.log_error(title="Dealer catalog default", message=frappe.get_traceback())
+
+
+def on_item_insert(doc, method=None):
+	"""A new item is enabled for every dealer that already has a catalog, in one statement (an item
+	import runs this per item, and there is a catalog per dealer). A dealer with no catalog has none
+	to add it to, and gets the whole set, this item included, when one is made."""
+	if not all_items_by_default():
+		return
+	user = frappe.session.user
+	frappe.db.sql(
+		"""insert into `tabDealer Catalog Item`
+			(name, owner, creation, modified, modified_by, docstatus, idx, parent, parenttype, parentfield, item)
+		select md5(concat(c.name, %(item)s, uuid())), %(user)s, now(6), now(6), %(user)s, 0,
+			ifnull((select max(d.idx) from `tabDealer Catalog Item` d where d.parent = c.name), 0) + 1,
+			c.name, 'Dealer Catalog', 'items', %(item)s
+		from `tabDealer Catalog` c
+		where not exists (select 1 from `tabDealer Catalog Item` x where x.parent = c.name and x.item = %(item)s)""",
+		{"item": doc.name, "user": user},
+	)
+
+
 def _get_or_create(dealer: str) -> "frappe.model.document.Document":
+	if all_items_by_default():
+		enable_everything(dealer)
 	if frappe.db.exists("Dealer Catalog", dealer):
 		return frappe.get_doc("Dealer Catalog", dealer)
 	doc = frappe.get_doc({"doctype": "Dealer Catalog", "dealer": dealer, "items": []})
@@ -121,10 +188,11 @@ def _set_product_visibility(dealer: str, item: str, visible: bool) -> dict:
 	catalog.sample_api.issue_sample, whose own DMS Warehouse/Management role check is
 	the actual authorization for that path (see this module's docstring).
 
-	Showing an item also generates the dealer's code for it (catalog.dealer_codes); hiding
-	one keeps the code. Hiding from a dealer
-	with no catalog has nothing to do: nothing was on."""
-	if not visible and not frappe.db.exists("Dealer Catalog", dealer):
+	Showing an item also generates the dealer's code for it when that setting is on
+	(catalog.dealer_codes); hiding one keeps the code. With every item enabled by default, hiding
+	from a dealer who has no catalog yet makes the full one first and then removes the item;
+	with that default switched off, nothing was on and there is nothing to do."""
+	if not visible and not all_items_by_default() and not frappe.db.exists("Dealer Catalog", dealer):
 		return {"success": True}
 	doc = _get_or_create(dealer)
 	already_visible = any(row.item == item for row in doc.items)
@@ -152,8 +220,8 @@ def set_category_visibility(dealer: str, item_group: str, visible: bool):
 	_assert_can_manage_catalog()
 	visible = sbool(visible)
 
-	# Switching a category off for a dealer with no catalog has nothing to undo.
-	if not visible and not frappe.db.exists("Dealer Catalog", dealer):
+	# Switching a category off for a dealer with no catalog has nothing to undo, unless every item is on by default.
+	if not visible and not all_items_by_default() and not frappe.db.exists("Dealer Catalog", dealer):
 		return {"success": True}
 	doc = _get_or_create(dealer)
 	category_items = set(frappe.get_all("Item", filters={"item_group": item_group}, pluck="name"))
@@ -292,7 +360,7 @@ def _dealer_catalog_export_html(dealer: str, include_price: str | int | bool = T
 			price_cell = f"<td class=\"price\">{f'₹{rate:,.2f}' if rate is not None else '—'}</td>"
 		thumb = _images_cell(images_by_item.get(it.name, []))
 		# A code equal to the item's own is only the stand-in made when the item was switched on.
-		dealer_code = item_codes_by_dealer.get(it.name)
+		dealer_code = item_codes_by_dealer.get(it.name) if dealer_codes.shown() else None
 		if dealer_code == it.name:
 			dealer_code = None
 		code_display = f"{_esc(it.name)}<br><span style=\"color:#8a9196\">{_esc(dealer_code)}</span>" if dealer_code else _esc(it.name)

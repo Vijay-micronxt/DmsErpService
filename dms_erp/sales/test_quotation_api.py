@@ -472,6 +472,12 @@ class TestQuotationApi(FrappeTestCase):
 		self.assertEqual(line["discountPercentage"], 10)
 		self.assertEqual(line["rate"], 504)  # round(560 * 0.9)
 
+	def test_a_half_rupee_always_rounds_up_whatever_the_sites_rounding_setting(self):
+		from dms_erp.sales.utils import round_half_up
+
+		self.assertEqual([round_half_up(442.5), round_half_up(443.5), round_half_up(441.75)], [443, 444, 442])
+		self.assertEqual(round_half_up(427.505, 2), 427.51)
+
 	def test_a_discount_typed_in_desk_is_rounded_like_the_staff_app(self):
 		"""Desk keeps paise (465 less 5% = 441.75); the staff app quotes 442. Same line, same total."""
 		staff = self._create_quotation(

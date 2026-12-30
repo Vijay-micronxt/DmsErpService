@@ -416,8 +416,11 @@ Pick Tasks; everyone reads.
   `dealer_roles.require(...)` first; money is removed by key (`strip_prices`, recursive -- the order embeds invoices, the invoice
   embeds taxes and receipts) from quotation, order, invoice and enquiry responses when *see prices* is off. `my_profile` returns
   `role` and `permissions` so the portal can hide controls; the server is still the gate. Staff set roles through
-  `update_dealer` (`phoneRole`, `additionalPhones[].role`) or in Desk on the Customer. Not gated (not in the agreed list):
-  catalogue, enquiries, PO attach, `my_dues`, `cancel_my_order`.
+  `update_dealer` (`phoneRole`, `additionalPhones[].role`) or in Desk on the Customer. The catalogue (`get_catalog`,
+  `get_item`, `resolve_code`, `suggest_alternatives`, all through `_catalog_entry`) is open to every role, but its `price` is
+  left out -- the key is absent, not null -- when *see prices* is off; null means "no price resolved" (the portal says Price on
+  request), so a null for a role that may not see prices would wrongly say a price exists. The permission is worked out once per
+  list and passed in (`with_price`). Not gated (not in the agreed list): enquiries, PO attach, `my_dues`, `cancel_my_order`.
 - **Dealer catalog speed** — `get_catalog` resolves the item set, filters, search and paging
   in SQL (`_catalog_where`) instead of pulling ~4,300 codes into Python and back into `IN`
   lists, and `item_codes_with_batch` reads the Batch table's own `item` link instead of
@@ -485,7 +488,7 @@ rows at it so GST is charged on goods plus freight.
 - Quotations saved before this carry freight outside their totals. An order made from one adds the
   charge and its GST.
 
-## ERP Desk
+## ERP Desk
 **A delivery note made with ERPNext's own Create button (18 Dec 2026)** is refused on an order that is not yet Dispatched
 (`order_api.guard_native_delivery_note`, a `before_submit` hook): it skipped the advance and picking checks and left the staff app's
 stage at Confirmed. Dispatch on the order (the button `public/js/dms_order_actions.js` adds) posts the same note with those rules;

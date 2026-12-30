@@ -91,6 +91,8 @@ class TestLabourApi(FrappeTestCase):
 		self.assertEqual(paid["status"], "Paid")
 		self.assertEqual(paid["amountPaid"], 1000)
 		self.assertEqual(paid["paymentMode"], "UPI")
+		# Every part-payment stays listed, in order, with its own mode and reference.
+		self.assertEqual([(p["amount"], p["paymentMode"], p["paymentReference"]) for p in paid["payments"]], [(400, "Cash", None), (600, "UPI", "UPI-REF-1")])
 
 	def test_record_payment_rejects_invalid_payment_mode(self):
 		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=500)
@@ -102,6 +104,8 @@ class TestLabourApi(FrappeTestCase):
 		add_day(record["id"], "2026-09-01", present=True)
 		paid = labour_api.record_payment(record["id"], amount_paid=500, payment_mode="Cash")
 		self.assertIsNone(paid["paymentEntry"])
+		# The payment is still listed, only without an entry.
+		self.assertEqual([(p["amount"], p["paymentEntry"]) for p in paid["payments"]], [(500, None)])
 
 	def test_record_payment_posts_payment_entry_when_setting_is_on(self):
 		company = ensure_company()
@@ -123,6 +127,27 @@ class TestLabourApi(FrappeTestCase):
 		pe = frappe.get_doc("Payment Entry", paid["paymentEntry"])
 		self.assertEqual(pe.docstatus, 1)
 		self.assertEqual(pe.paid_amount, 500)
+		self.assertEqual(paid["payments"][0]["paymentEntry"], paid["paymentEntry"])
+
+	def test_each_part_payment_lists_its_own_payment_entry(self):
+		company = ensure_company()
+		accounts = frappe.get_all("Account", filters={"company": company, "is_group": 0}, pluck="name", limit=2)
+		if len(accounts) < 2:
+			self.skipTest("Test company has no Chart of Accounts to pick two leaf accounts from.")
+		frappe.db.set_single_value("DMS Accounting Settings", "post_accounting_entries", 1)
+		frappe.db.set_single_value("DMS Accounting Settings", "default_company", company)
+		frappe.db.set_single_value("DMS Accounting Settings", "default_bank_account", accounts[0])
+		frappe.db.set_single_value("DMS Accounting Settings", "unloading_expense_account", accounts[1])
+
+		record = labour_api.create_labour_record(labourer_name="Parts Labourer", daily_rate=500)
+		add_day(record["id"], "2026-09-01", present=True)
+		labour_api.record_payment(record["id"], amount_paid=200, payment_mode="Cash")
+		done = labour_api.record_payment(record["id"], amount_paid=300, payment_mode="Cash")
+
+		entries = [p["paymentEntry"] for p in done["payments"]]
+		self.assertEqual(len(set(entries)), 2)
+		self.assertEqual(done["paymentEntry"], entries[-1])
+		self.assertEqual([frappe.db.get_value("Payment Entry", e, "paid_amount") for e in entries], [200, 300])
 
 	def test_write_requires_warehouse_or_management_role(self):
 		frappe.set_user("Guest")

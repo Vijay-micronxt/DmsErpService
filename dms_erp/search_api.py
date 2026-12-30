@@ -159,6 +159,34 @@ def _search_all(sources: list[dict], query: str) -> dict[str, list[dict]]:
 	return out
 
 
+def _add_items_by_dealer_code(found: dict[str, list[dict]], query: str) -> None:
+	"""A dealer reads their own code (7SP-0001) off a catalogue or an order, so staff type that, not our item
+	code. The code sits in the Item's Customer Items table, which the same-doctype search above cannot reach,
+	so it is looked up on its own and folded into the Items group (after the direct matches, not past the limit)."""
+	have = found.setdefault("Item", [])
+	room = RESULTS_PER_DOCTYPE - len(have)
+	if room <= 0:
+		return
+	rows = frappe.db.sql(
+		"""select i.name, i.item_name, d.ref_code, d.customer_name from `tabItem Customer Detail` d
+		join `tabItem` i on i.name = d.parent
+		where d.parenttype = 'Item' and d.ref_code like %(pattern)s
+		order by i.modified desc limit 20""",
+		{"pattern": f"%{query}%"},
+		as_dict=True,
+	)
+	seen = {r["name"] for r in have}
+	for row in rows:
+		if row.name in seen or room <= 0:
+			continue
+		seen.add(row.name)
+		room -= 1
+		dealer = f" · {row.customer_name}" if row.customer_name else ""
+		have.append({"doctype": "Item", "name": row.name, "title": str(row.item_name or row.name), "subtitle": f"Dealer code {row.ref_code}{dealer}"})
+	if not have:
+		found.pop("Item")
+
+
 @frappe.whitelist(methods=["GET"])
 def global_search(query: str):
 	if not set(frappe.get_roles()) & STAFF_ROLES and not any(
@@ -178,6 +206,8 @@ def global_search(query: str):
 		return {"doctypes": doctypes, "groups": []}
 
 	found = _search_all(sources, query)
+	if any(s["doctype"] == "Item" for s in sources):
+		_add_items_by_dealer_code(found, query)
 	groups = [
 		{"doctype": s["doctype"], "label": s["label"], "kind": s["kind"], "results": found[s["doctype"]]}
 		for s in sources

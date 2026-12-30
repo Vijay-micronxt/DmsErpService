@@ -82,6 +82,18 @@ def list_all_transfers() -> list[dict]:
 	return [_serialize(frappe.get_doc("Stock Entry", name)) for name in names]
 
 
+def _bay_warehouse(bay: str) -> str:
+	"""The staff app names a bay by its code, a Stock Entry line by its Warehouse; either is accepted."""
+	return frappe.db.get_value("Warehouse", {"custom_bay_code": bay}, "name") or bay
+
+
+def _restrict_to(filters: dict, names: set[str]) -> None:
+	"""Narrows the entries to `names`, on top of any narrowing already made (a bay and a search both do)."""
+	if "name" in filters:
+		names = names & set(filters["name"][1])
+	filters["name"] = ["in", list(names) or [""]]
+
+
 @frappe.whitelist(methods=["GET"])
 def list_transfers(
 	search: str | None = None,
@@ -89,13 +101,33 @@ def list_transfers(
 	offset: int = 0,
 	from_date: str | None = None,
 	to_date: str | None = None,
+	transfer_type: str | None = None,
+	reason: str | None = None,
+	moved_by: str | None = None,
+	from_bay: str | None = None,
+	to_bay: str | None = None,
 ):
 	"""One page of the transfer history. `search` matches what the history table shows --
 	reference, item, batch, type, reason or who moved it -- rather than only the Stock Entry
-	number: the screen used to search those in the browser, over the page it had loaded."""
+	number: the screen used to search those in the browser, over the page it had loaded.
+
+	The type, reason and mover are exact matches on the Stock Entry; the two bays sit on its
+	line, so they are looked up there and folded into the same name list the search uses."""
 	limit, offset = clamp(limit, offset)
 	filters = dict(_TRANSFER_FILTERS)
 	date_range_filter(filters, "posting_date", from_date, to_date)
+	if transfer_type:
+		filters["custom_transfer_type"] = transfer_type
+	if reason:
+		filters["custom_transfer_reason"] = reason
+	if moved_by:
+		filters["owner"] = moved_by
+	for column, bay in (("s_warehouse", from_bay), ("t_warehouse", to_bay)):
+		if bay:
+			lines = frappe.get_all(
+				"Stock Entry Detail", filters={"parenttype": "Stock Entry", column: _bay_warehouse(bay)}, pluck="parent"
+			)
+			_restrict_to(filters, set(lines))
 	if search and search.strip():
 		pattern = ["like", f"%{search.strip()}%"]
 		matches = set(
@@ -116,7 +148,7 @@ def list_transfers(
 				frappe.get_all("Stock Entry Detail", filters={"parenttype": "Stock Entry", field: pattern}, pluck="parent")
 			)
 		# The base filters stay on, so a matching line of some other kind of Stock Entry is dropped.
-		filters["name"] = ["in", list(matches) or [""]]
+		_restrict_to(filters, matches)
 	total = frappe.db.count("Stock Entry", filters=filters)
 	names = frappe.get_all(
 		"Stock Entry", filters=filters, pluck="name", order_by="creation desc", limit_start=offset, limit_page_length=limit

@@ -9,7 +9,7 @@ from dms_erp.catalog import dealer_catalog_api
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
-from dms_erp.sales import dealer_portal_api, inquiry_api, order_api, quotation_api
+from dms_erp.sales import dealer_portal_api, dealer_roles, inquiry_api, order_api, quotation_api
 from dms_erp.sales import invoice_api
 from dms_erp.warehouse.test_fixtures import (
 	ensure_company,
@@ -562,17 +562,43 @@ class TestDealerPortalApi(FrappeTestCase):
 		alternatives = dealer_portal_api.suggest_alternatives(item=self.item)
 		self.assertNotIn(self.item, [row["code"] for row in alternatives])
 
-	# ---- No price before a quotation ------------------------------------------------
+	# ---- Price follows the role's "See prices in the portal" tick ---------------------
 
-	def test_catalog_and_item_never_carry_any_price(self):
-		# Even though this item has an approved dealer price (setUpClass): the portal
-		# shows no price until a quotation.
-		entry = dealer_portal_api.get_item(self.item)
-		self.assertNotIn("price", entry)
-		self.assertNotIn("dealerPrice", entry)
-		for row in dealer_portal_api.get_catalog()["items"]:
-			self.assertNotIn("price", row)
-			self.assertNotIn("dealerPrice", row)
+	def _tick_see_price(self, on: bool):
+		# The dealer's own role, whichever it is, so the test does not depend on the shipped defaults
+		# (Accounts on, Sales off) or on what the site has ticked.
+		role = dealer_roles.role_for_user()
+		frappe.db.set_single_value("DMS Sales Settings", dealer_roles.setting_field(role, "see_price"), 1 if on else 0)
+
+	def _every_catalog_view(self):
+		"""The four places the catalog hands a dealer an item, since the permission was once applied
+		to orders, quotations and invoices only and these four sent every price regardless."""
+		views = {
+			"get_item": dealer_portal_api.get_item(self.item),
+			"resolve_code": dealer_portal_api.resolve_code(self.item),
+		}
+		views.update({f"get_catalog/{row['code']}": row for row in dealer_portal_api.get_catalog(limit=100)["items"]})
+		views.update({f"suggest_alternatives/{row['code']}": row for row in dealer_portal_api.suggest_alternatives(item=self.item)})
+		return views
+
+	def test_the_catalog_carries_a_price_when_the_role_may_see_prices(self):
+		self._tick_see_price(True)
+		views = self._every_catalog_view()
+		self.assertIn(self.item, [row["code"] for row in dealer_portal_api.get_catalog(limit=100)["items"]])
+		for name, row in views.items():
+			self.assertIn("price", row, name)
+			self.assertNotIn("dealerPrice", row, name)
+
+	def test_the_catalog_carries_no_price_when_the_role_may_not_see_prices(self):
+		# Not a null price: a null is "no price resolved", shown as Price on request, which would say
+		# a price exists but is unpublished. The key is simply absent, and the item has an approved
+		# price (setUpClass), so its absence is the permission and not an empty price list.
+		self._tick_see_price(False)
+		views = self._every_catalog_view()
+		self.assertIn(self.item, [row["code"] for row in dealer_portal_api.get_catalog(limit=100)["items"]])
+		for name, row in views.items():
+			self.assertNotIn("price", row, name)
+			self.assertNotIn("dealerPrice", row, name)
 
 	def test_raised_and_listed_enquiries_never_carry_a_price(self):
 		inquiry = dealer_portal_api.raise_inquiry(item=self.item, qty=3)

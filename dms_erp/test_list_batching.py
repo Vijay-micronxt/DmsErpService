@@ -145,10 +145,23 @@ class TestGlobalSearch(FrappeTestCase):
 			alone = {s["doctype"]: found for s in sources if (found := search_api._search_source(s, term))}
 			self.assertEqual(search_api._search_all(sources, term), alone, term)
 
-	def test_a_search_costs_two_queries_whatever_the_number_of_sources(self):
+	def test_a_search_costs_a_few_queries_whatever_the_number_of_sources(self):
 		search_api.global_search("tile")  # warm the metadata cache
 		_found, count = _queries(lambda: search_api.global_search("tile"))
-		self.assertLessEqual(count, 3, count)  # was 34: an existence check and a search for each of 17 sources
+		# Was 34: an existence check and a search for each of 17 sources. Now the sources are one query, plus
+		# one for the dealer codes on Items (they sit in a child table the one query cannot reach).
+		self.assertLessEqual(count, 4, count)
+
+	def test_an_item_is_found_by_the_code_a_dealer_knows_it_by(self):
+		row = frappe.db.sql(
+			"select parent, ref_code from `tabItem Customer Detail` where parenttype = 'Item' and ref_code is not null and ref_code != '' limit 1",
+			as_dict=True,
+		)
+		if not row:
+			self.skipTest("needs an item with a dealer code")
+		found = search_api.global_search(row[0].ref_code)
+		items = [r["name"] for g in found["groups"] if g["doctype"] == "Item" for r in g["results"]]
+		self.assertIn(row[0].parent, items)
 
 	def test_visible_sources_never_asks_one_doctype_at_a_time(self):
 		with patch.object(frappe.db, "exists", side_effect=AssertionError("asked per doctype")):

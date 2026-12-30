@@ -166,7 +166,7 @@ def _dealer_item_code(doc) -> str | None:
 	"""The code this dealer knows the item by (Customer Items on the Item). Staff read it off the sticker
 	to match a sample to the dealer's own price list, so it is shown only once a sample is issued; a code
 	equal to the item's own is the old placeholder and counts as none (same rule as dealer_codes.fill_lines)."""
-	if not doc.sample_qr_code:
+	if not doc.sample_qr_code or not dealer_codes.shown():
 		return None
 	code = dealer_codes.codes_for(doc.dealer, [doc.item]).get(doc.item)
 	return code if code and code != doc.item else None
@@ -543,7 +543,9 @@ def _grant_dealer_item_sample(dealer: str, item: str):
 			"customer_items",
 			{
 				"customer_name": dealer,
-				"ref_code": dealer_codes.new_codes(dealer, 1)[0],
+				# With code generation off the row only carries the sample mark, and holds the item's own
+				# code as the stand-in that ensure_rows replaces once generation is switched on.
+				"ref_code": dealer_codes.new_codes(dealer, 1)[0] if dealer_codes.shown() else item,
 				"custom_sample_issued": 1,
 				"custom_sample_issued_date": today(),
 			},

@@ -79,7 +79,11 @@ LINE_DOCTYPES = ("Inquiry Item", "Quotation Item", "Sales Order Item", "Delivery
 
 
 def shown() -> bool:
-	"""Whether this client wants dealer item codes on sales documents (DMS Sales Settings, off by default)."""
+	"""Whether this client uses dealer item codes at all (DMS Sales Settings "Generate Dealer Code", off
+	by default). One switch for both halves, because a code nobody sees is clutter and a code shown
+	without being generated is a blank: off means no code is made and only the item name shows (in
+	ERP Desk, the staff app, the dealer portal, print formats and the catalog export); on makes a code
+	for every item a dealer can order and shows it."""
 	return bool(frappe.utils.cint(frappe.db.get_single_value("DMS Sales Settings", "show_dealer_item_code")))
 
 
@@ -149,8 +153,11 @@ def ensure_rows(dealer: str, items: list[str]):
 	code (the old placeholder) gets a real one.
 
 	Rows are written directly rather than by saving the Item: an Item save re-runs every validation
-	(HSN, naming) for a change to a child row, and a category switch adds hundreds."""
-	if not items:
+	(HSN, naming) for a change to a child row, and a category switch adds hundreds.
+
+	Does nothing while the "Generate Dealer Code" setting is off (see `shown`); ticking it later runs
+	generate_for_all_dealers, which fills in what was skipped."""
+	if not items or not shown():
 		return
 	rows = frappe.get_all(
 		TABLE,
@@ -176,3 +183,16 @@ def ensure_rows(dealer: str, items: list[str]):
 				}
 			).db_insert()
 		frappe.clear_document_cache("Item", item)
+
+
+def generate_for_all_dealers(dealers: list[str] | None = None):
+	"""Makes the code for every item already enabled for a dealer. Run in the background when the
+	"Generate Dealer Code" setting is ticked, because with every item enabled for every dealer that is
+	one row per dealer per item: far too many for the request that saved the setting. It is safe to
+	run again (a code already there is never changed), so one interrupted part-way is finished by
+	saving the setting off and on, or by calling this directly. Committed per dealer for the same
+	reason: a failure late on keeps the dealers already done. `dealers` limits it to some."""
+	for dealer in dealers or frappe.get_all("Dealer Catalog", pluck="name"):
+		items = frappe.get_all("Dealer Catalog Item", filters={"parent": dealer}, pluck="item")
+		ensure_rows(dealer, sorted(items))
+		frappe.db.commit()

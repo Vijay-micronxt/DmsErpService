@@ -66,6 +66,7 @@ from dms_erp.sales.utils import (
 	clear_unrequested_default_tax,
 	default_billing_shipping_for,
 	resolve_tax_template_arg,
+	round_half_up,
 )
 from dms_erp.warehouse.utils import default_company
 
@@ -202,8 +203,8 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 			discount_pct = float(line.get("discount_percentage") or 0)
 			if not 0 <= discount_pct <= 100:
 				frappe.throw(_("Discount for {0} must be between 0 and 100%.").format(item), frappe.ValidationError)
-			price_list_rate = round(dealer_price * (1 + float(markup_pct) / 100))
-			rate = round(price_list_rate * (1 - discount_pct / 100))
+			price_list_rate = round_half_up(dealer_price * (1 + float(markup_pct) / 100))
+			rate = round_half_up(price_list_rate * (1 - discount_pct / 100))
 			typed_rate = _typed_rate(item, line, discount_pct, unpriced=found_price is None)
 			if typed_rate is not None:
 				rate = typed_rate
@@ -211,7 +212,7 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 					# No approved price: the typed rate is the base the discount comes off. It is kept as the price
 					# list rate so a reload shows the same line instead of repricing it from 0.
 					price_list_rate = typed_rate
-					rate = round(typed_rate * (1 - discount_pct / 100), 2)
+					rate = round_half_up(typed_rate * (1 - discount_pct / 100), 2)
 			items.append(
 				{
 					"item_code": item,
@@ -277,11 +278,11 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 					),
 					frappe.ValidationError,
 				)
-		price_list_rate = round(dealer_price * (1 + float(markup_pct) / 100))
+		price_list_rate = round_half_up(dealer_price * (1 + float(markup_pct) / 100))
 		discount_pct = float(line.get("discount_percentage") or 0)
 		if not 0 <= discount_pct <= 100:
 			frappe.throw(_("Discount for {0} must be between 0 and 100%.").format(item), frappe.ValidationError)
-		rate = round(price_list_rate * (1 - discount_pct / 100))
+		rate = round_half_up(price_list_rate * (1 - discount_pct / 100))
 		typed_rate = _typed_rate(item, line, discount_pct, unpriced=unpriced)
 		if typed_rate is not None:
 			# BRD C.11 #3 -- the price list rate stays on the row, so the override is
@@ -289,7 +290,7 @@ def _priced_items(dealer: str, markup_pct: float, lines: list[dict], lenient: bo
 			rate = typed_rate
 			if unpriced:
 				price_list_rate = typed_rate
-				rate = round(typed_rate * (1 - discount_pct / 100), 2)
+				rate = round_half_up(typed_rate * (1 - discount_pct / 100), 2)
 		items.append(
 			{
 				"item_code": item,
@@ -594,7 +595,7 @@ def price_preview(dealer: str, item: str, markup_pct: float = 0) -> float | None
 	dealer_price = get_price_for_dealer(item, dealer)
 	if dealer_price is None:
 		return None
-	return round(dealer_price * (1 + float(markup_pct) / 100))
+	return round_half_up(dealer_price * (1 + float(markup_pct) / 100))
 
 
 def round_discounted_rates(doc, method=None):
@@ -612,7 +613,7 @@ def round_discounted_rates(doc, method=None):
 		if not price or not 0 < pct < 100 or abs(flt(row.rate) - flt(price * (1 - pct / 100), 2)) > 0.01:
 			continue
 		priced = get_price_for_dealer(row.item_code, doc.party_name) is not None
-		row.rate = round(price * (1 - pct / 100)) if priced else round(price * (1 - pct / 100), 2)
+		row.rate = round_half_up(price * (1 - pct / 100), 0 if priced else 2)
 
 
 def guard_native_submit(doc, method=None):

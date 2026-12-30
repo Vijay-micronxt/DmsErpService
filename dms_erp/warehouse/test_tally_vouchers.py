@@ -256,16 +256,17 @@ class TestTallyVouchers(FrappeTestCase):
 		self.assertFalse(frappe.db.exists("Item", spaced))
 		self.assertEqual(frappe.db.get_value("Item", ITEM, "tally_guid"), guid)
 
-	def test_a_sale_never_invents_an_item_or_batch(self):
-		out = self._run(
-			[
-				_voucher("Sales", [_row(item="No Such Item")]),
-				_voucher("Sales", [_row(batch="NEW-BATCH")]),
-			]
-		)
-		self.assertEqual((out["created"], out["unplacedTotal"]), ([], 2))
+	def test_a_sale_never_invents_an_item(self):
+		out = self._run([_voucher("Sales", [_row(item="No Such Item")])])
+		self.assertEqual((out["created"], out["unplacedTotal"]), ([], 1))
 		self.assertFalse(frappe.db.exists("Item", "No Such Item"))
-		self.assertFalse(frappe.db.exists("Batch", "NEW-BATCH"))
+
+	def test_a_sale_of_a_lot_the_erp_has_not_received_yet_makes_the_batch_and_the_draft(self):
+		batch = f"TV-LATE-{uuid.uuid4().hex[:5]}"
+		out = self._run([_voucher("Sales", [_row(batch=batch)])])
+		self.assertEqual((len(out["created"]), out["unplacedTotal"]), (1, 0))
+		self.assertEqual(out["newBatches"], [{"batch": batch, "item": ITEM}])
+		self.assertEqual(self._doc(out).items[0].batch_no, batch)
 
 	def test_one_voucher_missing_a_master_is_not_made_but_the_rest_are(self):
 		out = self._run(

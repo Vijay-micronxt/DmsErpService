@@ -38,3 +38,5 @@ dms_erp.patches.drop_default_series_rules
 dms_erp.patches.remove_small_sizes_from_six_ft_four_row
 dms_erp.patches.buffer_bays_are_floor_bays
 dms_erp.patches.show_item_discount_in_item_tables
+dms_erp.patches.enable_all_items_for_every_dealer
+dms_erp.patches.list_labour_payments

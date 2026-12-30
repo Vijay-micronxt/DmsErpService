@@ -12,6 +12,7 @@
   "status",
   "section_break_1",
   "lines",
+  "putaway_guide",
   "purchase_receipt",
   "section_break_shortage",
   "shortage_qty",
@@ -58,6 +59,11 @@
    "fieldtype": "Table",
    "label": "Allocations",
    "options": "Bay Allocation Line"
+  },
+  {
+   "fieldname": "putaway_guide",
+   "fieldtype": "HTML",
+   "label": "Where the boxes go"
   },
   {
    "fieldname": "purchase_receipt",

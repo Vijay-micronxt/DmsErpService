@@ -331,8 +331,7 @@ frappe.pages["dms-warehouse-scan"].on_page_load = (wrapper) => {
 			$row.append(
 				$(`<span class="${done >= l.qty ? "text-success" : "text-muted"}" style="margin:0 12px;margin-left:auto">${qty(l.itemCode, done)} / ${qty(l.itemCode, l.qty)}</span>`)
 			);
-			// Without a working scanner, or when a label's lot is larger than the order (the scan then
-			// refuses as "over quantity"), staff confirm the line by hand instead of being stuck.
+			// Without a working scanner staff confirm the line by hand instead of being stuck.
 			$row.append(button(done >= l.qty ? __("Undo") : __("Confirm Loaded"), () => {
 				load.loaded[l.itemCode] = done >= l.qty ? 0 : l.qty;
 				render_load();
@@ -353,11 +352,13 @@ frappe.pages["dms-warehouse-scan"].on_page_load = (wrapper) => {
 		const line = load.lines.find((l) => l.itemCode === lot.itemCode);
 		if (!line) return render_load(alert_box(false, __("Mismatch — {0} isn't on {1}.", [lot.itemCode, order.number])));
 		const already = load.loaded[line.itemCode] || 0;
-		if (already + lot.boxes > line.qty) {
+		// Every box carries its own sticker, so a scan is one box. The label's QR names the lot (item, batch,
+		// bay), whose stock is many boxes: adding that would load the whole lot in one scan.
+		if (already + 1 > line.qty) {
 			return render_load(alert_box(false, __("Over quantity — {0} ordered {1} of {2}, already scanned {3}.", [order.number, dms_erp.qty_text([{ item: line.itemCode, qty: line.qty }]), line.itemCode, dms_erp.qty_text([{ item: line.itemCode, qty: already }])])));
 		}
-		load.loaded[line.itemCode] = already + lot.boxes;
-		render_load(alert_box(true, __("Confirmed — {0} · {1} loaded for {2}.", [lot.itemCode, dms_erp.qty_text([{ item: lot.itemCode, qty: lot.boxes }]), order.number])));
+		load.loaded[line.itemCode] = already + 1;
+		render_load(alert_box(true, __("Confirmed — {0} · 1 box loaded for {1} ({2} of {3}).", [lot.itemCode, order.number, dms_erp.qty_text([{ item: lot.itemCode, qty: already + 1 }]), dms_erp.qty_text([{ item: lot.itemCode, qty: line.qty }])])));
 	}
 
 	// The same transport details the Sales Order's own Dispatch step asks for (dms_order_actions.js).

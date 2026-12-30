@@ -13,7 +13,9 @@
   "interlock_stack_boxes",
   "interlock_max_height_mm",
   "flat_exceptions",
-  "interlock_per_tier"
+  "interlock_per_tier",
+  "receiving_section",
+  "require_batch_weight"
  ],
  "fields": [
   {
@@ -79,6 +81,18 @@
    "fieldtype": "Small Text",
    "label": "Boxes in One Interlocked Tier",
    "description": "One per line: width x height = boxes in a tier."
+  },
+  {
+   "fieldname": "receiving_section",
+   "fieldtype": "Section Break",
+   "label": "Receiving"
+  },
+  {
+   "default": "0",
+   "description": "On: stock cannot be received into bays for a batch that has no weight per box (none entered, none on the batch, no standard weight on the item). Off: it is received and the weight shows blank until someone fills it in.",
+   "fieldname": "require_batch_weight",
+   "fieldtype": "Check",
+   "label": "Require Weight Per Box When Receiving"
   }
  ],
  "index_web_pages_for_search": 0,

@@ -28,6 +28,28 @@ class TestAllocation(FrappeTestCase):
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
+	def test_receiving_needs_a_weight_per_box_only_when_the_setting_is_on(self):
+		item = make_item("ALLOC-WEIGHT-ITEM", "Vitrified")  # no standard weight on the item
+		pricing_api.ensure_price_record(item, self.supplier, 300, 25, "2026-08-01")
+		# A damage bay, so it never turns up in the main-bay suggestions the other tests in this class read.
+		make_bay("ALLOC-W-01", bay_type="damage", categories=["Vitrified"])
+		lines = [{"bay": "ALLOC-W-01", "qty": 4}]
+
+		def receive(batch, **extra):
+			return allocation_api.create_allocation(
+				item=item, batch_no=batch, total_qty=4, lines=lines, supplier=self.supplier, **extra
+			)
+
+		frappe.db.set_single_value("DMS Warehouse Settings", "require_batch_weight", 1)
+		with self.assertRaises(frappe.ValidationError) as ctx:
+			receive("ALLOC-WEIGHT-1")
+		self.assertIn(item, str(ctx.exception))
+		# A weight typed at receiving satisfies it.
+		self.assertTrue(receive("ALLOC-WEIGHT-2", weight_per_box_kg=21.5)["id"])
+
+		frappe.db.set_single_value("DMS Warehouse Settings", "require_batch_weight", 0)
+		self.assertTrue(receive("ALLOC-WEIGHT-3")["id"])
+
 	def test_one_truck_with_several_items_is_received_on_one_slip(self):
 		second = make_item("ALLOC-MULTI-ITEM", "Vitrified")
 		pricing_api.ensure_price_record(second, self.supplier, 300, 25, "2026-08-01")
