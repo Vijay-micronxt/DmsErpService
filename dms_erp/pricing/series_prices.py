@@ -145,11 +145,17 @@ def _apply_to_item(item: str, changes: dict[str, tuple[float | None, float]], re
 
 
 @frappe.whitelist(methods=["POST"])
-def apply_series_prices(series: str, items: list[str], rates: dict) -> dict:
+def apply_series_prices(series: str, items: list[str] | str, rates: dict | str) -> dict:
 	"""Puts the series' rates on the chosen items. `rates` is what the approver was shown: if the
 	series has changed since, nothing is applied, because they approved different figures. Returns
-	{applied, preview}."""
+	{applied, preview}.
+
+	`items` and `rates` also arrive as JSON text: the Desk button's frappe.call form-encodes a list or
+	object that way, and the strict list[str]/dict signature rejected it before this ran (the staff
+	app sends a JSON body, so only Desk hit it)."""
 	pricing_api._assert_can_manage_pricing()
+	items = frappe.parse_json(items) if isinstance(items, str) else items
+	rates = frappe.parse_json(rates) if isinstance(rates, str) else rates
 	current = _series_rates(series)
 	shown = {price_list: flt(rate) for price_list, rate in rates.items() if flt(rate) > 0}
 	if {pl: flt(r, 2) for pl, r in current.items()} != {pl: flt(r, 2) for pl, r in shown.items()}:

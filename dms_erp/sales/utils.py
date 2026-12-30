@@ -17,6 +17,8 @@ any other ERPNext site with no GST setup; nothing here assumes one exists.
 
 import re
 
+from decimal import ROUND_HALF_UP, Decimal
+
 import frappe
 from frappe import _
 from frappe.utils import add_days, getdate
@@ -532,3 +534,10 @@ def is_interstate_delivery(shipping_address_name: str | None, company: str | Non
 	if not ship_state or not co_state:
 		return None
 	return ship_state.strip().lower() != co_state.strip().lower()
+
+
+def round_half_up(value: float, places: int = 0) -> float:
+	"""A price rounded the way a person counts: 442.5 is 443. flt() and Python's round() follow the site's
+	rounding setting (ERPNext's default is banker's, half to the even number), which made 442.5 give 442 but
+	443.5 give 444, so the same half-rupee went down on one line and up on the next."""
+	return float(Decimal(str(value)).quantize(Decimal(1).scaleb(-places), rounding=ROUND_HALF_UP))

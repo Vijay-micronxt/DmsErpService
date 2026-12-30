@@ -48,6 +48,7 @@ from dms_erp.sales.utils import (
 	clear_unrequested_default_tax,
 	is_interstate_delivery,
 	resolve_tax_template_arg,
+	round_half_up,
 )
 from dms_erp.warehouse.utils import default_company
 
@@ -753,7 +754,7 @@ def _priced_order_line(item: str, dealer: str, line: dict, default_delivery_date
 		frappe.throw(_("Discount for {0} must be between 0 and 100%.").format(item), frappe.ValidationError)
 	# No discount -> pass the approved rate through byte-for-byte, same as before
 	# discount existed here; only an actual discount introduces new rounding.
-	rate = round(price_list_rate * (1 - discount_pct / 100), 2) if discount_pct else price_list_rate
+	rate = round_half_up(price_list_rate * (1 - discount_pct / 100), 2) if discount_pct else price_list_rate
 	from dms_erp.sales.quotation_api import _typed_rate
 
 	typed_rate = _typed_rate(item, line, discount_pct)
@@ -1749,6 +1750,14 @@ def preview_delivery_note(order: str):
 	return {"reason": reason, **(_document_preview(dn) if dn is not None else {})}
 
 
+def reopen_inquiry_of(order: str) -> None:
+	"""A cancelled order must not leave its Inquiry saying "Converted to Order": the dealer's request is
+	live again and staff would never see it in the Open list. The link to the cancelled order stays as the
+	record (an amendment re-points it, see desk_rules.on_submit), only the status goes back."""
+	for inquiry in frappe.get_all("Inquiry", filters={"linked_sales_order": order, "status": "Converted to Order"}, pluck="name"):
+		frappe.db.set_value("Inquiry", inquiry, "status", "Open")
+
+
 def _cancel_order_action(order: str, note: str | None = None) -> dict:
 	"""Unguarded core of the Cancelled transition -- see gate_authorized_action.
 	Re-checks the order's current stage at call time (not just at gate time),
@@ -1765,6 +1774,7 @@ def _cancel_order_action(order: str, note: str | None = None) -> dict:
 	doc.custom_fulfillment_stage = "Cancelled"
 	doc.append("custom_stage_history", {"stage": "Cancelled", "at": now_datetime(), "by": frappe.session.user, "note": note})
 	doc.save(ignore_permissions=True)
+	reopen_inquiry_of(order)
 	return _serialize(doc)
 
 

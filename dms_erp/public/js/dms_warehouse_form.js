@@ -33,6 +33,30 @@ function dmsDefaultParent(frm) {
 	});
 }
 
+// A floor or buffer bay has no stand: only its length and width matter, and what it holds comes from its floor area and
+// the floor rows in Bay Configuration. A main bay on a stand needs its height, margins and clearance too.
+function dmsHasNoStand(frm) {
+	return frm.doc.custom_bay_type === "buffer" || (frm.doc.custom_bay_type === "main" && frm.doc.custom_bay_placement === "floor");
+}
+
+// What this bay is, in words, at the top of its form, so nobody has to read the fields to find out.
+function dmsExplainBay(frm) {
+	if (frm.is_new() || frm.doc.is_group || !frm.doc.custom_bay_code) return;
+	const type = frm.doc.custom_bay_type;
+	const cap = frm.doc.custom_capacity_boxes ? __("About {0} boxes.", [format_number(frm.doc.custom_capacity_boxes, null, 0)]) : "";
+	let text;
+	if (type === "wall") {
+		text = __("Wall bay: a narrow strip beside a main bay where one small lot leans on the wall. It holds one stack, up to the box count on the Wall row in Bay Configuration.");
+	} else if (type === "buffer") {
+		text = __("Buffer bay: it has no stand. Boxes are piled on the floor in stacks, for small lots of short tiles. Only length and width are needed; what it holds comes from the floor rows in Bay Configuration.") + " " + cap;
+	} else if (type === "main" && frm.doc.custom_bay_placement === "floor") {
+		text = __("Floor bay: it has no stand. Boxes are piled on the floor in interlocked or flat stacks. Only length and width are needed; what it holds comes from the floor rows in Bay Configuration.") + " " + cap;
+	} else if (type === "main") {
+		text = __("Stand bay: boxes stand on edge and lean on the stand, slot after slot along the length. Its height decides which sizes it takes (Bay Configuration, Bays by height).") + " " + cap;
+	}
+	if (text) frm.set_intro(text, "blue");
+}
+
 // A saved bay's length, width and height are fixed in the ground, so they change only with the owner's approval
 // (warehouse/bay_api.py: Bay Size Change). Management may still edit them in the form; for everyone else the
 // fields are read-only and Request size change asks for it. Management's own change is applied and logged.
@@ -101,12 +125,15 @@ function dmsIsOwner() {
 
 function dmsRequestSizeChange(frm) {
 	const owner = dmsIsOwner();
+	const stand = !dmsHasNoStand(frm);
 	const d = new frappe.ui.Dialog({
 		title: __("Request size change for {0}", [frm.doc.custom_bay_code]),
 		fields: [
 			{ fieldname: "length", fieldtype: "Float", label: __("Length ({0})", [dmsUnitOf(frm, "custom_length_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_length_mm", frm.doc.custom_length_mm) },
 			{ fieldname: "width", fieldtype: "Float", label: __("Width ({0})", [dmsUnitOf(frm, "custom_width_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_width_mm", frm.doc.custom_width_mm) },
-			{ fieldname: "height", fieldtype: "Float", label: __("Height ({0})", [dmsUnitOf(frm, "custom_height_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_height_mm", frm.doc.custom_height_mm) },
+			...(stand
+				? [{ fieldname: "height", fieldtype: "Float", label: __("Height ({0})", [dmsUnitOf(frm, "custom_height_mm")]), reqd: 1, default: dmsFromMm(frm, "custom_height_mm", frm.doc.custom_height_mm) }]
+				: []),
 			{
 				fieldname: "reason", fieldtype: "Small Text", label: __("Why is it changing?"), reqd: owner ? 0 : 1,
 				description: owner ? "" : __("The owner approves this before it takes effect."),
@@ -119,7 +146,7 @@ function dmsRequestSizeChange(frm) {
 				patch: {
 						lengthMm: dmsToMm(frm, "custom_length_mm", v.length),
 						widthMm: dmsToMm(frm, "custom_width_mm", v.width),
-						heightMm: dmsToMm(frm, "custom_height_mm", v.height),
+						...(stand ? { heightMm: dmsToMm(frm, "custom_height_mm", v.height) } : {}),
 					},
 				reason: v.reason || "",
 			});
@@ -152,21 +179,27 @@ frappe.ui.form.on("Warehouse", {
 		dmsDefaultParent(frm);
 	},
 	custom_is_door_bay: dmsApplyBufferRule,
-	custom_bay_type: dmsBufferDefaults,
+	custom_bay_type(frm) {
+		dmsBufferDefaults(frm);
+		dmsExplainBay(frm);
+	},
+	custom_bay_placement: dmsExplainBay,
 	refresh(frm) {
 		dmsShowSizesInUnits(frm);
-		const has_sizes = !frm.is_new() && !frm.doc.is_group && DMS_LOCKED_SIZES.every((f) => frm.doc[f] > 0);
+		const needed = dmsHasNoStand(frm) ? DMS_LOCKED_SIZES.slice(0, 2) : DMS_LOCKED_SIZES;
+		const has_sizes = !frm.is_new() && !frm.doc.is_group && needed.every((f) => frm.doc[f] > 0);
 		if (has_sizes) {
-			DMS_LOCKED_SIZES.forEach((f) => frm.set_df_property(f, "read_only", dmsIsOwner() ? 0 : 1));
+			needed.forEach((f) => frm.set_df_property(f, "read_only", dmsIsOwner() ? 0 : 1));
 			if (dmsIsOwner()) frm.add_custom_button(__("Request size change"), () => dmsRequestSizeChange(frm));
 		}
 		frm.__dms_was_buffer = frm.doc.custom_bay_type === "buffer";
 		// Worked out from the sizes on save (warehouse/bay_api.on_warehouse_validate).
-		const sized = frm.doc.custom_length_mm && frm.doc.custom_width_mm && frm.doc.custom_height_mm;
+		const sized = frm.doc.custom_length_mm && frm.doc.custom_width_mm && (dmsHasNoStand(frm) || frm.doc.custom_height_mm);
 		frm.set_df_property("custom_capacity_boxes", "read_only", sized ? 1 : 0);
 		frm.set_df_property("custom_dimensions", "read_only", sized ? 1 : 0);
 		// A bay is read-only for everyone but a System Manager; the server refuses their save as well.
 		if (frm.doc.custom_bay_code && !frm.doc.is_group && !dmsIsOwner()) frm.disable_form();
+		dmsExplainBay(frm);
 		if (frm.is_new()) return;
 		if (frm.doc.is_group) {
 			if (dmsIsOwner()) frm.add_custom_button(__("Create Bays"), () => dms_erp.warehouse.create_bays({ parent_warehouse: frm.doc.name }));

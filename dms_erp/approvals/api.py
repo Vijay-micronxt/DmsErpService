@@ -267,6 +267,10 @@ def decide_approval(name: str, decision: str, note: str | None = None):
 	doc = frappe.get_doc("Approval Request", name)
 	if doc.status != "Pending":
 		frappe.throw(_("This request has already been decided."), frappe.ValidationError)
+	# Whoever asked cannot also answer, even holding Management too (a role added after the request, or
+	# one person wearing both hats): the approval exists so a second person sees the discount or cancel.
+	if doc.requested_by and doc.requested_by == frappe.session.user:
+		frappe.throw(_("You can't decide a request you raised yourself. Another Management user must."), frappe.PermissionError)
 
 	doc.status = decision
 	doc.decided_by = frappe.session.user

@@ -98,7 +98,7 @@ def preview_series_details(series: str, overwrite: bool = False) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def apply_series_details(series: str, items: list[str], overwrite: bool = False, fields: list[str] | None = None) -> dict:
+def apply_series_details(series: str, items: list[str] | str, overwrite: bool = False, fields: list[str] | str | None = None) -> dict:
 	"""Writes the series' details onto the chosen items. `fields` (series field names) limits which
 	details are copied; omitted means every one the preview showed. Returns {applied, preview}."""
 	_assert_can_manage_series()

@@ -18,31 +18,31 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 	const SECTIONS = [
 		{
 			key: "height", title: __("Bays by height"), add: __("Add height"), show_height: true,
-			description: __("Plain stand bays. A main bay uses the row for its height (7 ft 8 in, 6 ft 4 in, 10 ft 3 in) unless another is chosen on the bay."),
+			description: __("A stand bay: boxes stand on edge and lean on one steel stand, one in front of the other across the width, slot after slot along the length. Each row is a bay height and lists the tile sizes it takes."),
 			has: (c) => c.appliesTo === "stand" && !c.extraSupport,
 			preset: { appliesTo: "stand", extraSupport: 0, matchByHeight: 1 },
 		},
 		{
 			key: "extra", title: __("Extra support bays"), add: __("Add extra support type"), show_height: true,
-			description: __("Bays built with extra support (A21, A22, B16, B17). They take other sizes than a plain bay of the same height, and only apply to the bays they are chosen on."),
+			description: __("Bays built with extra support bars take other tile sizes than a plain bay of the same height. The row applies only to the bays where it is picked."),
 			has: (c) => c.appliesTo === "stand" && c.extraSupport,
 			preset: { appliesTo: "stand", extraSupport: 1, matchByHeight: 0 },
 		},
 		{
 			key: "buffer", title: __("Buffer bays"), add: __("Add buffer configuration"), show_height: false,
-			description: __("What buffer bays take. A buffer bay is also only used for small lots of tiles under 4 ft."),
+			description: __("Buffer bays have no stand: boxes are piled on the floor like a floor bay, for small lots of short tiles only. This row lists the sizes they take."),
 			has: (c) => c.appliesTo === "buffer",
 			preset: { appliesTo: "buffer", extraSupport: 0, matchByHeight: 0 },
 		},
 		{
 			key: "wall", title: __("Wall bays"), add: __("Add wall configuration"), show_height: false, show_wall: true,
-			description: __("The strip between two bays in the A and B series, where a small lot is stacked starting at the wall. It holds the number of boxes set here, and takes only the tile sizes listed (none listed: any size). Never a buffer bay."),
+			description: __("A narrow strip beside a main bay where one small lot leans on the wall, up to the box count set here. Another batch or category cannot join that stack."),
 			has: (c) => c.appliesTo === "wall",
 			preset: { appliesTo: "wall", extraSupport: 0, matchByHeight: 0 },
 		},
 		{
 			key: "floor", title: __("Floor bays"), add: __("Add floor configuration"), show_height: false, show_floor: true,
-			description: __("Bays with no stand (C and D): short tiles lie flat or interlocked, and a tile of 6 ft or more is never put here. No bay height is needed. C and D are floor bays unless a bay says Stand placement. A floor bay has two configurations, Interlocked and Flat; a lot uses the one that fits its tile size."),
+			description: __("Floor bays have no stand: boxes are piled in interlocked or flat stacks, whichever row fits the tile size. Capacity is the stacks that fit the floor times the boxes in a stack."),
 			has: (c) => c.appliesTo === "floor",
 			preset: { appliesTo: "floor", extraSupport: 0, matchByHeight: 0 },
 		},
@@ -63,7 +63,7 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 					const rows = configs.filter(section.has);
 					return `<div style="margin:18px 0">
 						<div class="flex justify-between" style="align-items:flex-end;margin-bottom:6px">
-							<div style="max-width:760px"><h5 style="margin:0">${esc(section.title)}</h5><div class="small text-muted">${esc(section.description)}</div></div>
+							<div style="max-width:760px"><h5 style="margin:0">${esc(section.title)} <button class="btn btn-xs btn-default" data-info="${section.key}" title="${__("How it is worked out")}">\u24D8</button></h5><div class="small text-muted">${esc(section.description)}</div></div>
 							${can_edit ? `<button class="btn btn-primary btn-sm" data-add="${section.key}">${esc(section.add)}</button>` : ""}
 						</div>
 						<table class="table table-bordered" style="background:var(--card-bg)">
@@ -89,6 +89,9 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 			edit_rule(configs.find((c) => c.id === $(this).attr("data-rule")));
 		});
 		$body.find("[data-add-rule]").on("click", () => edit_rule(null));
+		$body.find("[data-info]").on("click", function () {
+			explain(SECTIONS.find((x) => x.key === $(this).attr("data-info")));
+		});
 		$body.find("[data-add]").on("click", function () {
 			edit(SECTIONS.find((s) => s.key === $(this).attr("data-add")), null);
 		});
@@ -104,12 +107,71 @@ frappe.pages["dms-bay-configs"].on_page_load = (wrapper) => {
 		});
 	}
 
+	// The two-line explanation of a section and, for each size configured on it, the system's own sums (the same
+	// functions allocation uses), so what is written here and what happens on receiving cannot drift apart.
+	function explain(section) {
+		const rows = configs.filter(section.has);
+		const floor = section.key === "floor" || section.key === "buffer";
+		const limits = (text) =>
+			String(text || "").split(/\r?\n/).map((l) => l.match(/^\s*([\d.]+)\s*[xX*\u00d7]\s*([\d.]+)\s*=/)).filter(Boolean).map((m) => ({ widthMm: Number(m[1]), heightMm: Number(m[2]) }));
+		const entries = [];
+		rows.forEach((c) => {
+			let sizes = c.sizes || [];
+			if (section.key === "floor") {
+				const listed = limits(c.floorSizeLimits);
+				const side = Math.max(1, (c.interlockBelowMm || 610) - 10);
+				sizes = listed.length ? listed : [c.floorMethod === "Interlocked" ? { widthMm: side, heightMm: side } : { widthMm: 600, heightMm: 1200 }];
+			}
+			sizes.forEach((sz) => entries.push({ label: `${c.name}: ${sz.widthMm} x ${sz.heightMm}`, config: c.name, w: sz.widthMm, h: sz.heightMm }));
+		});
+		const f = (n) => String(Math.round(n * 10) / 10);
+		const table = (pairs) => `<table class="table table-bordered table-sm" style="background:var(--card-bg)"><tbody>${pairs.map(([k, v], i) => `<tr><td style="width:38%" class="text-muted">${esc(k)}</td><td${i === pairs.length - 1 ? " style=\"font-weight:600\"" : ""}>${esc(v)}</td></tr>`).join("")}</tbody></table>`;
+		const d = new frappe.ui.Dialog({
+			title: section.title,
+			size: "large",
+			fields: [
+				{ fieldtype: "HTML", fieldname: "lines", options: `<p>${esc(section.description)}</p>` },
+				{ fieldname: "pick", fieldtype: "Select", label: __("Show the calculation for"), options: entries.map((e) => e.label), default: entries[0]?.label, change: () => show() },
+				{ fieldtype: "HTML", fieldname: "calc" },
+			],
+		});
+		async function show() {
+			const e = entries.find((x) => x.label === d.get_value("pick"));
+			const $c = d.fields_dict.calc.$wrapper;
+			if (!e) return $c.html(`<p class="text-muted">${__("No sizes are listed yet. Add one and its calculation appears here.")}</p>`);
+			const p = await frappe.call({ method: API + (floor ? "floor_preview" : "size_preview"), args: { config: e.config, width_mm: e.w, height_mm: e.h }, type: "GET" }).then((r) => r.message);
+			if (floor) {
+				if (!p.fits) return $c.html(`<p class="text-muted">${__("A tile this size is not piled on the floor by this row.")}</p>`);
+				const tall = Math.max(p.tileWidthMm, p.tileHeightMm);
+				$c.html(table([
+					[__("Floor"), `${f(p.bayLengthMm)} x ${f(p.bayWidthMm)} mm`],
+					...(p.method === "interlock" && p.boxesPerTier ? [[__("A full tier"), `${f(tall)} / ${f(p.boxThicknessMm)} = ${p.boxesPerTier} ${__("boxes (next tier turned a right angle)")}`]] : []),
+					[__("One stack takes"), `${f(p.footprintAlongMm)} x ${f(p.footprintAcrossMm)} mm`],
+					[__("Stacks that fit"), `${p.stacksAlong} x ${p.stacksAcross} = ${p.stacksFit}`],
+					[__("Boxes in a stack"), String(p.boxesPerStack)],
+					[__("Whole bay"), `${p.stacksFit} x ${p.boxesPerStack} = ${p.capacityBoxes.toLocaleString()} ${__("boxes")}`],
+				]));
+			} else {
+				$c.html(table([
+					[__("Slots along the length"), `(${f(p.bayLengthMm)} + ${f(p.slotGapMm)}) / (${f(p.tileWidthMm)} + ${f(p.slotGapMm)}) = ${p.slots}`],
+					[__("Lower row across the width"), `${f(p.bayWidthMm)} / ${f(p.boxThicknessMm)} = ${p.lowerStackBoxes} ${__("boxes")}`],
+					[__("Upper rows"), `${p.lowerStackBoxes} - ${p.backMarginBoxes} ${__("back")} - ${p.frontMarginBoxes} ${__("front")} = ${p.upperStackBoxes} ${__("boxes")}`],
+					[__("Levels"), `(${f(p.bayHeightMm)} + ${f(p.topClearanceMm)}) / ${f(p.tileHeightMm)} = ${p.stacks}`],
+					[__("One slot"), `${p.lowerStackBoxes} + ${p.upperStackBoxes} x ${Math.max(0, p.stacks - 1)} = ${p.boxesPerSlot} ${__("boxes")}`],
+					[__("Whole bay"), `${p.slots} x ${p.boxesPerSlot} = ${p.capacityBoxes.toLocaleString()} ${__("boxes")}`],
+				]));
+			}
+		}
+		d.show();
+		show();
+	}
+
 	// Not about a kind of bay: which bay series a lot may go to at all, by tile size or lot size.
 	function series_rules() {
 		const rows = configs.filter((c) => c.appliesTo === "series rule");
 		return `<div style="margin:18px 0">
 			<div class="flex justify-between" style="align-items:flex-end;margin-bottom:6px">
-				<div style="max-width:760px"><h5 style="margin:0">${__("Which series a lot goes to")}</h5><div class="small text-muted">${__("A lot that matches a rule is offered those bay series only, and what doesn't fit there is left unplaced. Delete a rule to lift it.")}</div></div>
+				<div style="max-width:760px"><h5 style="margin:0">${__("Which series a lot goes to")}</h5><div class="small text-muted">${__("Tiles go to floor or stand bays by size: a tile under the interlock size to floor bays, a size a stand row lists to stand bays. A rule here is an optional extra that narrows a lot to certain series. Delete a rule to lift it.")}</div></div>
 				${can_edit ? `<button class="btn btn-primary btn-sm" data-add-rule>${__("Add rule")}</button>` : ""}
 			</div>
 			<table class="table table-bordered" style="background:var(--card-bg)">

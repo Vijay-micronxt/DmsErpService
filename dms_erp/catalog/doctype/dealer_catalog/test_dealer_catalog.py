@@ -1,7 +1,10 @@
+from unittest.mock import patch
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
 from dms_erp.catalog import dealer_catalog_api as api
+from dms_erp.catalog import dealer_codes
 from dms_erp.catalog.setup import setup_catalog
 from dms_erp.pricing import api as pricing_api
 from dms_erp.pricing.setup import setup_pricing
@@ -32,12 +35,23 @@ def make_supplier(supplier_name):
 	return supplier_name
 
 
+def use_settings(cls, enable_all: int, codes: int):
+	"""Sets the two dealer-catalog switches for a test class and puts them back afterwards."""
+	for field, value in (("enable_all_items_for_dealers", enable_all), ("show_dealer_item_code", codes)):
+		before = frappe.db.get_single_value("DMS Sales Settings", field)
+		frappe.db.set_single_value("DMS Sales Settings", field, value)
+		cls.addClassCleanup(frappe.db.set_single_value, "DMS Sales Settings", field, before)
+
+
 class TestDealerCatalog(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
 		setup_catalog()
 		setup_pricing()
+		# These tests are about switching items on one by one, so they start from "nothing on" and with
+		# dealer codes generated; TestEveryItemOnByDefault covers the defaults.
+		use_settings(cls, enable_all=0, codes=1)
 		cls.item_a = "DCAT-TEST-A"
 		cls.item_b = "DCAT-TEST-B"
 		make_item(cls.item_a, "Vitrified")
@@ -263,3 +277,97 @@ class TestDealerCatalog(FrappeTestCase):
 		html = api.dealer_catalog_export(self.dealer, include_price=True)
 
 		self.assertIn("No items are currently visible", html)
+
+
+class TestEveryItemOnByDefault(FrappeTestCase):
+	"""Client decision, 30 Dec 2026: every item is enabled for every dealer until staff switch it off, and
+	a dealer code exists only while "Generate Dealer Code" is ticked."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		setup_catalog()
+		setup_pricing()
+		use_settings(cls, enable_all=1, codes=0)
+		cls.item_a = "DCAT-DEFAULT-A"
+		make_item(cls.item_a, "Vitrified")
+
+	def tearDown(self):
+		# Tests switch these two settings; each starts from the class's own (default on, codes off).
+		frappe.db.set_single_value("DMS Sales Settings", "show_dealer_item_code", 0)
+
+	def _dealer(self, name):
+		dealer = make_dealer(name)
+		self.addCleanup(lambda: frappe.db.exists("Dealer Catalog", dealer) and frappe.delete_doc("Dealer Catalog", dealer, force=True, ignore_permissions=True))
+		return dealer
+
+	def _codes(self, item, dealer):
+		return frappe.get_all("Item Customer Detail", filters={"parent": item, "customer_name": dealer}, pluck="ref_code")
+
+	def test_a_new_dealer_can_order_every_item(self):
+		dealer = self._dealer("Default Catalog Dealer")
+		self.assertTrue(api.is_visible(dealer, self.item_a))
+		self.assertIn(self.item_a, api.catalog_for(dealer))
+		self.assertEqual(api.category_coverage(dealer, "Vitrified")["visible"], api.category_coverage(dealer, "Vitrified")["total"])
+
+	def test_a_new_item_reaches_a_dealer_who_already_has_a_catalog(self):
+		dealer = self._dealer("Default Catalog Dealer Two")
+		make_item("DCAT-DEFAULT-LATER", "Vitrified")
+		self.assertTrue(api.is_visible(dealer, "DCAT-DEFAULT-LATER"))
+		self.assertEqual(frappe.db.count("Dealer Catalog Item", {"parent": dealer, "item": "DCAT-DEFAULT-LATER"}), 1)
+
+	def test_hiding_one_item_leaves_the_rest_on(self):
+		dealer = self._dealer("Default Catalog Dealer Three")
+		before = len(api.catalog_for(dealer))
+		api.set_product_visibility(dealer, self.item_a, False)
+		self.assertFalse(api.is_visible(dealer, self.item_a))
+		self.assertEqual(len(api.catalog_for(dealer)), before - 1)
+
+	def test_hiding_from_a_dealer_who_has_no_catalog_yet_still_leaves_the_rest_on(self):
+		dealer = self._dealer("Default Catalog Dealer Four")
+		frappe.delete_doc("Dealer Catalog", dealer, force=True, ignore_permissions=True)
+		api.set_product_visibility(dealer, self.item_a, False)
+		self.assertFalse(api.is_visible(dealer, self.item_a))
+		self.assertTrue(len(api.catalog_for(dealer)) > 0)
+
+	def test_switching_the_default_off_gives_a_new_dealer_nothing(self):
+		self.addCleanup(frappe.db.set_single_value, "DMS Sales Settings", "enable_all_items_for_dealers", 1)
+		frappe.db.set_single_value("DMS Sales Settings", "enable_all_items_for_dealers", 0)
+		dealer = self._dealer("Default Catalog Dealer Five")
+		self.assertFalse(frappe.db.exists("Dealer Catalog", dealer))
+		self.assertEqual(api.catalog_for(dealer), [])
+
+	def test_no_dealer_code_is_made_while_the_setting_is_off(self):
+		dealer = self._dealer("Default Catalog Dealer Six")
+		api.set_product_visibility(dealer, self.item_a, True)
+		self.assertEqual(self._codes(self.item_a, dealer), [])
+
+	def test_the_code_is_made_and_shown_once_the_setting_is_on(self):
+		dealer = self._dealer("Default Catalog Dealer Seven")
+		frappe.db.set_single_value("DMS Sales Settings", "show_dealer_item_code", 1)
+		api.set_product_visibility(dealer, self.item_a, True)
+		code = self._codes(self.item_a, dealer)[0]
+		self.assertRegex(code, r"^[A-Z0-9]{3}-\d{4}$")
+		self.assertIn(code, api.dealer_catalog_export(dealer, include_price=False))
+
+	def test_ticking_the_setting_makes_the_codes_that_were_skipped(self):
+		dealer = self._dealer("Default Catalog Dealer Eight")
+		self.assertEqual(self._codes(self.item_a, dealer), [])
+		frappe.db.set_single_value("DMS Sales Settings", "show_dealer_item_code", 1)
+		# It commits per dealer, which would keep this test's rows past its rollback.
+		with patch("frappe.db.commit"):
+			dealer_codes.generate_for_all_dealers([dealer])
+			self.assertEqual(len(self._codes(self.item_a, dealer)), 1)
+			first = self._codes(self.item_a, dealer)
+			dealer_codes.generate_for_all_dealers([dealer])
+		self.assertEqual(self._codes(self.item_a, dealer), first)
+
+	def test_an_existing_code_is_hidden_from_the_export_while_the_setting_is_off(self):
+		dealer = self._dealer("Default Catalog Dealer Nine")
+		frappe.db.set_single_value("DMS Sales Settings", "show_dealer_item_code", 1)
+		api.set_product_visibility(dealer, self.item_a, True)
+		code = self._codes(self.item_a, dealer)[0]
+		frappe.db.set_single_value("DMS Sales Settings", "show_dealer_item_code", 0)
+		html = api.dealer_catalog_export(dealer, include_price=False)
+		self.assertIn(self.item_a, html)
+		self.assertNotIn(code, html)

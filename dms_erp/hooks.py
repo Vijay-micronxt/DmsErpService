@@ -96,7 +96,13 @@ doc_events = {
 		"on_update": "dms_erp.warehouse.bay_api.on_warehouse_update",
 	},
 	# The box thickness is worked out from the tile thickness, pieces per box and packing type (catalog/box_thickness.py).
-	"Item": {"validate": "dms_erp.catalog.box_thickness.on_item_validate"},
+	"Item": {
+			"validate": "dms_erp.catalog.box_thickness.on_item_validate",
+			# Every dealer's catalog gets the new item (catalog/dealer_catalog_api.py).
+			"after_insert": "dms_erp.catalog.dealer_catalog_api.on_item_insert",
+		},
+		# A new dealer starts with every item enabled.
+		"Customer": {"after_insert": "dms_erp.catalog.dealer_catalog_api.on_customer_insert"},
 	"Sales Invoice": {
 		"on_submit": "dms_erp.sales.tally_sync.on_submit",
 		"on_update_after_submit": "dms_erp.sales.tally_sync.on_update_after_submit",

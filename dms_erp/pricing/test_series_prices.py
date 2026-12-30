@@ -1,3 +1,5 @@
+import json
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -59,6 +61,17 @@ class TestSeriesPrices(FrappeTestCase):
 		self.assertEqual([row["item"] for row in result["preview"]["items"]], [left])
 		record = pricing_api.get_price_record(chosen)
 		self.assertEqual((record["status"], len(record["history"])), ("Approved", 3))
+
+	def test_the_desk_button_sends_items_and_rates_as_json_text(self):
+		# frappe.call from Desk form-encodes a list and an object as JSON text; the typed signature used to
+		# refuse that ("Argument 'items' should be of type list[str] but got str") before anything ran.
+		series = self._series("SP Desk Series")
+		item = self._item("SP-DESK", series)
+		rates = self._rates(dealer=400)
+		series_prices.save_series_prices(series, rates)
+		result = series_prices.apply_series_prices(series, json.dumps([item]), json.dumps(rates))
+		self.assertEqual(result["applied"], 1)
+		self.assertEqual(pricing_api.get_dealer_price(item), 400)
 
 	def test_an_item_with_no_price_proposal_gets_the_price_and_a_comment(self):
 		series = self._series("SP Comment Series")

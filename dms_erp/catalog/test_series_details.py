@@ -1,3 +1,5 @@
+import json
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
@@ -52,6 +54,14 @@ class TestSeriesDetails(FrappeTestCase):
 		self.assertEqual((change["old"], change["new"], change["overwrite"]), ("Matt", "Glossy", True))
 
 		series_details.apply_series_details(series, [item], overwrite=True)
+		self.assertEqual(frappe.db.get_value("Item", item, "custom_finish"), "Glossy")
+
+	def test_the_desk_button_sends_items_as_json_text(self):
+		# frappe.call from Desk form-encodes a list as JSON text, which the list[str] signature refused.
+		series = self._series("SD Desk Series", finish="Glossy")
+		item = self._item("SD-DESK", series)
+		result = series_details.apply_series_details(series, json.dumps([item]), fields=json.dumps(["finish"]))
+		self.assertEqual(result["applied"], 1)
 		self.assertEqual(frappe.db.get_value("Item", item, "custom_finish"), "Glossy")
 
 	def test_only_the_chosen_fields_and_items_change(self):

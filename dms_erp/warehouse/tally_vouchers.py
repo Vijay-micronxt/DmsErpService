@@ -18,9 +18,10 @@ fixed-amount tax rows on the ledger's own Account, with Tally's sign (as is on a
 a purchase); the sales / purchase ledger of each line is its income / expense account.
 
 A purchase may bring what the ERP lacks, so there (and only there) a missing Item is created, with
-the Tally stock group as its Item Group, and a missing Batch is created for the line's lot. Both
-are returned in `newItems` / `newBatches` for review. Everything else missing -- a customer, a
-supplier, a godown, an account, or an item or batch on a SALE -- is reported, never invented: one
+the Tally stock group as its Item Group. A missing Batch is created on any stock line, sale or
+purchase, because Tally is billed in parallel and a sale can name a lot the ERP has not received
+yet. Both are returned in `newItems` / `newBatches` for review. Everything else missing -- a
+customer, a supplier, a godown, an account, or an item on a SALE -- is reported, never invented: one
 voucher is one draft, all or nothing, and a half-made invoice would misstate the books more
 quietly than a missing one. Receipts, payments and contra go through tally_money.py (Payment Entry
 or Journal Entry). Credit and debit notes are Sales / Purchase Invoice returns (_build_return); Stock Journals are Stock
@@ -424,9 +425,11 @@ def _line(row: dict, voucher: dict, company: str, cache: dict, creating: bool, n
 		label = _clean(row.get("batch"))
 		if not label:
 			raise TallyVoucherError(_("Batch missing on {0}.").format(item))
-		batch = _ensure_batch(label, item, new_batches) if creating else resolve_batch(label, item)
-		if not batch:
-			raise TallyVoucherError(_("Batch not in the ERP: {0} / {1}").format(item, label))
+		# Created on a sale too: Tally is billed in parallel, so a sale can name a lot whose purchase
+		# has not reached the ERP yet. Refusing it left the invoice out of the books for good; an
+		# empty Batch only lets the draft exist (stock is checked when it is submitted, not now), and
+		# the lot is listed in newBatches for review.
+		batch = _ensure_batch(label, item, new_batches)
 		out.update({"batch_no": batch, "use_serial_batch_fields": 1})
 	ledger = _clean(row.get("account"))
 	if ledger and voucher["type"] != "Delivery Note":

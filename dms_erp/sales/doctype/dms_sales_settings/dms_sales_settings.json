@@ -32,6 +32,8 @@
   "dealer_sales_can_view_invoices",
   "dealer_item_code_section",
   "show_dealer_item_code",
+  "dealer_catalog_section",
+  "enable_all_items_for_dealers",
   "tally_sync_section",
   "show_tally_to_erp",
   "show_erp_to_tally"
@@ -211,9 +213,22 @@
   },
   {
    "default": "0",
+   "description": "Off: no dealer code is made and only the item name shows everywhere. On: a code (e.g. ABC-0001) is made for every item a dealer can order and shown next to the name.",
    "fieldname": "show_dealer_item_code",
    "fieldtype": "Check",
-   "label": "Show Dealer Item Code on Sales Documents"
+   "label": "Generate Dealer Code"
+  },
+  {
+   "fieldname": "dealer_catalog_section",
+   "fieldtype": "Section Break",
+   "label": "Dealer Catalog"
+  },
+  {
+   "default": "1",
+   "description": "On: every dealer can order every item, and each new dealer and new item is enabled automatically. Staff switch items off per dealer. Off: items start switched off and are enabled dealer by dealer.",
+   "fieldname": "enable_all_items_for_dealers",
+   "fieldtype": "Check",
+   "label": "Enable all items for every dealer"
   },
   {
    "fieldname": "tally_sync_section",
@@ -238,7 +253,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-21 17:00:00.000000",
+ "modified": "2026-12-30 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Sales",
  "name": "DMS Sales Settings",

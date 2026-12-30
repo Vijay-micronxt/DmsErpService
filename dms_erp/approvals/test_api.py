@@ -161,6 +161,15 @@ class TestApprovalsApi(FrappeTestCase):
 		self.assertIsNone(decided["referenceName"])
 		self.assertEqual(frappe.db.count("Quotation"), before)
 
+	def test_nobody_decides_a_request_they_raised_themselves(self):
+		raised = approvals_api.raise_approval_request(
+			trigger_type="Discount Over Price List", reason="Own request", payload={}, reference_doctype="Quotation"
+		)
+		# Administrator holds Management and also raised it: still not theirs to decide.
+		with self.assertRaises(frappe.PermissionError):
+			approvals_api.decide_approval(raised["id"], "Approved")
+		self.assertEqual(frappe.db.get_value("Approval Request", raised["id"], "status"), "Pending")
+
 	def test_deciding_twice_is_rejected(self):
 		frappe.set_user(self.sales_user)
 		queued = self._create_quotation(

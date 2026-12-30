@@ -1073,6 +1073,8 @@ class TestWhatsAppQuotationBeforeOrder(FrappeTestCase):
 		dealer_catalog_api.set_product_visibility(cls.dealer, cls.unpriced_item, True)
 
 		cls.unassigned_item = make_item("WAQ-UNASSIGNED", "Vitrified")
+		# Every item is on for a dealer by default, so "not in their catalog" has to be made so.
+		dealer_catalog_api.set_product_visibility(cls.dealer, cls.unassigned_item, False)
 
 	def _lead(self, item, qty="220", message="No note", phone=None, **extra):
 		variables = {"order_item_code": item, "order_qty_band": qty, "order_note": "No note", **extra}

@@ -26,6 +26,7 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, now_datetime, today
 
 from dms_erp.auth.middleware import signed_in_with_api_key
+from dms_erp.catalog import dealer_codes
 from dms_erp.catalog.api import _serialize as _serialize_item
 from dms_erp.catalog.api import get_product, resolve_dealer_code
 from dms_erp.catalog.dealer_catalog_api import _dealer_catalog_export_html, browsable_catalog_for, catalog_for, is_visible
@@ -129,7 +130,7 @@ def _enquiry_for_key(data: dict) -> dict:
 	return {**_only(data, _KEY_ENQUIRY_FIELDS), "items": _lines_for_key(data["items"])}
 
 
-def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False) -> dict:
+def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False, with_price: bool | None = None) -> dict:
 	"""A trimmed, dealer-safe view of catalog.api.get_product's full serialization --
 	drops dealerCodes (every dealer's own item code for this item, including other
 	dealers') down to just this dealer's own code, and adds the top-3 on-hand
@@ -146,6 +147,13 @@ def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False) -> di
 	(popped below) -- that one is the flat, generic "Dealer" list rate with no
 	dealer param, wrong for a Master Dealer or a dealer with a tagged override list.
 
+	`price` is left out altogether (not null) when the signed-in person's role may not see prices in
+	DMS Sales Settings -- the same tick orders, quotations and invoices already obey. Omitting the key
+	is what lets the portal tell "not allowed" from null ("no price resolved", shown as Price on
+	request); a null would suggest a price exists but is unpublished. The catalog screens used to
+	skip this gate, so an unticked role still got every price in the response. `with_price` lets a
+	list work the permission out once rather than once per row; None looks it up.
+
 	`orderable` (ISS-2026-00644) is whether this item is actually in this dealer's
 	Dealer Catalog assignment (dealer_catalog_api.is_visible) -- get_catalog now shows
 	every sellable item, assigned or not, so the frontend needs this flag to tell an
@@ -156,10 +164,13 @@ def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False) -> di
 	product = _serialize_item(frappe.get_doc("Item", item_code) if every_batch else frappe.get_cached_doc("Item", item_code))
 	own_code = next((row["customerItemCode"] for row in product["dealerCodes"] if row["dealer"] == dealer), None)
 	# Pacific's own code in the dealer's row is a stand-in until the dealer's real code is entered.
-	own_code = None if own_code == item_code else own_code
+	own_code = None if own_code == item_code or not dealer_codes.shown() else own_code
 	del product["dealerCodes"]
 	product.pop("dealerPrice", None)
-	product["price"] = get_price_for_dealer(item_code, dealer)
+	if with_price is None:
+		with_price = dealer_roles.can("see_price")
+	if with_price:
+		product["price"] = get_price_for_dealer(item_code, dealer)
 	# Client finding "stock accuracy" -- a dealer only ever sees availableStockQty (damage/
 	# display-bay stock already excluded), never the raw staff-facing total.
 	product.pop("stockQty", None)
@@ -334,8 +345,9 @@ def get_catalog(
 		{**params, "limit": limit, "offset": offset},
 		pluck=True,
 	)
+	with_price = dealer_roles.can("see_price")
 	return {
-		"items": [_item_for_key(_catalog_entry(code, dealer)) for code in codes],
+		"items": [_item_for_key(_catalog_entry(code, dealer, with_price=with_price)) for code in codes],
 		"total": total,
 		"limit": limit,
 		"offset": offset,
@@ -784,7 +796,8 @@ def suggest_alternatives(item: str, limit: int = 5) -> list[dict]:
 		candidates = item_codes
 
 	ranked = sorted(candidates, key=lambda code: total_stock_for_item(code), reverse=True)
-	entries = [_catalog_entry(code, dealer) for code in (picks + ranked)[:limit]]
+	with_price = dealer_roles.can("see_price")
+	entries = [_catalog_entry(code, dealer, with_price=with_price) for code in (picks + ranked)[:limit]]
 	for entry in entries:
 		entry["isRecommended"] = entry["id"] in picks
 	return entries

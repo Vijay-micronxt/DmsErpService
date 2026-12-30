@@ -114,6 +114,25 @@ class TestOrderApi(FrappeTestCase):
 		self.assertEqual(converted["status"], "Converted to Order")
 		self.assertEqual(converted["linkedSalesOrder"], order["id"])
 
+	def test_cancelling_the_order_puts_its_inquiry_back_to_open(self):
+		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.item, qty=40, source="Phone")
+		order = order_api.create_order(
+			dealer=self.dealer,
+			lines=[{"item": self.item, "qty": 40}],
+			expected_dispatch=DISPATCH,
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+			inquiry=inquiry["id"],
+		)
+		self.assertEqual(inquiry_api.get_inquiry(inquiry["id"])["status"], "Converted to Order")
+
+		order_api.advance_order_stage(order["id"], "Cancelled")
+
+		reopened = inquiry_api.get_inquiry(inquiry["id"])
+		self.assertEqual(reopened["status"], "Open")
+		# The cancelled order stays named on it, as the record of what happened.
+		self.assertEqual(reopened["linkedSalesOrder"], order["id"])
+
 	def test_create_order_uses_the_dealers_tiered_price_not_the_flat_dealer_list(self):
 		series_api.create_series(
 			series_name="Order Test Series",

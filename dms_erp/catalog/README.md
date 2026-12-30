@@ -77,18 +77,20 @@ catalog visibility. Implemented.
   an unassigned item; `catalog_for`'s narrower assigned set is still what gates
   actually *ordering* it (`dealer_portal_api.convert_to_order`, comms.flow_api's
   WhatsApp order-placement path, and quotation_api unchanged).
-- **Every item starts switched off for every dealer** (client decision, Dec 2026). A dealer with
-  no Dealer Catalog can order nothing; staff switch items on per dealer (or per category) and only
-  those are orderable. This replaces the earlier "no catalog = everything" fallback and its
-  `_materialize_full_catalog` workaround (which existed because hiding one item from a dealer with
-  no catalog used to leave them with zero). Hiding from a dealer with nothing on is now simply a
-  no-op. Browsing is unchanged (ISS-2026-00644): a dealer still *sees* every sellable item, flagged
-  `orderable: false` until it is switched on. Items created later are not added to a dealer's
-  catalog automatically. `list_catalog_assignments` returns every existing catalog in one call (a
-  dealer missing from it has nothing on); the staff app uses it instead of calling `catalog_for`
-  once per dealer.
-- **Switching an item on generates the dealer's code** (`dealer_codes.ensure_rows`, client
-  requirement): an `Item Customer Detail` row for that dealer with a code made from the first three
+- **Every item starts switched on for every dealer** (client decision, 30 Dec 2026; this reverses the
+  December "everything off" rule). It is done by *making* a full catalog, not by a fallback: a new
+  Customer gets a Dealer Catalog holding every item (`dealer_catalog_api.on_customer_insert`), a new
+  Item is added to every existing catalog (`on_item_insert`, one SQL statement), and the patch
+  `enable_all_items_for_every_dealer` gave one to each existing dealer who had none (a catalog staff
+  had already chosen is left as it is). Every reader still treats a missing catalog as "nothing on",
+  so the staff app, dealer portal, WhatsApp flow and SQL listings needed no change. Staff switch items
+  off per dealer or per category; hiding from a dealer with no catalog yet makes the full one first,
+  so a first hide never leaves them with zero. `DMS Sales Settings` → *Enable all items for every
+  dealer* (on unless unticked) turns the default off, and then the older "nothing on until switched
+  on" behaviour applies. Browsing is unchanged (ISS-2026-00644). `list_catalog_assignments` returns
+  every catalog in one call.
+- **Switching an item on generates the dealer's code, only while "Generate Dealer Code" is ticked**
+  (`dealer_codes.ensure_rows`, client requirement; the setting is `DMS Sales Settings.show_dealer_item_code`): an `Item Customer Detail` row for that dealer with a code made from the first three
   letters or digits of their name and a per-dealer running number (`7SP-0001`). Issuing a sample
   does the same. Switching an item off keeps the code, and a code already there is never changed, so
   a dealer's own code typed over the generated one stays. `patches/generate_dealer_codes` replaced
@@ -188,11 +190,15 @@ with two custom fields for the sample issued mark and date. All reads and writes
 invoice lines. The old `Item Dealer Code` doctype is unused; `patches/move_dealer_codes_to_customer_items`
 copied its rows and left them in place.
 
-Whether the code is printed on sales documents is a per-client choice: `DMS Sales Settings.show_dealer_item_code`,
-off by default. One switch drives both ERP Desk (property setters on the five line doctypes, applied
-when the settings are saved) and the staff app (`dealer_item_code_shown`). The data is filled either
-way, so ticking it later shows codes on documents already saved with one. The dealer portal is not
-affected: there a dealer only ever sees their own code.
+Whether dealer codes exist at all is a per-client choice: `DMS Sales Settings.show_dealer_item_code`
+("Generate Dealer Code"), off by default. One switch: off means no code is made (enabling an item or
+issuing a sample leaves the row as the item's own code, the stand-in) and only the item name shows in ERP
+Desk, the staff app, the dealer portal, the sample sticker, print formats and the catalog export. On
+makes a code for every item enabled for a dealer and shows it. Ticking it queues
+`dealer_codes.generate_for_all_dealers` in the long queue: with every item on for every dealer that is
+one row per dealer per item, too many for the save request. It is safe to re-run (an existing code is
+never changed) and commits per dealer. The ERP Desk column is shown by property setters on the five
+line doctypes, applied when the settings are saved, and the staff app asks `dealer_item_code_shown`.
 
 ## Series details applied to items
 

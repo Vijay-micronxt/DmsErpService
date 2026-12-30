@@ -24,6 +24,7 @@
   "paid_by",
   "paid_at",
   "payment_entry",
+  "payments",
   "remarks"
  ],
  "fields": [
@@ -127,8 +128,15 @@
    "fieldname": "payment_entry",
    "search_index": 1,
    "fieldtype": "Link",
-   "label": "Payment Entry",
+   "label": "Latest Payment Entry",
    "options": "Payment Entry",
+   "read_only": 1
+  },
+  {
+   "fieldname": "payments",
+   "fieldtype": "Table",
+   "label": "Payments",
+   "options": "Labour Payment",
    "read_only": 1
   },
   {
@@ -139,7 +147,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-30 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Finance",
  "name": "Labour Attendance And Payment",

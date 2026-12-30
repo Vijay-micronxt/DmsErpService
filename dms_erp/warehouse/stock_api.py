@@ -29,5 +29,5 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 
 
 @frappe.whitelist(methods=["GET"])
-def validate_allocation(bay: str, qty: float, category: str, item: str | None = None):
-	return utils.validate_allocation(bay, qty, category, item)
+def validate_allocation(bay: str, qty: float, category: str, item: str | None = None, batch: str | None = None):
+	return utils.validate_allocation(bay, qty, category, item, batch)

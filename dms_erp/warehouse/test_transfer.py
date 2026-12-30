@@ -168,6 +168,32 @@ class TestTransfer(FrappeTestCase):
 		all_transfers = transfer_api.list_all_transfers()
 		self.assertEqual(len(all_transfers), baseline_total + 3)
 
+	def test_list_transfers_filters_by_type_reason_mover_and_bays(self):
+		made = transfer_api.transfer_stock(
+			from_bay="XFER-MAIN-01",
+			to_bay="XFER-BUF-01",
+			item=self.item,
+			batch_no="XFER-BATCH-1",
+			qty=1,
+			transfer_type="Main→Buffer",
+			reason="Consolidation",
+		)
+
+		def ids(**kwargs):
+			return [row["id"] for row in transfer_api.list_transfers(limit=100, **kwargs)["items"]]
+
+		self.assertIn(made["id"], ids(transfer_type="Main→Buffer", reason="Consolidation"))
+		self.assertIn(made["id"], ids(from_bay="XFER-MAIN-01", to_bay="XFER-BUF-01"))
+		self.assertIn(made["id"], ids(moved_by=frappe.session.user))
+		# Each filter narrows on its own, and the bays are not interchangeable.
+		self.assertNotIn(made["id"], ids(transfer_type="Buffer→Main"))
+		self.assertNotIn(made["id"], ids(reason="Damage Identified"))
+		self.assertNotIn(made["id"], ids(from_bay="XFER-BUF-01"))
+		self.assertNotIn(made["id"], ids(to_bay="XFER-MAIN-01"))
+		# A bay and a search together must both hold.
+		self.assertIn(made["id"], ids(from_bay="XFER-MAIN-01", search=self.item))
+		self.assertNotIn(made["id"], ids(from_bay="XFER-BUF-01", search=self.item))
+
 	def test_list_transfers_searches_by_item_and_filters_by_date(self):
 		made = transfer_api.transfer_stock(
 			from_bay="XFER-MAIN-01",

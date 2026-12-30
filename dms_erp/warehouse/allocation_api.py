@@ -59,6 +59,10 @@ def _assert_can_allocate():
 		frappe.throw(_("Only Warehouse or Management can allocate bays."), frappe.PermissionError)
 
 
+def weight_required() -> bool:
+	return bool(frappe.utils.cint(frappe.db.get_single_value("DMS Warehouse Settings", "require_batch_weight")))
+
+
 def _batch_weight_per_box_kg(batch_no: str | None) -> float | None:
 	if not batch_no:
 		return None
@@ -192,6 +196,54 @@ def list_allocations(
 @frappe.whitelist(methods=["GET"])
 def get_allocation(allocation: str):
 	return _serialize(frappe.get_doc("Bay Allocation", allocation))
+
+
+@frappe.whitelist(methods=["GET"])
+def get_putaway_guide(allocation: str) -> list[dict]:
+	"""What the person putting the boxes away needs for each line, in plain words: which kind of bay it is and how
+	to keep the boxes there. A floor or buffer bay (no stand) gets the stacking instruction the suggestion gave
+	(placement.plan, with the item's own box thickness); a stand bay says how boxes lean on the stand; a wall bay
+	says it is one stack. Read by the Desk Bay Allocation form so it does not leave the user to work it out."""
+	from dms_erp.warehouse import placement
+	from dms_erp.warehouse.bay_config import (
+		bay_placement,
+		config_for_bay,
+		load_configs,
+		tile_dims,
+	)
+	from dms_erp.warehouse.utils import item_packing
+
+	doc = frappe.get_doc("Bay Allocation", allocation)
+	configs = load_configs()
+	settings = placement.placement_settings()
+	guide = []
+	for row in doc.lines:
+		bay = frappe.get_doc("Warehouse", row.bay)
+		config = config_for_bay(bay, configs)
+		bay_type = bay.get("custom_bay_type")
+		if bay_type == "wall":
+			kind, how = _("Wall bay"), _("One stack against the wall, up to {0} boxes. Another batch or category cannot join it.").format(int((config or {}).get("wall_max_boxes") or 0))
+		elif bay_placement(bay, configs) == "floor":
+			kind = _("Buffer bay (floor)") if bay_type == "buffer" else _("Floor bay")
+			dims, thickness = tile_dims(row.item), item_packing(row.item)["boxThicknessMm"]
+			plan = placement.plan(dims, row.qty, config, settings, thickness)
+			how = (plan or {}).get("text") or _("Pile the boxes on the floor, one lot per stack.")
+		elif bay_type == "main":
+			kind, how = _("Stand bay"), _("Stand the boxes on edge and lean them on the stand, one in front of the other across the bay, slot by slot from the wall. Keep the back and front margin boxes free on the upper levels.")
+		else:
+			kind, how = (bay_type or "").replace("_", " ").title(), ""
+		guide.append(
+			{
+				"bay": bay.get("custom_bay_code"),
+				"item": row.item,
+				"batch": row.batch_no,
+				"qty": row.qty,
+				"kind": kind,
+				"how": how,
+				"confirmed": bool(row.confirmed),
+			}
+		)
+	return guide
 
 
 def _match_truck_rows(truck, entries: list[dict]) -> None:
@@ -329,6 +381,16 @@ def create_allocation(
 		if not entry["batch"]:
 			continue
 		weight = entry.get("weight_per_box_kg")
+		if weight is None and weight_required() and not (_batch_weight_per_box_kg(entry["batch"]) or item_weight_per_box_kg(entry["item"])):
+			# BRD C.1.3: the batch's weight is captured at inward. Off by default because an item with no
+			# standard weight would then not be receivable until someone types one; a client turns it on
+			# (DMS Warehouse Settings) once its items carry weights.
+			frappe.throw(
+				_("Enter the weight per box for {0} (batch {1}): it has no weight on the batch or the item.").format(
+					entry["item"], entry["batch"]
+				),
+				frappe.ValidationError,
+			)
 		ensure_batch(entry["item"], entry["batch"], weight_per_box_kg=weight)
 		if weight is not None:
 			# BRD C.6.1 -- "the actual batch weight ... is entered when inventory is received".
