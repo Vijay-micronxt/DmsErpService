@@ -2,7 +2,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
-from frappe.utils import add_days, today
+from frappe.utils import add_days, flt, today
 
 from dms_erp.catalog import dealer_catalog_api
 from dms_erp.catalog.setup import setup_catalog
@@ -471,6 +471,25 @@ class TestQuotationApi(FrappeTestCase):
 		self.assertEqual(line["priceListRate"], 560)  # round(500 * 1.12)
 		self.assertEqual(line["discountPercentage"], 10)
 		self.assertEqual(line["rate"], 504)  # round(560 * 0.9)
+
+	def test_a_discount_typed_in_desk_is_rounded_like_the_staff_app(self):
+		"""Desk keeps paise (465 less 5% = 441.75); the staff app quotes 442. Same line, same total."""
+		staff = self._create_quotation(
+			dealer=self.dealer, lines=[{"item": self.priced_item, "qty": 10, "discount_percentage": 5}], markup_pct=3.3,
+			save_as_draft=True,
+		)
+		doc = frappe.get_doc("Quotation", staff["id"])
+		desk = frappe.copy_doc(doc)
+		desk.items[0].rate = flt(desk.items[0].price_list_rate * 0.95, 2)
+		desk.insert()
+		self.assertEqual(desk.items[0].rate, doc.items[0].rate)
+		self.assertEqual(desk.total, doc.total)
+
+		typed = frappe.copy_doc(doc)
+		typed.items[0].discount_percentage = 0
+		typed.items[0].rate = 440.5  # a rate staff typed over the price is left alone
+		typed.insert()
+		self.assertEqual(typed.items[0].rate, 440.5)
 
 	def test_create_quotation_rejects_an_out_of_range_discount(self):
 		with self.assertRaises(frappe.ValidationError):

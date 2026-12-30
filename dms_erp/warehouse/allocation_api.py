@@ -16,7 +16,7 @@ prefers the PO line's negotiated rate over the Phase 2 price proposal's purchase
 A truck with no PO (poId is optional in the frontend too) still posts a standalone
 receipt against just the supplier.
 
-`get_allocation_qr_codes` (Phase 13) generates one QR image per bay split, encoding
+`_lot_qr_rows` (Phase 13) generates one QR image per bay split, encoding
 the exact "PI-ITEM|<item>|<batch>|<bayCode>" string `resolve_scan` below already
 parses — so a scan straight off the printed slip resolves the lot with no new scan
 format to support. Codes are generated on demand from `qrcode` (declared as this
@@ -472,10 +472,10 @@ def mark_allocation_printed(allocation: str):
 	return _serialize(doc)
 
 
-@frappe.whitelist(methods=["GET"])
-def get_allocation_qr_codes(allocation: str):
-	"""One QR per bay split on this allocation slip — each encodes the same
-	"PI-ITEM|<item>|<batch>|<bayCode>" format resolve_scan already parses."""
+def _lot_qr_rows(allocation: str):
+	"""One QR per bay split on this allocation — each encodes the same
+	"PI-ITEM|<item>|<batch>|<bayCode>" format resolve_scan already parses. Not an endpoint: nothing
+	prints the QR codes on their own any more, only the box-sticker data builds on them."""
 	doc = frappe.get_doc("Bay Allocation", allocation)
 	out = []
 	for row in doc.lines:
@@ -501,18 +501,18 @@ def get_box_sticker_data(allocation: str):
 	"""BRD C.6.4 box/inward sticker layout — one row per bay split, everything the
 	sticker Print Format needs (company item code, product name, size/finish/series,
 	batch + date of manufacture, bay, boxes, weight, PR + supplier references), on
-	top of the same QR payload get_allocation_qr_codes already generates. This is the
+	top of the same QR payload _lot_qr_rows already generates. This is the
 	data layer only: the sticker's actual visual layout is a Frappe Print Format,
 	whose label size/printer hardware the BRD itself leaves for setup-time
 	confirmation with Pacific, not something this endpoint can decide.
 
 	The dealer sample sticker (BRD C.10) is a separate layout — see
-	catalog.sample_api.render_sample_sticker_html — built against the Sample &
+	print_api.render_sample_sticker_html (the ERP "Pacific - Dealer Sample Sticker 90x45" print format) — built against the Sample &
 	Display Management module instead of this one, since it has no batch/bay/PR
 	fields to speak of, just a dealer-specific QR and the product name."""
 	doc = frappe.get_doc("Bay Allocation", allocation)
 	rows = []
-	for qr in get_allocation_qr_codes(allocation):
+	for qr in _lot_qr_rows(allocation):
 		item_doc = frappe.get_cached_doc("Item", qr["itemCode"])
 		batch = frappe.db.get_value("Batch", qr["batchNumber"], ["manufacturing_date", "custom_batch_weight_kg"], as_dict=True) or {}
 		weight_per_box_kg = batch.get("custom_batch_weight_kg")

@@ -150,6 +150,25 @@ class TestPickingApi(FrappeTestCase):
 			picking_api.patch_task(task["id"], {"allocated": -1})
 		self.assertEqual(picking_api.patch_task(task["id"], {"allocated": 5})["allocated"], 5)
 
+	def test_the_desk_form_is_held_to_the_same_rules(self):
+		"""The Desk saves a Pick Task directly, not through patch_task, so the rule lives on the doctype."""
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+
+		doc = frappe.get_doc("Pick Task", task["id"])
+		doc.allocated_qty = 99
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc.allocated_qty = 0
+		doc.status = "Picked"
+		with self.assertRaises(frappe.ValidationError):
+			doc.save()
+		doc = frappe.get_doc("Pick Task", task["id"])
+		doc.allocated_qty = 5
+		doc.status = "Picked"
+		doc.save()  # allocated, so picking it is fine
+		self.assertEqual(frappe.db.get_value("Pick Task", task["id"], "status"), "Picked")
+
 	def test_a_picked_task_cannot_be_emptied_afterwards(self):
 		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]
@@ -192,6 +211,26 @@ class TestPickingApi(FrappeTestCase):
 		frappe.set_user("Guest")
 		with self.assertRaises(frappe.PermissionError):
 			picking_api.auto_allocate(task["id"])
+
+	def test_pending_first_lists_work_to_do_before_finished_picks_and_pages_across_both(self):
+		item = self._stocked_item(stock=30)
+		orders = [self._make_order_in_picking(qty=5, item=item) for _ in range(3)]
+		first = picking_api.list_pick_tasks(orders[0]["id"])["items"][0]["id"]
+		picking_api.auto_allocate(first)
+		picking_api.patch_task(first, {"status": "Picked"})
+
+		plain = [t["id"] for t in picking_api.list_pick_tasks(search=item, limit=10)["items"]]
+		self.assertEqual(plain[0], first, "the default order is still oldest first")
+
+		ordered = [t["id"] for t in picking_api.list_pick_tasks(search=item, limit=10, pending_first=True)["items"]]
+		self.assertEqual(ordered[-1], first)
+		self.assertEqual(sorted(ordered), sorted(plain))
+
+		paged = []
+		for offset in range(3):
+			page = picking_api.list_pick_tasks(search=item, limit=1, offset=offset, pending_first=True)["items"]
+			paged += [t["id"] for t in page]
+		self.assertEqual(paged, ordered)
 
 	def test_list_pick_tasks_is_paginated(self):
 		items = []

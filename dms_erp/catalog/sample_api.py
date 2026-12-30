@@ -39,7 +39,6 @@ pullback_display only records the condition and resell/write-off/clearance
 decision (BRD C.10.4); it does not move stock.
 """
 
-from html import escape as _esc
 
 import frappe
 from frappe import _
@@ -163,6 +162,16 @@ def top_dealers(item: str | None = None, months: int = TOP_DEALER_WINDOW_MONTHS,
 	]
 
 
+def _dealer_item_code(doc) -> str | None:
+	"""The code this dealer knows the item by (Customer Items on the Item). Staff read it off the sticker
+	to match a sample to the dealer's own price list, so it is shown only once a sample is issued; a code
+	equal to the item's own is the old placeholder and counts as none (same rule as dealer_codes.fill_lines)."""
+	if not doc.sample_qr_code:
+		return None
+	code = dealer_codes.codes_for(doc.dealer, [doc.item]).get(doc.item)
+	return code if code and code != doc.item else None
+
+
 def _serialize_request(doc) -> dict:
 	return {
 		"id": doc.name,
@@ -175,6 +184,7 @@ def _serialize_request(doc) -> dict:
 		"approver": doc.approver,
 		"batch": doc.batch,
 		"sampleQrCode": doc.sample_qr_code,
+		"dealerItemCode": _dealer_item_code(doc),
 	}
 
 
@@ -438,7 +448,9 @@ def issue_sample(request: str, bay: str, batch_no: str | None = None, photo: str
 	entry.insert(ignore_permissions=True)
 	entry.submit()
 
-	qr_code = f"{doc.item}-{frappe.generate_hash(length=6).upper()}"
+	# BRD C.10.1: "a per-dealer prefix/suffix over the item code". The dealer prefix makes the code
+	# readable on its own; the random tail stays because two dealers can share a three-letter prefix.
+	qr_code = f"{doc.item}-{dealer_codes.dealer_prefix(doc.dealer)}-{frappe.generate_hash(length=6).upper()}"
 	doc.sample_qr_code = qr_code
 	doc.approval_status = "Issued"
 	doc.flags.dms_action = True
@@ -490,23 +502,6 @@ def issue_samples_bulk(requests: list[str], bay: str, batch_no: str | None = Non
 	return {"items": [issue_sample(name, bay, batch_no) for name in requests]}
 
 
-# The page is the label and has no margin of its own: a page margin inside a 2x1in page left the 2x1in
-# sticker taller than the printable area, so the browser spilled it onto a second sheet (reported).
-# A name is clamped to a few lines because tile names run to 80 characters and must not push the label over.
-_SAMPLE_STICKER_CSS = """
-	@page { size: 2in 1in; margin: 0; }
-	* { box-sizing: border-box; }
-	html, body { margin: 0; width: 2in; height: 1in; overflow: hidden; font-family: -apple-system, Helvetica, Arial, sans-serif; }
-	.sticker { width: 2in; height: 1in; padding: 0.06in; display: flex; gap: 0.06in; align-items: center; break-inside: avoid; page-break-inside: avoid; }
-	.sticker .qr { width: 0.8in; height: 0.8in; flex-shrink: 0; image-rendering: pixelated; }
-	.sticker .info { min-width: 0; flex: 1; font-size: 6.5pt; line-height: 1.2; overflow: hidden; }
-	.sticker .info .code { font-size: 7pt; font-weight: 700; word-break: break-word; }
-	.sticker .info .name, .sticker .info .row { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; word-break: break-word; }
-	.sticker .info .name { font-weight: 600; }
-	.sticker .info .row { -webkit-line-clamp: 2; margin-top: 0.03in; }
-"""
-
-
 @frappe.whitelist(methods=["GET"])
 def get_sample_sticker_data(request: str) -> dict:
 	"""BRD C.10/D.3 dealer sample sticker — dealer-specific QR + product name, no
@@ -527,34 +522,10 @@ def get_sample_sticker_data(request: str) -> dict:
 		"itemName": item_doc.item_name,
 		"dealer": doc.dealer,
 		"dealerName": dealer_name,
+		"dealerItemCode": _dealer_item_code(doc),
 		"qrPayload": doc.sample_qr_code,
 		"qrCode": qr_data_uri(doc.sample_qr_code),
 	}
-
-
-@frappe.whitelist(methods=["GET", "POST"])
-def render_sample_sticker_html(request: str) -> str:
-	"""Renders get_sample_sticker_data as a small printable HTML sheet sized to a
-	2x1in label via @page CSS -- same plain-HTML-in-the-ordinary-JSON-envelope
-	approach as warehouse.allocation_api.render_box_stickers_html (not a Desk
-	Print Format; this API-only app never redirects into /app), opened in a new
-	tab and handed to the browser's own Print / Save-as-PDF."""
-	data = get_sample_sticker_data(request)
-	# Most items are named the same as their code; printing both just doubled the text on a 2in label.
-	name = data.get("itemName") or ""
-	name_line = f"""<div class="name">{_esc(name)}</div>""" if name and name != data["itemCode"] else ""
-	card = f"""<div class="sticker">
-	<img class="qr" src="{data['qrCode']}" alt="QR">
-	<div class="info">
-		<div class="code">{_esc(data['itemCode'])}</div>
-		{name_line}
-		<div class="row">{_esc(data.get('dealerName') or '')}</div>
-	</div>
-</div>"""
-	return (
-		f"<!doctype html><html><head><meta charset='utf-8'><title>Sample Sticker</title>"
-		f"<style>{_SAMPLE_STICKER_CSS}</style></head><body>{card}</body></html>"
-	)
 
 
 def _grant_dealer_item_sample(dealer: str, item: str):

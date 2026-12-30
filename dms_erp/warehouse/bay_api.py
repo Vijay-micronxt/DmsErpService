@@ -62,14 +62,17 @@ GEOMETRY_FIELDS = {
 
 
 def _floor_config(code: str | None, bay_type: str | None, bay_config: str | None, placement: str | None) -> dict | None:
-	"""The floor configuration a main bay follows, or None when it is a stand bay (or not a main bay). A floor
-	bay is one picked as Floor placement, given a floor configuration, or in a floor series (C, D) and not
-	told otherwise: see bay_config.bay_placement."""
-	if bay_type != "main":
+	"""The floor configuration a bay follows, or None when it is a stand bay (or a wall bay). A main bay is a floor
+	bay when picked as Floor placement, given a floor configuration, or in a floor series (C, D) and not told
+	otherwise; a buffer bay is always one (see bay_config.bay_placement)."""
+	if bay_type not in ("main", "buffer"):
 		return None
 	bay = {"custom_bay_type": bay_type, "custom_bay_config": bay_config or "", "custom_bay_placement": placement or "", "custom_bay_code": code}
 	configs = load_configs()
-	return config_for_bay(bay, configs) if bay_placement(bay, configs) == "floor" else None
+	if bay_placement(bay, configs) != "floor":
+		return None
+	# A site with no buffer row still has floor rows to size the buffer bay by.
+	return config_for_bay(bay, configs) or {"applies_to": "buffer", "sizes": [], "floor_rows": [c for c in configs if c["applies_to"] == "floor"]}
 
 
 def _geometry_values(

@@ -88,7 +88,9 @@
 			const stage = frm.doc.custom_fulfillment_stage;
 			const next = NEXT[stage];
 
-			if (next && frappe.user.has_role(SALES)) {
+			// Warehouse confirms the dispatch itself (the server allows them that step only).
+			const can_step = frappe.user.has_role(SALES) || (stage === "Ready to Dispatch" && frappe.user.has_role("DMS Warehouse"));
+			if (next && can_step) {
 				frm.add_custom_button(next[1], () => advance_dialog(frm, next[0], next[1])).addClass("btn-primary");
 			}
 			if (["Confirmed", "Picking", "Ready to Dispatch"].includes(stage)) {

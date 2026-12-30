@@ -286,6 +286,13 @@ class TestBayConfigInAllocation(FrappeTestCase):
 		self.assertIn("C98", offered)
 		self.assertNotIn("BCF-HOME-S3", offered)
 
+	def test_a_buffer_bay_is_created_with_no_height(self):
+		create_default_floor_config()
+		sizes = {**bay_size_kwargs(), "height_mm": None, "slot_gap_mm": None, "back_margin_boxes": None, "front_margin_boxes": None, "top_clearance_mm": None}
+		bay = bay_api.create_bay(code="C96A", bay_type="buffer", parent_warehouse="", zone="Z", row="R1", **sizes)
+		self.assertEqual((bay["placement"], bay["heightMm"]), ("floor", 0))
+		self.assertGreater(bay["capacityBoxes"], 0)
+
 	def test_a_floor_bay_needs_no_height_or_margins(self):
 		bay = self._floor_bay("C91")
 		self.assertEqual(bay["heightMm"], 0)

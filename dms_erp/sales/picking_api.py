@@ -32,6 +32,7 @@ def _serialize(doc) -> dict:
 		"id": doc.name,
 		"orderNumber": doc.sales_order,
 		"itemCode": doc.item,
+		"itemGroup": frappe.get_cached_value("Item", doc.item, "item_group"),
 		"batchNumber": doc.batch_no,
 		"damagedStock": bool(doc.get("damaged_stock")),
 		"qty": doc.qty,
@@ -58,7 +59,12 @@ def list_all_pick_tasks(order: str | None = None) -> list[dict]:
 
 @frappe.whitelist(methods=["GET"])
 def list_pick_tasks(
-	order: str | None = None, search: str | None = None, status: str | None = None, limit: int = 20, offset: int = 0
+	order: str | None = None,
+	search: str | None = None,
+	status: str | None = None,
+	limit: int = 20,
+	offset: int = 0,
+	pending_first: bool = False,
 ):
 	limit, offset = clamp(limit, offset)
 	# Pick Task's own name is a random hash (autoname: hash), not something a user
@@ -69,6 +75,13 @@ def list_pick_tasks(
 	if status:
 		filters["status"] = status
 	total = frappe.db.count("Pick Task", filters=filters)
+	if pending_first and not status:
+		return {
+			"items": [_serialize(frappe.get_doc("Pick Task", name)) for name in _names_pending_first(filters, offset, limit)],
+			"total": total,
+			"limit": limit,
+			"offset": offset,
+		}
 	# Asking for one status is how a "recently picked" history is read: newest first. Without it the list
 	# stays oldest first, as every existing caller expects.
 	names = frappe.get_all(
@@ -85,6 +98,30 @@ def list_pick_tasks(
 		"limit": limit,
 		"offset": offset,
 	}
+
+
+def _names_pending_first(filters: dict, offset: int, limit: int) -> list[str]:
+	"""Work still to do, oldest first, then finished picks, newest first, as one list that pages
+	normally. A picker opening this on a phone should not scroll past a day of finished picks to
+	reach the task that needs them. Done as two reads rather than one ORDER BY on status, because
+	"Pending, Allocated, Picked" is not alphabetical and Frappe will not take a CASE expression there."""
+	to_do = {**filters, "status": ["!=", "Picked"]}
+	to_do_count = frappe.db.count("Pick Task", filters=to_do)
+	names = []
+	if offset < to_do_count:
+		names = frappe.get_all(
+			"Pick Task", filters=to_do, pluck="name", order_by="creation asc", limit_start=offset, limit_page_length=limit
+		)
+	if len(names) < limit:
+		names += frappe.get_all(
+			"Pick Task",
+			filters={**filters, "status": "Picked"},
+			pluck="name",
+			order_by="modified desc",
+			limit_start=max(0, offset - to_do_count),
+			limit_page_length=limit - len(names),
+		)
+	return names
 
 
 def ensure_pick_tasks(order: str):
@@ -152,15 +189,14 @@ def patch_task(task: str, patch: dict | str):
 			doc.set(fieldname, value)
 	if patch.get("status") == "Picked":
 		doc.confirmed_by_scan = 1 if patch.get("scanned") else 0
-	_assert_allocation_is_sane(doc)
 	doc.save(ignore_permissions=True)
 	return _serialize(doc)
 
 
-def _assert_allocation_is_sane(doc) -> None:
+def assert_allocation_is_sane(doc) -> None:
 	"""The rules the picking screen used to enforce on its own (a disabled button), checked
-	here on the final state of the task so no other caller -- the Desk button, a script, a
-	stale tab -- can get around them.
+	on the final state of the task by Pick Task.validate, so every way of saving one -- the
+	staff app, the Desk form, a script, a stale tab -- is held to them.
 
 	Picked without anything allocated is the case that mattered: dispatch only checks that a
 	task is Picked, so a task ticked off with nothing behind it let the order through as if

@@ -89,6 +89,19 @@ def _assert_can_manage_orders():
 		frappe.throw(_("Only Sales or Management can manage orders."), frappe.PermissionError)
 
 
+def _assert_can_advance_stage(next_stage: str):
+	"""Sales and Management move an order through every stage. Warehouse may take it to Dispatched only:
+	they are the ones who load the lorry, and the scan-gated dispatch (every line loaded) is the
+	confirmation. They still cannot cancel an order, change its dates or prices, or move it through
+	the earlier stages -- those stay with whoever owns the order."""
+	roles = set(frappe.get_roles(frappe.session.user))
+	if roles & ORDER_WRITE_ROLES:
+		return
+	if next_stage == "Dispatched" and "DMS Warehouse" in roles:
+		return
+	frappe.throw(_("Only Sales or Management can manage orders."), frappe.PermissionError)
+
+
 def _assert_can_confirm_advance():
 	if not set(frappe.get_roles(frappe.session.user)) & ADVANCE_CONFIRM_ROLES:
 		frappe.throw(_("Only Management can confirm advance payment."), frappe.PermissionError)
@@ -1343,7 +1356,7 @@ def advance_order_stage(
 	"Dealer Own Vehicle" (a typed vehicle number, no transporter). They're optional
 	here -- this endpoint predates them and other callers don't send them -- but the
 	combination is checked when given, and the staff app's dispatch step requires it."""
-	_assert_can_manage_orders()
+	_assert_can_advance_stage(next_stage)
 
 	if next_stage not in ORDER_STAGES:
 		frappe.throw(_("Invalid stage: {0}").format(next_stage), frappe.ValidationError)
@@ -1589,11 +1602,23 @@ def _create_delivery_note(order: str) -> dict:
 	doc = frappe.get_doc("Sales Order", order)
 	_assert_lines_ready_for_delivery(doc)
 
-	dn = _build_delivery_note(doc)
-	# Checked above (advance, picked), so the guard on hand-made delivery notes has nothing to add.
-	dn.flags.dms_prevalidated = True
-	dn.insert(ignore_permissions=True)
-	dn.submit()
+	# Who may dispatch was decided before this point (the role gate, every line picked). Building and posting
+	# the note then reads the Sales Order, Customer, addresses, Items and accounts, and ERPNext checks a read
+	# right on each as the signed-in user -- rights a warehouse user does not hold and should not be given just
+	# so a dispatch can post. So it runs as the system, and the note is then stamped with the person who
+	# dispatched, so its owner is still them.
+	user = frappe.session.user
+	frappe.set_user("Administrator")
+	try:
+		dn = _build_delivery_note(doc)
+		# Checked above (advance, picked), so the guard on hand-made delivery notes has nothing to add.
+		dn.flags.dms_prevalidated = True
+		dn.insert(ignore_permissions=True)
+		dn.submit()
+	finally:
+		frappe.set_user(user)
+	if user != "Administrator":
+		frappe.db.set_value("Delivery Note", dn.name, {"owner": user, "modified_by": user}, update_modified=False)
 	return {"id": dn.name}
 
 

@@ -2131,6 +2131,16 @@ Bay configuration: `GET dms_erp.warehouse.bay_config_api.list_bay_configs` retur
 
 A live aggregate over native Stock Ledger Entry, grouped by item+bay+batch — not a stored lot table.
 
+#### GET `dms_erp.warehouse.batch_api.get_batch_details`
+
+**Batch details** — Everything known about one batch: manufacturing/expiry date, supplier, weight per box (`weightSource` says whether it is the batch's own or the item's standard weight), boxes and total weight, `where` (per bay), `openPicks` (Pick Tasks not yet Picked that name the batch) and `recentDeliveries` (last 10 submitted Delivery Notes). Roles: DMS Warehouse, Purchase, Management, Sales, System Manager. A batch of a different item is refused.
+
+| Param | Type | Required | Notes |
+|---|---|---|---|
+| `item` | string | required |  |
+| `batch` | string | required | the Batch name |
+
+
 #### GET `dms_erp.warehouse.stock_api.list_stock`
 
 **List lots**
@@ -2305,27 +2315,9 @@ A live aggregate over native Stock Ledger Entry, grouped by item+bay+batch — n
 ```
 
 
-#### GET `dms_erp.warehouse.allocation_api.get_allocation_qr_codes`
-
-**Get QR codes for a slip** — One PNG per bay split, generated on demand (nothing stored). Each payload is the exact string Scan already parses.
-
-**Params**
-
-| Param | Type | Required | Notes |
-|---|---|---|---|
-| `allocation` | string | required |  |
-
-**Response**
-
-```json
-[{ "bayId": "Main Bay A-01 - PTC", "bayCode": "A-01", "qty": 640,
-  "payload": "PI-ITEM|PVT-6060|BATCH-2608-11|A-01", "qrCode": "data:image/png;base64,iVBORw0KG..." }]
-```
-
-
 #### GET `dms_erp.warehouse.allocation_api.get_box_sticker_data`
 
-**Box/inward sticker data** (BRD C.6.4) — one row per bay split, everything the sticker layout needs on top of the same QR payload get_allocation_qr_codes already generates. Data layer only — the actual visual layout is rendered by `render_box_stickers_html` below. The dealer sample sticker (BRD C.10) is a separate layout gated on the Sample & Display Management module, which doesn't exist yet.
+**Box/inward sticker data** (BRD C.6.4) — one row per bay split, everything the sticker layout needs on top of the same lot QR payload (`PI-ITEM|item|batch|bay`) that Scan parses. Data layer only — the actual visual layout is rendered by `render_box_stickers_html` below. The dealer sample sticker (BRD C.10) is a separate layout gated on the Sample & Display Management module, which doesn't exist yet.
 
 **Params**
 
@@ -2669,6 +2661,9 @@ Custom Pick Task doctype — one row per order line, finer-grained than ERPNext'
 | `order` | string | optional |  |
 | `limit` | int | optional, default 20, max 100 | page size |
 | `offset` | int | optional, default 0 | rows to skip |
+| `search` | string | optional | part of an item code |
+| `status` | string | optional | Pending, Allocated or Picked; newest first |
+| `pending_first` | bool | optional, default false | with no `status`: work still to do first (oldest first), then finished picks (newest first), paged as one list |
 
 **Response**
 

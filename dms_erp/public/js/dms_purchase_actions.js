@@ -1,5 +1,5 @@
-// What the staff app does on a placed purchase order: record what the supplier has ready, mark it
-// paid, and print box stickers before the goods arrive.
+// What the staff app does on a placed purchase order: record what the supplier has ready, and mark
+// it paid.
 
 (() => {
 	const WRITE = ["DMS Purchase", "DMS Management", "System Manager"];
@@ -42,29 +42,9 @@
 		dialog.show();
 	}
 
-	function print_stickers(frm) {
-		frappe.prompt(
-			{ fieldname: "copies", fieldtype: "Int", label: __("Copies per Box"), default: 1, reqd: 1 },
-			async ({ copies }) => {
-				// Opened before the request so the browser does not treat it as an unwanted pop-up.
-				const tab = window.open("", "_blank");
-				if (!tab) return frappe.msgprint(__("Allow pop-ups to print stickers."));
-				try {
-					tab.document.write(await api("render_po_stickers_html", { po: frm.doc.name, copies_per_box: copies }));
-					tab.document.close();
-				} catch (error) {
-					tab.close();
-					throw error;
-				}
-			},
-			__("Print Box Stickers")
-		);
-	}
-
 	frappe.ui.form.on("Purchase Order", {
 		refresh(frm) {
 			if (frm.doc.docstatus !== 1) return;
-			frm.add_custom_button(__("Print Box Stickers"), () => print_stickers(frm), __("Actions"));
 			if (!frappe.user.has_role(WRITE)) return;
 
 			const paid = frm.doc.custom_payment_status === "Paid";

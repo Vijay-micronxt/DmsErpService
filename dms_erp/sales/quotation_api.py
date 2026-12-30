@@ -597,6 +597,24 @@ def price_preview(dealer: str, item: str, markup_pct: float = 0) -> float | None
 	return round(dealer_price * (1 + float(markup_pct) / 100))
 
 
+def round_discounted_rates(doc, method=None):
+	"""Quotation `before_validate` hook: a line discounted in Desk is priced the way the staff app prices it.
+
+	The staff app rounds a discounted rate to the whole rupee (price 465 less 5% is 442), so what the dealer is
+	quoted never carries paise. Desk's own arithmetic keeps them (441.75), which made the same discount on the
+	same line total differently depending on which screen it was typed on. A line is touched only when its rate
+	is exactly what the discount gives; a rate staff typed over the price stays as typed. An item with no
+	approved dealer price keeps paise, as the staff app does for a typed base rate."""
+	if doc.docstatus != 0:
+		return
+	for row in doc.items:
+		price, pct = flt(row.price_list_rate), flt(row.discount_percentage)
+		if not price or not 0 < pct < 100 or abs(flt(row.rate) - flt(price * (1 - pct / 100), 2)) > 0.01:
+			continue
+		priced = get_price_for_dealer(row.item_code, doc.party_name) is not None
+		row.rate = round(price * (1 - pct / 100)) if priced else round(price * (1 - pct / 100), 2)
+
+
 def guard_native_submit(doc, method=None):
 	"""Quotation `before_submit` hook (hooks.py) -- the one gate every Quotation
 	passes through regardless of how it was created. Needed because the native

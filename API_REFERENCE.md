@@ -334,7 +334,6 @@ POST /api/method/dms_erp.warehouse.allocation_api.create_allocation
 
 **`allocation_api.get_allocation`** — GET — ⬜
 **`allocation_api.mark_allocation_printed`** — POST — ⬜
-**`allocation_api.get_allocation_qr_codes`** — GET — ⬜
 **`allocation_api.resolve_scan`** — GET — ⬜
 **`allocation_api.confirm_putaway`** — POST — ⬜
 ```json

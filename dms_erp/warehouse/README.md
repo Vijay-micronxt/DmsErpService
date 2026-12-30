@@ -179,8 +179,8 @@ in this module.
   confirmed put-away (`confirm_putaway`, `resolve_scan`) happens after that and is a
   floor-confirmation gate only; it does not move stock again. `list_allocations`/
   `get_allocation` (Phase 9) are plain reads over the doctype — they were missing
-  even though every write action already existed. `get_allocation_qr_codes`
-  (Phase 13) generates one QR image per bay split on demand — nothing is stored,
+  even though every write action already existed. `_lot_qr_rows`
+  (Phase 13, internal — no longer an endpoint) generates one QR image per bay split on demand — nothing is stored,
   since each code is just `"PI-ITEM|<item>|<batch>|<bayCode>"` encoded as a PNG,
   the exact string `resolve_scan` already parses, so a scan straight off the
   printed slip resolves the lot with no new scan format to support. Uses `qrcode`,

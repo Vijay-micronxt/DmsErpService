@@ -703,6 +703,47 @@ frappe.ui.form.on('Quotation', {
 # path -- at Submit, since nothing stops staff editing the draft first.
 
 
+# What a line shows in Desk's items table on a Quotation and a Sales Order. ERPNext lists no Price or Discount
+# there, so a discount sat inside each row's edit form; the staff app shows Price, Discount and Rate on the
+# line itself, and quoting or ordering is the same job in both. Done through Property Setters (the fields
+# are ERPNext's own), once, by patch and on install -- not on every migrate, so a later change in Customize
+# Form is kept. Each row is (width in grid columns, label); the widths must add up to 10, the most Desk shows.
+ITEM_TABLE_COLUMNS = {
+	"Quotation Item": {
+		"item_code": (3, None),
+		"qty": (1, None),
+		"price_list_rate": (1, "Price"),
+		"discount_percentage": (1, "Disc. (%)"),
+		"rate": (2, None),
+		"amount": (2, None),
+	},
+	"Sales Order Item": {
+		"item_code": (2, None),
+		"delivery_date": (2, None),
+		"qty": (1, None),
+		"price_list_rate": (1, "Price"),
+		"discount_percentage": (1, "Disc. (%)"),
+		"rate": (1, None),
+		"amount": (2, None),
+	},
+}
+
+
+def show_item_discount_in_item_tables():
+	from frappe.custom.doctype.property_setter.property_setter import make_property_setter
+
+	for doctype, columns in ITEM_TABLE_COLUMNS.items():
+		for fieldname, (width, label) in columns.items():
+			make_property_setter(doctype, fieldname, "in_list_view", 1, "Check", validate_fields_for_doctype=False)
+			make_property_setter(doctype, fieldname, "columns", width, "Int", validate_fields_for_doctype=False)
+			if label:
+				make_property_setter(doctype, fieldname, "label", label, "Data", validate_fields_for_doctype=False)
+		# Percent fields default to six decimals, which fill the narrow column and hide the number.
+		make_property_setter(doctype, "discount_percentage", "precision", "2", "Select", validate_fields_for_doctype=False)
+	# Source Warehouse is listed with no width and would crowd these out; a line's warehouse stays on its form.
+	make_property_setter("Sales Order Item", "warehouse", "in_list_view", 0, "Check", validate_fields_for_doctype=False)
+
+
 def setup_sales():
 	# The channel / dealer type masters first: the Link fields below point at them, and every
 	# existing document's channel ("Retail", "Bulk", "Project") must already be a valid entry.

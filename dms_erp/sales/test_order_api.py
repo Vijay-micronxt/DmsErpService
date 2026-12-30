@@ -339,6 +339,55 @@ class TestOrderApi(FrappeTestCase):
 		self.assertEqual(tasks[0]["qty"], 25)
 		self.assertEqual(tasks[0]["status"], "Pending")
 
+	def test_warehouse_alone_can_confirm_the_dispatch_but_not_move_or_cancel_an_order(self):
+		"""Warehouse loads the lorry, so they confirm the dispatch from the Scan page. They are not given the
+		rest of the order: the earlier stages and cancelling stay with Sales and Management. The user holds no
+		ERPNext stock or sales role, so the Delivery Note the dispatch posts also has to work for DMS Warehouse alone."""
+		# Its own item: the shared one is already spoken for by other tests' open orders in this transaction.
+		code = f"WH-ONLY-ITEM-{frappe.generate_hash(length=5)}"
+		item = make_item(code, "Vitrified")
+		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
+		self._stock(item, 40, bay=make_bay(f"WH-ONLY-{frappe.generate_hash(length=5)}", categories=["Vitrified"]))
+		email = "warehouse.only@test.example"
+		if frappe.db.exists("User", email):
+			frappe.delete_doc("User", email, force=True, ignore_permissions=True)
+		frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Warehouse", "send_welcome_email": 0, "roles": [{"role": "DMS Warehouse"}]}
+		).insert(ignore_permissions=True)
+
+		def make_order():
+			inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=item, qty=5, source="Phone")
+			return order_api.create_order(
+				dealer=self.dealer,
+				lines=[{"item": item, "qty": 5}],
+				expected_dispatch=DISPATCH,
+				customer_address=self.billing_address,
+				shipping_address_name=self.shipping_address,
+				inquiry=inquiry["id"],
+			)
+
+		early = make_order()
+		ready = make_order()
+		order_api.advance_order_stage(ready["id"], "Picking")
+		task = picking_api.list_pick_tasks(ready["id"])["items"][0]
+		picking_api.auto_allocate(task["id"])
+		picking_api.patch_task(task["id"], {"status": "Picked"})
+		order_api.confirm_advance_payment(ready["id"])
+		order_api.advance_order_stage(ready["id"], "Ready to Dispatch")
+
+		frappe.set_user(email)
+		for order, stage in ((early["id"], "Picking"), (ready["id"], "Delivered"), (ready["id"], "Cancelled")):
+			with self.subTest(stage=stage):
+				with self.assertRaises(frappe.PermissionError):
+					order_api.advance_order_stage(order, stage)
+		dispatched = order_api.advance_order_stage(ready["id"], "Dispatched")
+		self.assertEqual(dispatched["stage"], "Dispatched")
+		note = frappe.db.get_value("Delivery Note Item", {"against_sales_order": ready["id"]}, "parent")
+		self.assertTrue(note)
+		# Posted under the system user so it could be read and submitted, but the note is theirs.
+		self.assertEqual(frappe.db.get_value("Delivery Note", note, "owner"), email)
+
 	def test_dispatch_is_refused_until_every_line_is_marked_picked(self):
 		item = make_item("ORDER-DISPATCH-UNPICKED", "Vitrified")
 		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
