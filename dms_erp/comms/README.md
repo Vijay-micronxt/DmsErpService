@@ -50,6 +50,61 @@ full product name (status `"General"`, no Inquiry created — there's no
 confidently-identified item to log one against). Same client feedback as
 above: asking is better than nothing.
 
+A message with no specific item/code/model named at all, only a general
+category, room/usage, or style/size/finish need ("tiles for my bathroom",
+"kuch matte finish me dikhao") — `classify_message`'s own `category_inquiry`
+intent, distinct from a bare item name (which still counts as
+`availability_check` above) — gets its own treatment once a site opts into
+**WhatsApp Settings → Ask a Clarifying Question on a Vague Product Need**
+(off by default; falls through to today's silent "not in AUTO_REPLY_INTENTS"
+behavior when off). `_category_clarifying_question` asks for a category,
+size or finish, listing this dealer's own real Item Group names
+(`catalog.api._dealer_catalog_vocabulary` — never a fixed/global list, so it
+only ever offers something this dealer can actually order). A reply
+mentioning any of this dealer's own real categories/sizes/finishes
+(`_maybe_category_follow_up`, checked the same cheap-marker way
+`_maybe_follow_up_reply` checks for an out-of-stock answer, and deliberately
+not a second LLM call — matched as a plain substring against real catalog
+values, never guessed) gets a short list of real, in-stock matching items
+(`catalog.api.list_all_products`, scoped to this dealer's own catalog) —
+still **never a price** (same policy as every other auto-reply path here),
+and never more than 5 at once. Recognizing nothing in the reply at all (the
+dealer named a specific item instead of answering the question) falls
+through to the normal item-resolution pipeline for that same message, exactly
+as a fresh one — this never swallows a message it can't make sense of.
+
+A dealer asking for a **better** price than normal ("discount milega kya",
+"best price do") — `classify_message`'s own `discount_request` intent,
+distinct from `price_check` (which just asks what the price *is*) — gets its
+own reply once a site opts into **WhatsApp Settings → Explain the Discount
+Policy When a Dealer Asks for a Better Rate** (off by default; same silent
+fallback as any other unrecognized message when off).
+`_discount_policy_explanation` names the dealer's own real price list/tier
+(`pricing.api.get_dealer_price_list`) and explains the real, existing flat
+policy — any discount beyond their own rate needs a quick review by Pacific's
+team (`approvals.api._discount_approval_threshold_pct`, 0% by default: BRD
+C.7.3's "even a one-rupee change" needs approval) — **never a number the bot
+states, implies, or negotiates itself**. Client decision, Dec 2026: explain
+today's actual flat policy, not design a new per-item/per-tier discount-cap
+structure first — that would be a bigger change to the pricing model itself
+(affecting the staff-side quotation builder too), separate from this one
+WhatsApp-facing explanation. The reply also never cites the configured
+threshold number itself, since there's no WhatsApp-side mechanism to
+self-apply a discount at all today (`flow_api.create_whatsapp_quotation`
+always prices at `markup_pct=0`, no discount lever in that call) — quoting a
+percentage here would imply an action this channel can't actually take.
+
+`flow_api.get_item_info`'s own in-stock reply explains batch/quantity
+guidance in plain language rather than just concatenating a list — "Batch
+A030 alone covers your 20 boxes" instead of a bare "we suggest Batch A030
+(25)", and "to cover your order, we'll combine Batch A030 + Batch B012"
+instead of listing them with no framing at all, same reasoning for why a
+multi-batch answer reads like an answer to the dealer's own question rather
+than a warehouse picking slip. Pure phrasing — `suggest_batch_combination`/
+`all_batches` already returned every number this says; nothing about which
+batches get chosen or how much they hold changed, so this needed no
+WhatsApp Settings toggle either.
+
 A `price_check` reply never includes an actual ₹ number by default — same
 policy `flow_api.get_item_info`'s own WhatsApp bot already enforces (price
 depends on order/delivery details that only exist once a quotation is
@@ -63,12 +118,44 @@ already use) when one is published; otherwise it falls back to the same
 acknowledgment-only wording as off.
 
 The out-of-stock reply only invites "...let us know if you'd like us to
-check alternatives." when `resolve_item_mention`'s own `altItemId` says one
-is actually mapped — client request, Dec 2026: don't ask a question with no
-possible useful answer. (Just the mapping, not the fuller catalog-
-visibility/real-stock check `_alt_item_suggestion` does below — that only
-matters once the dealer says yes, not for deciding whether to invite the
-question.)
+check alternatives." when there's actually an alternative to answer it with
+— `resolve_item_mention`'s own `altItemId` says one is explicitly mapped
+(client request, Dec 2026: don't ask a question with no possible useful
+answer), or, once a site opts into **WhatsApp Settings → Suggest
+Catalog-Matched Alternatives When None Is Configured** (off by default),
+`catalog.api._suggest_similar_items` finds another item in the dealer's own
+catalog sharing enough attributes (Series, size, finish, base colour — how
+many is itself a configurable threshold, **Minimum Matching Attributes for a
+Smart Alternative Suggestion**, default 2 of 4) with the out-of-stock one.
+Deterministic attribute matching, the same spirit as `resolve_item_by_name`'s
+own fuzzy name matching — never an LLM guessing at "looks similar" (that's
+the separate, later BRD C.12.5 Wave 2 visual-similarity feature, not this
+one). A staff-curated `Item Alternative` link, when one exists, always wins
+over an attribute-matched guess — this never second-guesses a human's own
+explicit choice; the smart match is purely the fallback for when no such
+link exists at all. Either way, the full catalog-visibility/real-stock check
+(and, for the smart case, the attribute ranking itself) only runs via
+`flow_api._alt_item_suggestion` once the dealer actually says yes, not for
+deciding whether to invite the question — `comms.api._has_smart_alternative`
+is a cheap-as-possible short-circuit for that decision (zero extra cost at
+all when the toggle is off, which is the default).
+
+The out-of-stock reply also always shows the item's own `leadTimeDays` when
+one is on record — pure parity with `flow_api.get_item_info`'s own
+out-of-stock reply, which has always shown this; the free-text path simply
+never had it, no toggle needed for just surfacing real data that already
+exists. Going further — once a site opts into **WhatsApp Settings → Route
+Straight to an Alternative When an Item Has a Known Wait** (off by default)
+— a *known* wait is treated as a concrete reason to skip the
+invite-and-wait-for-yes dance above entirely: the alternative (same
+staff-curated-link-first, smart-match-fallback lookup, reused as-is via
+`flow_api._alt_item_suggestion`) is named immediately in the very same
+message — "X is currently out of stock. Expected lead time: 14 days. Y is in
+stock now and a close match — want that instead?" — rather than making a
+dealer who may need it urgently wait through a second round-trip just to
+learn the name. With no lead time on record (an unknown wait), today's
+ask-first behavior is unchanged either way, since there's no concrete time
+cost yet to justify skipping it.
 
 A dealer's reply after that out-of-stock message is recognized and answered
 by `_maybe_follow_up_reply`, checked first, before any of the above —
@@ -99,6 +186,45 @@ dealer-specific availability, dealer-specific price, plus forward-looking
 "Planned" rows for logistics/delivery status). `comms/whatsapp_settings.py`
 computes that status; the doctype's own `.js` renders it, same split
 `warehouse/tally_settings.py` uses for Tally Sync Settings' dashboard.
+
+`flow_api.create_whatsapp_quotation`'s own chat quotation can carry an extra
+line once a site opts into **WhatsApp Settings → Warn Before a WhatsApp Order
+Would Need Credit Approval** (off by default): "Heads up: this would bring
+your committed orders to ₹X, over your approved credit limit of ₹Y..." —
+explaining `sales.credit_limit.gate_credit_limit`'s own existing
+projected-value check *before* the dealer gives a PO number and finds out
+only after trying to confirm. It's purely an earlier explanation, never a
+second decision — `_accept_whatsapp_quotation` still runs the real
+`gate_credit_limit` gate exactly as before, on or off. Committed order value
+(what that gate actually checks) and real outstanding ledger dues
+(`dealer_portal_api._outstanding_for`, the same figure `get_outstanding_due`
+already shows a dealer) are two different numbers, never merged into one —
+mentioning the dues figure alongside the heads-up is its own separate toggle
+(**Also Mention Outstanding Dues in the Heads-Up**, also off by default), a
+more sensitive disclosure than the credit-limit math itself.
+
+`_dispatch_auto_reply` — the one choke point every auto-reply path above
+already funnels through — also gives every reply one chance to carry a
+**reorder nudge** along for the ride, once a site opts into **WhatsApp
+Settings → Nudge a Dealer When They're Due to Reorder** (off by default):
+"By the way, you're usually due to reorder {item} — it's been N days since
+your last order, and you typically reorder about every M days..."
+`sales.dealer_portal_api._reorder_nudge_candidate` derives that cadence
+purely from the dealer's own real Sales Order history — never a fixed or
+assumed number, and never claimed from a single past order (at least 2 real
+past orders of the same item, at roughly the same spacing, before any
+pattern is trusted at all) — and picks the single item most overdue
+*relative to its own cadence* (a slow mover 1.1× overdue loses to a fast
+mover 1.5× overdue, even though the slow mover's raw day-count is bigger).
+**This is never a cold, proactive WhatsApp message** — it only ever rides
+along inside the 24-hour customer-service session the dealer's own
+just-received inbound message already opened, so it needs no Meta-approved
+message template the way the (separate, still-blocked) proactive
+unresolved-inquiry reminders would; there is no scheduled job behind this,
+only this one call site, so it structurally cannot fire outside that window.
+A short cooldown (`_REORDER_NUDGE_COOLDOWN_DAYS`, checked the same
+marker-on-recent-messages way every other deterministic check in this module
+works) keeps it from repeating on every single message.
 
 The webhook endpoints are `allow_guest` (no staff JWT — middleware isn't a
 logged-in user) but gated behind a shared secret in `site_config.json`

@@ -314,22 +314,42 @@ def _alt_item_suggestion(dealer: str, item: dict) -> str | None:
 	item lookup itself) and itself has real stock -- suggesting another dead end
 	isn't an alternative at all. Returns None (not a placeholder) whenever either
 	check fails, same "don't guess, say nothing" convention as elsewhere in this
-	module."""
+	module.
+
+	When no mapped alternative is usable (none configured, or none visible to this
+	dealer with stock), falls back to catalog.api._suggest_similar_items (comms'
+	"smarter alternative suggestions" backlog item) -- gated behind its own WhatsApp
+	Settings toggle (off by default: a site that hasn't opted in keeps the "only ever
+	the configured links" behavior exactly, no extra query even run). A staff-curated
+	link that works always wins over an attribute-matched guess -- this never
+	second-guesses a human's own explicit choice."""
 	# An item can have several mapped alternatives (altItemIds, in the order staff added them); the
 	# first one this dealer can see and that has stock is the one worth mentioning.
 	alt_ids = item.get("altItemIds") or ([item["altItemId"]] if item.get("altItemId") else [])
-	if not alt_ids:
+	if alt_ids:
+		from dms_erp.catalog.dealer_catalog_api import catalog_for
+		from dms_erp.warehouse.utils import total_stock_for_item
+
+		visible = catalog_for(dealer)
+		for alt_id in alt_ids:
+			if alt_id in visible and total_stock_for_item(alt_id) > 0:
+				alt_name = frappe.db.get_value("Item", alt_id, "item_name")
+				return f"{alt_name} ({alt_id})"
+
+	from dms_erp.comms.api import (
+		_smart_alt_min_matches,
+		_whatsapp_smart_alternatives_enabled,
+	)
+
+	if not item.get("id") or not _whatsapp_smart_alternatives_enabled():
 		return None
 
-	from dms_erp.catalog.dealer_catalog_api import catalog_for
-	from dms_erp.warehouse.utils import total_stock_for_item
+	from dms_erp.catalog.api import _suggest_similar_items
 
-	visible = catalog_for(dealer)
-	for alt_id in alt_ids:
-		if alt_id in visible and total_stock_for_item(alt_id) > 0:
-			alt_name = frappe.db.get_value("Item", alt_id, "item_name")
-			return f"{alt_name} ({alt_id})"
-	return None
+	similar = _suggest_similar_items(dealer, item["id"], min_matches=_smart_alt_min_matches(), limit=2)
+	if not similar:
+		return None
+	return " or ".join(f"{s['name']} ({s['id']})" for s in similar)
 
 
 @frappe.whitelist()
@@ -378,7 +398,16 @@ def get_item_info(lead=None, **kwargs):
 	across every batch -- a dealer asking for 40 boxes doesn't actually learn
 	anything useful from "45 available" if that's scattered across five different
 	lots. No quantity given -- the dealer just typed a code/name -- falls back to
-	that same flat total exactly as before this was added."""
+	that same flat total exactly as before this was added.
+
+	comms' "batch/quantity guidance in plain language" backlog item: describe()'s
+	own reply explains WHY a combination of batches is being named ("to cover
+	your order, we'll combine...") rather than just concatenating "Batch A030
+	(150) + Batch A031 (70)" with no framing -- client feedback: that read like a
+	warehouse picking slip, not an answer to a dealer's own question. Phrasing
+	only -- suggest_batch_combination/all_batches already returned every number
+	this says; nothing about which batches get chosen or how much they hold
+	changed."""
 	from dms_erp.warehouse.utils import (
 		all_batches,
 		suggest_batch_combination,
@@ -416,11 +445,32 @@ def get_item_info(lead=None, **kwargs):
 
 		combo = suggest_batch_combination(item["id"], qty) if qty else None
 		if combo and combo["batches"]:
-			parts = " + ".join(f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in combo["batches"])
 			if combo["sufficient"]:
-				line = f"{label} is in stock. For your {qty_text(item['id'], qty)}, we suggest {parts} — {qty_text(item['id'], combo['totalBoxes'])} total."
+				if len(combo["batches"]) == 1:
+					# Plain language, not just a list: a single batch needs no
+					# "combine" framing at all -- it's simply enough on its own.
+					only = combo["batches"][0]
+					line = (
+						f"{label} is in stock. Batch {only['batchNumber']} alone covers your "
+						f"{qty_text(item['id'], qty)} — it has {qty_text(item['id'], only['boxes'])}."
+					)
+				else:
+					# Explains the WHY (combining batches to cover one order), not just
+					# the bare list -- client feedback: "Batch A030 (150) + Batch A031
+					# (70)" reads like a warehouse picking slip, not an answer to a
+					# dealer's own question.
+					parts = " + ".join(
+						f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in combo["batches"]
+					)
+					line = (
+						f"{label} is in stock. To cover your {qty_text(item['id'], qty)}, we'll combine "
+						f"{parts} — {qty_text(item['id'], combo['totalBoxes'])} together."
+					)
 			else:
-				line = f"{label} only has {qty_text(item['id'], combo['totalBoxes'])} across its available batches — short of your {qty_text(item['id'], qty)}."
+				line = (
+					f"{label} only has {qty_text(item['id'], combo['totalBoxes'])} across its available "
+					f"batches — that's short of the {qty_text(item['id'], qty)} you asked for."
+				)
 		else:
 			# No quantity given (WhatsApp gap #2: "if multiple batches are
 			# available, all the batches should list down with the individual
@@ -432,9 +482,15 @@ def get_item_info(lead=None, **kwargs):
 			batches = all_batches(item["id"])
 			if len(batches) > 1:
 				parts = " + ".join(f"Batch {b['batchNumber']} ({qty_text(item['id'], b['boxes'])})" for b in batches)
-				line = f"{label} is in stock — {parts} ({qty_text(item['id'], on_hand)} total)."
+				line = (
+					f"{label} is in stock, spread across {len(batches)} batches: {parts} — "
+					f"{qty_text(item['id'], on_hand)} in total."
+				)
 			elif batches:
-				line = f"{label} is in stock — Batch {batches[0]['batchNumber']} ({qty_text(item['id'], batches[0]['boxes'])})."
+				line = (
+					f"{label} is in stock — Batch {batches[0]['batchNumber']} has all "
+					f"{qty_text(item['id'], batches[0]['boxes'])} of it."
+				)
 			else:
 				line = f"{label} is in stock — {qty_text(item['id'], on_hand)} available."
 
@@ -907,6 +963,55 @@ def _quotation_message(doc) -> str:
 	return text
 
 
+def _credit_heads_up(dealer: str, additional_value: float) -> str | None:
+	"""comms' "credit/outstanding-aware order heads-up" backlog item: explains
+	sales.credit_limit.gate_credit_limit's own already-computed projected-value
+	check earlier and in plainer language, before the dealer reaches the
+	PO-number step and gets an opaque "needs approval" reply only after trying
+	to confirm. Never a second/different decision about whether to gate --
+	_accept_whatsapp_quotation below still runs gate_credit_limit exactly as
+	before, whether or not this fires; this only ever previews what it will find,
+	using the same two reads (committed_order_value, get_credit_limit) that
+	function itself uses internally.
+
+	committed_order_value (this dealer's own submitted Sales Order total) and
+	real outstanding ledger dues (dealer_portal_api._outstanding_for) are two
+	different numbers -- see sales/credit_limit.py's own module docstring for
+	why -- so this labels each one for what it actually is and never merges
+	them into a single figure. Returns None (never raises) whenever there's
+	nothing to warn about: no limit configured at all, or comfortably under it."""
+	from dms_erp.comms.api import (
+		_whatsapp_credit_heads_up_enabled,
+		_whatsapp_credit_heads_up_show_outstanding_dues,
+	)
+
+	if not _whatsapp_credit_heads_up_enabled():
+		return None
+
+	from dms_erp.sales.credit_limit import committed_order_value, get_credit_limit
+
+	limit = get_credit_limit(dealer)
+	if not limit:
+		return None
+
+	projected = committed_order_value(dealer) + additional_value
+	if projected <= limit:
+		return None
+
+	text = (
+		f"Heads up: this would bring your committed orders to ₹{projected:,.0f}, over your "
+		f"approved credit limit of ₹{limit:,.0f} — it may need a quick review by our team "
+		"before we can confirm it. We'll notify you once it's approved."
+	)
+	if _whatsapp_credit_heads_up_show_outstanding_dues():
+		from dms_erp.sales.dealer_portal_api import _outstanding_for
+
+		outstanding = _outstanding_for(dealer)
+		if outstanding > 0:
+			text += f" You also have ₹{outstanding:,.0f} in outstanding dues on your account."
+	return text
+
+
 @frappe.whitelist()
 def create_whatsapp_quotation(lead=None, **kwargs):
 	"""Flow event `quotation.create` -- the new step between "Place Order"'s quantity/
@@ -927,7 +1032,14 @@ def create_whatsapp_quotation(lead=None, **kwargs):
 	not), and stores it as lead.variables.quotation_id for create_dealer_opportunity.
 	An item outside this dealer's assigned catalog, or one with no approved price
 	yet, gets an enquiry instead of a quotation -- the same outcomes the direct-order
-	path already had for the first of those."""
+	path already had for the first of those.
+
+	Once a site opts into WhatsApp Settings' credit heads-up toggle (off by
+	default), the message may carry an extra line warning the dealer this
+	quotation's own grand_total would push them over their approved credit limit
+	-- see _credit_heads_up's own docstring. This only explains the existing
+	gate earlier, never a second decision: _accept_whatsapp_quotation still runs
+	the real gate_credit_limit check once the dealer actually confirms."""
 	phone, text = _lead_fields(lead)
 	variables = _lead_variables(lead)
 	dealer = dealer_for_phone(phone)
@@ -995,7 +1107,11 @@ def create_whatsapp_quotation(lead=None, **kwargs):
 		_send_message(dealer, reply, related_type="General")
 		return {"message": reply, "quotation_id": ""}
 
-	reply = _quotation_message(frappe.get_doc("Quotation", quotation["id"]))
+	quotation_doc = frappe.get_doc("Quotation", quotation["id"])
+	reply = _quotation_message(quotation_doc)
+	heads_up = _credit_heads_up(dealer, quotation_doc.grand_total)
+	if heads_up:
+		reply += "\n\n" + heads_up
 	_send_message(dealer, reply, related_type="Quotation", related_reference=quotation["id"])
 	return {"message": reply, "quotation_id": quotation["id"]}
 

@@ -371,6 +371,235 @@ def _whatsapp_price_reply_enabled() -> bool:
 	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled")))
 
 
+def _whatsapp_smart_alternatives_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_smart_alternatives_enabled -- off by default,
+	same reasoning as _whatsapp_price_reply_enabled above: this is a deliberate,
+	per-site opt-in departure from "only ever suggest the one staff-curated Item
+	Alternative link," not a replacement for it -- see catalog.api.
+	_suggest_similar_items' own docstring for the attribute-matching it does once
+	a site opts in."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled")))
+
+
+def _smart_alt_min_matches() -> int:
+	"""WhatsApp Settings.whatsapp_smart_alt_min_matches -- how many shared
+	attributes (series/size/finish/base colour) a catalog item must match before
+	it's confident enough to suggest. Per-site configurable rather than a number
+	picked once in code: a thinly-tagged catalog (fewer items with every
+	attribute actually filled in) needs a looser bar than a richly-tagged one.
+	Defaults to 2 when unset/invalid -- a never-saved Int field reads back as
+	None, same trap _whatsapp_auto_reply_send_enabled's own docstring already
+	documents for the Check fields on this same doctype."""
+	value = frappe.db.get_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches")
+	return cint(value) if value not in (None, "") else 2
+
+
+def _whatsapp_credit_heads_up_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_credit_heads_up_enabled -- off by default, same
+	reasoning as the other opt-in toggles on this doctype: an earlier, friendlier
+	explanation of an already-existing gate (sales.credit_limit.gate_credit_limit)
+	is a deliberate per-site choice to add this copy, not a change to the gate
+	itself -- flow_api._accept_whatsapp_quotation still runs that gate exactly as
+	before whether or not this is on; this only ever previews what it will find."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled")))
+
+
+def _whatsapp_credit_heads_up_show_outstanding_dues() -> bool:
+	"""WhatsApp Settings.whatsapp_credit_heads_up_show_outstanding_dues -- a
+	second, separate toggle (also off by default) for whether to volunteer the
+	dealer's real outstanding ledger balance (sales.dealer_portal_api.
+	_outstanding_for) alongside the credit-limit heads-up above. Deliberately not
+	bundled into the first toggle: a client may want committed-order-value
+	proximity to the limit surfaced but not want outstanding dues volunteered
+	unprompted in the same message -- a more sensitive disclosure than the
+	credit-limit math itself."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues")))
+
+
+def _has_smart_alternative(dealer: str, item: dict) -> bool:
+	"""Cheap short-circuit for _maybe_auto_reply's out-of-stock branch below,
+	deciding only whether to invite the "check alternatives" question at all --
+	mirrors item.get("altItemId")'s own role right next to this call, not the
+	heavier catalog-visibility/real-stock check flow_api._alt_item_suggestion
+	does for the actual answer once a dealer says yes. Only runs the real
+	attribute-matching query at all once the configured-link case above has
+	already come up empty AND the toggle is on (off by default) -- a site that
+	hasn't opted in pays zero extra cost here."""
+	if not _whatsapp_smart_alternatives_enabled():
+		return False
+	from dms_erp.catalog.api import _suggest_similar_items
+
+	return bool(_suggest_similar_items(dealer, item["id"], min_matches=_smart_alt_min_matches(), limit=1))
+
+
+def _whatsapp_lead_time_routing_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_lead_time_routing_enabled -- off by default,
+	same as every other opt-in behavior on this doctype. Gates only the more
+	opinionated half of the out-of-stock reply's lead-time handling: whether a
+	known wait skips the usual "let us know if you'd like us to check
+	alternatives" invitation and names a real in-stock alternative immediately
+	instead. Showing the lead time itself (when the Item has one on record) is
+	NOT gated by this -- that's pure parity with flow_api.get_item_info's own
+	out-of-stock reply, which has always shown it; only routing straight to an
+	alternative without asking first is the judgment call this toggle covers."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled")))
+
+
+def _whatsapp_discount_policy_explanation_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_discount_policy_explanation_enabled -- off by
+	default, same as every other opt-in behavior on this doctype. Gates whether
+	a discount_request classification gets _discount_policy_explanation's reply
+	at all, or falls through to today's silent "not in AUTO_REPLY_INTENTS"
+	behavior -- see that function's own docstring for why the reply itself can
+	never state, imply, or negotiate an actual discounted number."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled")))
+
+
+def _discount_policy_explanation(dealer: str) -> str:
+	"""comms' "transparent price-policy explanation" backlog item -- client
+	decision: explain the real, existing flat policy as it stands today, not
+	build a new per-item/per-tier discount-cap structure (a bigger, separate
+	change to the pricing model itself, affecting the staff-side quotation
+	builder too, not just this one channel -- see approvals.api.
+	_discount_approval_threshold_pct's own docstring for why that single
+	global number, not a per-item one, is the real current rule: 0% by
+	default, i.e. BRD C.7.3's "even a one-rupee change" needs review).
+
+	Deliberately never states, implies, or negotiates an actual discounted
+	number -- only explains the policy and defers to a human. There is no
+	WhatsApp-side mechanism to self-apply a discount at all today (flow_api.
+	create_whatsapp_quotation always prices at markup_pct=0, no discount lever
+	in that call), so even quoting the configured threshold value here would
+	imply an action this channel can't actually take; the reply stays generic
+	on purpose rather than promising something only a staff-built quotation
+	can honor.
+
+	Names the dealer's own real price list (pricing.api.get_dealer_price_list --
+	their tagged list if staff set one, otherwise their classification tier)
+	so the explanation is grounded in their actual rate, not a generic policy
+	statement that could apply to anyone."""
+	from dms_erp.pricing.api import get_dealer_price_list
+
+	price_list = get_dealer_price_list(dealer)
+	return _(
+		"Your price is already set under your {0} rate — we don't apply extra discounts over "
+		"WhatsApp directly. If you'd like a better rate considered, let us know and we'll have our "
+		"team review it."
+	).format(price_list)
+
+
+def _whatsapp_category_inquiry_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_category_inquiry_enabled -- off by default, same
+	as every other opt-in behavior on this doctype. classify_message's own prompt
+	always recognizes a vague "tiles for my bathroom"-style message as
+	category_inquiry regardless of this toggle (see intent.py); this is only
+	whether _maybe_auto_reply actually acts on that classification with a
+	clarifying question, or lets it fall through to today's silent "not in
+	AUTO_REPLY_INTENTS" early return -- a site that hasn't opted in sees zero
+	behavior change."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled")))
+
+
+# Our own generated text, never dealer input, so string-matching it is safe --
+# same convention as _OUT_OF_STOCK_MARKER above.
+_CATEGORY_INQUIRY_MARKER = "What kind of tiles are you looking for?"
+
+
+def _category_clarifying_question(dealer: str) -> str:
+	"""The reply to a category_inquiry classification -- asks for a category,
+	size, or finish rather than resolving an item (there's no name/code to
+	resolve at all). Lists this dealer's own real Item Group names
+	(catalog.api._dealer_catalog_vocabulary), never a fixed/global list, so the
+	question only ever offers something this dealer can actually order; a dealer
+	with no catalog at all gets the same question without a category list to
+	offer, rather than a different/degraded message."""
+	from dms_erp.catalog.api import _dealer_catalog_vocabulary
+
+	groups = _dealer_catalog_vocabulary(dealer)["groups"]
+	question = _CATEGORY_INQUIRY_MARKER
+	if groups:
+		question += " " + _("We carry: {0}.").format(", ".join(groups[:6]))
+	question += " " + _(
+		"A category, size (e.g. 600x1200) or finish (e.g. Matte/Glossy) is enough — we'll check what's available."
+	)
+	return question
+
+
+def _maybe_category_follow_up(dealer: str, text: str) -> bool:
+	"""Handles a dealer's reply to our own category_inquiry clarifying question --
+	True when handled (the caller must not also run the normal classify-and-reply
+	path on the same message); False otherwise, same contract as
+	_maybe_follow_up_reply above, including the same cheap, deterministic
+	previous-message check before doing any real work (most inbound messages
+	aren't a reply to this question at all).
+
+	Parsing the reply is deliberately NOT a second LLM call: it's matched, as a
+	case-insensitive substring, against this dealer's own real catalog
+	vocabulary (catalog.api._dealer_catalog_vocabulary) -- a category, size,
+	and/or finish actually present in their catalog, never a guess at one that
+	isn't. Recognizing nothing at all (e.g. the dealer ignored the question and
+	named a specific item instead) returns False, so that message still reaches
+	the normal item-resolution pipeline below exactly as any fresh message
+	would -- this never swallows a message it can't itself make sense of.
+
+	Recognizing at least one filter runs catalog.api.list_all_products scoped to
+	this dealer's own orderable catalog (catalog_for -- same visibility boundary
+	as the vocabulary itself), narrowed further in Python by size/finish when
+	given, then to only items with real on-hand stock -- never recommending a
+	dead end, same posture _suggest_similar_items/_alt_item_suggestion already
+	take. Shows up to 5 matches by name/code/size/finish, **never a price**
+	(this is still a stock lookup, not a quotation -- same policy as every other
+	auto-reply path in this module), and invites naming one specifically for an
+	exact answer. No Inquiry is raised here -- no single item was asked about,
+	so there's nothing concrete to log one against (status "General", same as
+	the unresolved-item clarifying reply elsewhere in this module)."""
+	thread = list_all_messages(dealer)
+	if len(thread) < 2:
+		return False
+	previous = thread[-2]
+	if previous["direction"] != "Outbound" or _CATEGORY_INQUIRY_MARKER not in previous["text"]:
+		return False
+
+	from dms_erp.catalog.api import _dealer_catalog_vocabulary, list_all_products
+	from dms_erp.warehouse.utils import total_stock_for_item
+
+	vocab = _dealer_catalog_vocabulary(dealer)
+	lower_text = text.lower()
+	matched_group = next((g for g in vocab["groups"] if g.lower() in lower_text), None)
+	matched_size = next((s for s in vocab["sizes"] if s.lower() in lower_text), None)
+	matched_finish = next((f for f in vocab["finishes"] if f.lower() in lower_text), None)
+	if not (matched_group or matched_size or matched_finish):
+		return False
+
+	candidates = list_all_products(dealer=dealer, category=matched_group)
+	if matched_size:
+		candidates = [c for c in candidates if (c.get("size") or "").lower() == matched_size.lower()]
+	if matched_finish:
+		candidates = [c for c in candidates if (c.get("finish") or "").lower() == matched_finish.lower()]
+	in_stock = [c for c in candidates if total_stock_for_item(c["id"]) > 0]
+
+	if not in_stock:
+		reply = _(
+			"We don't currently have a matching item in stock for that — could you share an item "
+			"code or name, or try a different size/finish?"
+		)
+	else:
+		shown = in_stock[:5]
+		lines = [
+			f"• {c['name']} ({c['id']})" + (f" — {c.get('size') or '—'}/{c.get('finish') or '—'}" if c.get("size") or c.get("finish") else "")
+			for c in shown
+		]
+		intro = (
+			_("Here's what we have:")
+			if len(in_stock) <= 5
+			else _("We found {0} matching items — here are a few:").format(len(in_stock))
+		)
+		reply = intro + "\n" + "\n".join(lines) + "\n" + _("Let us know the item code or name and we'll check exact stock for you.")
+
+	_dispatch_auto_reply(dealer, reply, related_type="General")
+	return True
+
+
 # Must match BOTH out-of-stock reply variants below -- with or without the
 # "check alternatives" invitation (that part is conditional on an alternative
 # actually being mapped) -- a dealer can ask for an alternative on their own
@@ -425,7 +654,7 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 		from dms_erp.catalog.api import _get_alt_items
 		from dms_erp.comms.flow_api import _alt_item_suggestion
 
-		alt = _alt_item_suggestion(dealer, {"altItemIds": _get_alt_items(item_code)})
+		alt = _alt_item_suggestion(dealer, {"id": item_code, "altItemIds": _get_alt_items(item_code)})
 		reply = (
 			_("You may also consider {0}.").format(alt)
 			if alt
@@ -438,13 +667,79 @@ def _maybe_follow_up_reply(dealer: str, text: str) -> bool:
 	return True
 
 
+def _whatsapp_reorder_nudge_enabled() -> bool:
+	"""WhatsApp Settings.whatsapp_reorder_nudge_enabled -- off by default, same
+	as every other opt-in behavior on this doctype. sales.dealer_portal_api.
+	_reorder_nudge_candidate does the real data work; this only gates whether
+	_dispatch_auto_reply ever asks it."""
+	return bool(cint(frappe.db.get_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled")))
+
+
+# Fixed, untranslated prefix -- our own generated text, never dealer input, so
+# string-matching it for the cooldown check below is safe, same convention as
+# every other marker in this module.
+_REORDER_NUDGE_MARKER = "By the way, you're usually due to reorder"
+_REORDER_NUDGE_COOLDOWN_DAYS = 7
+
+
+def _maybe_reorder_nudge(dealer: str) -> str | None:
+	"""Appended to whatever reply _dispatch_auto_reply is about to send below --
+	never a standalone, dealer-uninitiated message. This only ever rides along
+	inside the WhatsApp 24-hour customer-service session the dealer's own
+	just-received inbound message already opened, so it needs no Meta-approved
+	message template the way a genuinely proactive, cold-outbound nudge would
+	(see comms/README.md for the full reasoning) -- client's own question that
+	prompted this design: "why would a template be needed if the dealer
+	started the conversation?" It wouldn't, as long as this never fires
+	outside that window, which it structurally can't (there is no scheduled
+	job here, only this one call site).
+
+	Off by default. Cooldown: skip if any reorder nudge already went out to
+	this dealer in the last _REORDER_NUDGE_COOLDOWN_DAYS days, regardless of
+	which item -- checked via the marker on recent outbound messages, not a
+	new doctype, same convention as every other deterministic marker check in
+	this module. Never more than one nudge line per reply."""
+	if not _whatsapp_reorder_nudge_enabled():
+		return None
+
+	from frappe.utils import add_days, getdate, today
+
+	cutoff = getdate(add_days(today(), -_REORDER_NUDGE_COOLDOWN_DAYS))
+	for message in reversed(list_all_messages(dealer)):
+		if message["direction"] != "Outbound":
+			continue
+		if getdate(message["sentAt"]) < cutoff:
+			break
+		if _REORDER_NUDGE_MARKER in message["text"]:
+			return None
+
+	from dms_erp.sales.dealer_portal_api import _reorder_nudge_candidate
+
+	candidate = _reorder_nudge_candidate(dealer)
+	if not candidate:
+		return None
+
+	item_name = frappe.db.get_value("Item", candidate["item"], "item_name") or candidate["item"]
+	return _REORDER_NUDGE_MARKER + " " + _(
+		"{0} — it's been {1} days since your last order, and you typically reorder about every {2} "
+		"days. Want to place the usual order?"
+	).format(item_name, candidate["daysSinceLast"], candidate["avgIntervalDays"])
+
+
 def _dispatch_auto_reply(
 	dealer: str, reply: str, related_reference: str | None = None, related_type: str = "Inquiry"
 ):
 	"""The real-send-then-log pair every auto-reply path shares -- see
 	_maybe_auto_reply's own docstring for why only this module's auto-reply
-	paths get a real send at all."""
+	paths get a real send at all. Every call also gets one chance to carry a
+	reorder nudge along for the ride (_maybe_reorder_nudge, off by default) --
+	a single choke point every reply path already funnels through, so nothing
+	about the many call sites above needs to know this exists."""
 	from dms_erp.comms.whats91 import send_text_message
+
+	nudge = _maybe_reorder_nudge(dealer)
+	if nudge:
+		reply = reply + "\n\n" + nudge
 
 	phone = frappe.db.get_value("Customer", dealer, "custom_phone")
 	sent = send_text_message(phone, reply) if phone and _whatsapp_auto_reply_send_enabled() else False
@@ -473,16 +768,47 @@ def _maybe_auto_reply(dealer: str, text: str):
 	depends on order details.
 
 	An out-of-stock reply only invites "let us know if you'd like us to check
-	alternatives" when resolve_item_mention's own altItemId says one is
-	actually mapped -- client request, Dec 2026: don't ask a question with no
-	possible useful answer. (item.get("altItemId") alone, not the full
-	catalog-visibility/real-stock check _alt_item_suggestion does for the
-	actual yes/no reply -- that fuller check only matters once the dealer says
-	yes, not for deciding whether to invite the question at all.)
+	alternatives" when there's actually an alternative to answer it with --
+	resolve_item_mention's own altItemId says one is explicitly mapped
+	(client request, Dec 2026: don't ask a question with no possible useful
+	answer), or, once a site opts into WhatsApp Settings' smart-alternatives
+	toggle (off by default), _has_smart_alternative finds a catalog item
+	sharing enough attributes to clear its own configured confidence bar --
+	see that helper's own docstring for why this check is still cheap for a
+	site that hasn't opted in. Either way, the actual catalog-visibility/
+	real-stock check (and, for the smart case, the attribute-ranking itself)
+	only runs in full via flow_api._alt_item_suggestion once the dealer
+	actually says yes, not for deciding whether to invite the question.
+
+	An out-of-stock reply also always shows the item's own leadTimeDays when
+	one is on record (parity with flow_api.get_item_info's own out-of-stock
+	reply, which already did; the free-text path simply never had), and, once
+	a site opts into WhatsApp Settings' lead-time-routing toggle (off by
+	default), a KNOWN wait skips the invite-and-wait-for-yes dance above
+	entirely and names a real in-stock alternative immediately instead --
+	see _whatsapp_lead_time_routing_enabled's own docstring for exactly which
+	half of this is gated and which isn't.
 
 	First checks whether this is a reply to our own last out-of-stock offer
 	(_maybe_follow_up_reply) before any of the above -- see that function's own
-	docstring.
+	docstring. Then, once a site opts into WhatsApp Settings' category-inquiry
+	toggle (off by default), whether this is a reply to our own clarifying
+	question for a vague category need (_maybe_category_follow_up) -- same
+	spot, same reasoning, checked before classify_message runs on this message.
+
+	A vague product need with no specific item at all ("tiles for my
+	bathroom") classifies as category_inquiry, not other/availability_check --
+	see intent.py's own system prompt. With the toggle on, that gets a
+	clarifying question (_category_clarifying_question) instead of silence;
+	off, it falls through to the same silent "not in AUTO_REPLY_INTENTS" early
+	return as before this existed -- zero behavior change by default.
+
+	Asking for a BETTER price than normal ("discount milega kya") classifies
+	as discount_request, distinct from price_check -- same opt-in/silent-by-
+	default shape as category_inquiry above, via WhatsApp Settings' own
+	discount-policy-explanation toggle. _discount_policy_explanation's own
+	docstring covers why its reply only ever explains the real, existing flat
+	policy and defers to a human -- never a number the LLM stated itself.
 
 	Item resolution tries resolve_item_mention (the dealer's own private code)
 	first, then falls back to resolve_item_by_name's "matched" status only
@@ -500,13 +826,25 @@ def _maybe_auto_reply(dealer: str, text: str):
 		return
 	if _maybe_follow_up_reply(dealer, text):
 		return
+	if _whatsapp_category_inquiry_enabled() and _maybe_category_follow_up(dealer, text):
+		return
 
 	from dms_erp.catalog.api import resolve_item_by_name, resolve_item_mention
 	from dms_erp.sales.inquiry_api import _create_inquiry
 	from dms_erp.warehouse.utils import total_stock_for_item
 
 	classification = classify_message(text)
-	if not classification or classification["intent"] not in AUTO_REPLY_INTENTS:
+	if not classification:
+		return
+	if classification["intent"] == "category_inquiry":
+		if _whatsapp_category_inquiry_enabled():
+			_dispatch_auto_reply(dealer, _category_clarifying_question(dealer), related_type="General")
+		return
+	if classification["intent"] == "discount_request":
+		if _whatsapp_discount_policy_explanation_enabled():
+			_dispatch_auto_reply(dealer, _discount_policy_explanation(dealer), related_type="General")
+		return
+	if classification["intent"] not in AUTO_REPLY_INTENTS:
 		return
 	mention = classification.get("item_mention")
 	if not mention:
@@ -562,17 +900,53 @@ def _maybe_auto_reply(dealer: str, text: str):
 			).format(item["name"], int(on_hand))
 			if is_price_check:
 				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
-	elif item.get("altItemId"):
-		# Only invite the question when there's actually a mapped alternative to
-		# answer it with. A dealer can still ask for one unprompted even without
-		# this invitation -- _maybe_follow_up_reply's own _OUT_OF_STOCK_MARKER
-		# matches either reply, since both share the "is currently out of stock"
-		# wording.
-		reply = _(
-			"{0} is currently out of stock. We'll notify you as soon as it's back — let us know if you'd like us to check alternatives."
-		).format(item["name"])
 	else:
-		reply = _("{0} is currently out of stock. We'll notify you as soon as it's back.").format(item["name"])
+		lead_time = item.get("leadTimeDays")
+		# Parity with flow_api.get_item_info's own out-of-stock reply, which has
+		# always shown this -- the free-text path simply never did. Pure data
+		# surfacing, no judgment call, so unlike everything else below it needs
+		# no WhatsApp Settings toggle.
+		lead_time_line = (
+			" " + _("Expected lead time: {0} day{1}.").format(int(lead_time), "" if lead_time == 1 else "s")
+			if lead_time
+			else ""
+		)
+
+		if lead_time and _whatsapp_lead_time_routing_enabled():
+			# A known wait is a concrete reason to route to a faster option right
+			# away rather than making the dealer ask first and wait a second
+			# round-trip for the name -- see flow_api._alt_item_suggestion's own
+			# docstring for the matching/visibility/stock checks this reuses
+			# as-is (staff-curated link first, smart match as its fallback).
+			from dms_erp.comms.flow_api import _alt_item_suggestion
+
+			alt = _alt_item_suggestion(dealer, item)
+			if alt:
+				reply = _(
+					"{0} is currently out of stock.{1} {2} is in stock now and a close match — want that instead?"
+				).format(item["name"], lead_time_line, alt)
+			else:
+				reply = _("{0} is currently out of stock.{1} We'll notify you as soon as it's back.").format(
+					item["name"], lead_time_line
+				)
+		elif item.get("altItemId") or _has_smart_alternative(dealer, item):
+			# Only invite the question when there's actually an alternative to
+			# answer it with -- a staff-curated Item Alternative link, or (once a
+			# site opts into WhatsApp Settings' smart-alternatives toggle) a
+			# catalog item sharing enough attributes to clear its own configured
+			# confidence bar; see _has_smart_alternative's own docstring. A dealer
+			# can still ask for one unprompted even without this invitation --
+			# _maybe_follow_up_reply's own _OUT_OF_STOCK_MARKER matches every
+			# variant here, since all three share the "is currently out of stock"
+			# wording.
+			reply = _(
+				"{0} is currently out of stock.{1} We'll notify you as soon as it's back — let us know if you'd "
+				"like us to check alternatives."
+			).format(item["name"], lead_time_line)
+		else:
+			reply = _("{0} is currently out of stock.{1} We'll notify you as soon as it's back.").format(
+				item["name"], lead_time_line
+			)
 
 	_dispatch_auto_reply(dealer, reply, related_reference=inquiry["id"])
 

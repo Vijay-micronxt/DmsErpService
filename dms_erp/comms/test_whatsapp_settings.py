@@ -24,6 +24,14 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 			frappe.conf.pop(key, None)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_auto_reply_send_enabled", 1)
 		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_price_reply_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches", 2)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled", 0)
 
 	def test_everything_unconfigured(self):
 		status = whatsapp_settings.get_status()
@@ -80,3 +88,49 @@ class TestWhatsAppSettingsStatus(FrappeTestCase):
 
 		self.assertFalse(status["auto_reply_enabled"])
 		self.assertTrue(status["price_reply_enabled"])
+
+	def test_reflects_the_smart_alternatives_toggle_and_its_threshold(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 1)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alt_min_matches", 3)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["smart_alternatives_enabled"])
+		self.assertEqual(status["smart_alt_min_matches"], 3)
+
+	def test_reflects_the_credit_heads_up_toggles(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["credit_heads_up_enabled"])
+		self.assertTrue(status["credit_heads_up_show_outstanding_dues"])
+
+	def test_reflects_the_category_inquiry_toggle(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_category_inquiry_enabled", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["category_inquiry_enabled"])
+
+	def test_reflects_the_reorder_nudge_toggle(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_reorder_nudge_enabled", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["reorder_nudge_enabled"])
+
+	def test_reflects_the_lead_time_routing_toggle(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_lead_time_routing_enabled", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["lead_time_routing_enabled"])
+
+	def test_reflects_the_discount_policy_explanation_toggle(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_discount_policy_explanation_enabled", 1)
+
+		status = whatsapp_settings.get_status()
+
+		self.assertTrue(status["discount_policy_explanation_enabled"])

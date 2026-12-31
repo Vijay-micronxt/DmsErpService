@@ -29,4 +29,12 @@ def get_status() -> dict:
 		"llm_configured": llm_key_configured,
 		"auto_reply_enabled": comms_api._whatsapp_auto_reply_send_enabled(),
 		"price_reply_enabled": comms_api._whatsapp_price_reply_enabled(),
+		"smart_alternatives_enabled": comms_api._whatsapp_smart_alternatives_enabled(),
+		"smart_alt_min_matches": comms_api._smart_alt_min_matches(),
+		"credit_heads_up_enabled": comms_api._whatsapp_credit_heads_up_enabled(),
+		"credit_heads_up_show_outstanding_dues": comms_api._whatsapp_credit_heads_up_show_outstanding_dues(),
+		"category_inquiry_enabled": comms_api._whatsapp_category_inquiry_enabled(),
+		"reorder_nudge_enabled": comms_api._whatsapp_reorder_nudge_enabled(),
+		"lead_time_routing_enabled": comms_api._whatsapp_lead_time_routing_enabled(),
+		"discount_policy_explanation_enabled": comms_api._whatsapp_discount_policy_explanation_enabled(),
 	}
