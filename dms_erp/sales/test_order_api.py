@@ -708,6 +708,29 @@ class TestOrderApi(FrappeTestCase):
 				inquiry=inquiry["id"],
 			)
 
+	def test_an_unpriced_item_is_ordered_at_a_typed_rate_like_a_quotation_but_not_without_one(self):
+		"""The order form has a Rate box, but an item with no approved dealer price was refused whatever was
+		typed in it, while the same item could be quoted at a typed rate. Orders now follow the quotation rule;
+		with no rate typed it is still refused."""
+		from dms_erp.catalog import dealer_catalog_api
+
+		unpriced = make_item("ORDER-UNPRICED-ITEM", "Vitrified")
+		dealer_catalog_api.set_product_visibility(self.dealer, unpriced, True)
+		common = dict(
+			dealer=self.dealer,
+			expected_dispatch=DISPATCH,
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			order_api.create_order(lines=[{"item": unpriced, "qty": 2}], **common)
+
+		order = order_api.create_order(lines=[{"item": unpriced, "qty": 2, "rate": 450}], **common)
+		line = order["lines"][0]
+		self.assertEqual(line["rate"], 450)
+		self.assertEqual(line["priceListRate"], 450)  # the typed rate is the base, so a reload shows the same line
+
 	def test_create_order_respects_a_per_line_delivery_date_override(self):
 		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.item, qty=10, source="Phone")
 		order = order_api.create_order(

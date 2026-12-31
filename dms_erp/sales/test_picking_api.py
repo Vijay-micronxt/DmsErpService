@@ -140,6 +140,27 @@ class TestPickingApi(FrappeTestCase):
 			picking_api.patch_task(task["id"], {"status": "Picked"})
 		self.assertEqual(picking_api.list_pick_tasks(order["id"])["items"][0]["status"], "Pending")
 
+	def test_a_task_cannot_be_picked_for_more_than_is_in_stock(self):
+		"""The staff app sends the allocation together with the status, so "allocated something" alone was met by
+		any number typed in: a line of an item with no boxes at all was ticked picked and only the delivery note
+		finally refused it. The boxes have to exist when the task becomes Picked."""
+		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=0))
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+
+		with self.assertRaises(frappe.ValidationError):
+			picking_api.patch_task(task["id"], {"status": "Picked", "allocated": 5})
+		self.assertEqual(picking_api.list_pick_tasks(order["id"])["items"][0]["status"], "Pending")
+
+	def test_the_suggested_bay_is_the_one_holding_the_stock(self):
+		"""suggest_bays answers where new stock of a category would go, so an item sitting in one bay was
+		suggested a different, empty one."""
+		make_bay("PICK-A-00", categories=["Vitrified"])  # sorts first and is empty
+		item = self._stocked_item(stock=5)  # lands in PICK-A-01
+		order = self._make_order_in_picking(qty=3, item=item)
+
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		self.assertEqual(task["suggestedBayId"], frappe.db.get_value("Warehouse", {"custom_bay_code": "PICK-A-01"}))
+
 	def test_a_task_cannot_be_given_more_than_the_order_asked_for_or_less_than_nothing(self):
 		order = self._make_order_in_picking(qty=5, item=self._stocked_item(stock=5))
 		task = picking_api.list_pick_tasks(order["id"])["items"][0]

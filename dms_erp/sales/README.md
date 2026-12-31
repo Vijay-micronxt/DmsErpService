@@ -411,7 +411,11 @@ Pick Tasks; everyone reads.
   to. The role is read live off the phone on every request, never copied onto the User, so a staff change applies at once and
   a removed number stops working. What a role may do -- see prices, view quotations, view sales orders, raise a sales order,
   view invoices -- is two columns of tick boxes in DMS Sales Settings, read straight from `tabSingles` because
-  `get_single_value` answers 0 for an unsaved box and the shipped default for Accounts is ON (Sales: OFF). A blank role counts
+  `get_single_value` answers 0 for an unsaved box and the shipped default for Accounts is ON (Sales: OFF). That mismatch is also
+  what the Desk form shows: an unsaved Single draws every box unticked, so a site that never saved the form showed "See prices"
+  unticked while dealers still saw prices, and the first save stored 0 for every box. `patches/store_sales_settings_defaults`
+  (and `after_install` for a new site) writes each shipped default that has no stored row, so the form matches what is in
+  force; a value anyone has saved is never overwritten. A blank role counts
   as Accounts, so existing users lose nothing on deploy. Every gated `dealer_portal_api` endpoint calls
   `dealer_roles.require(...)` first; money is removed by key (`strip_prices`, recursive -- the order embeds invoices, the invoice
   embeds taxes and receipts) from quotation, order, invoice and enquiry responses when *see prices* is off. `my_profile` returns

@@ -40,6 +40,7 @@ def _serialize(doc) -> dict:
 		"suggestedBayId": doc.suggested_bay,
 		"picker": doc.picker,
 		"status": doc.status,
+		"createdAt": str(doc.creation),
 		# Whether the box was scanned when the pick was confirmed -- the server cannot see a scan
 		# itself, so this is the floor screen's own word for it, kept so a hand-confirmed pick is
 		# visible afterwards instead of looking the same as a scanned one.
@@ -141,8 +142,13 @@ def ensure_pick_tasks(order: str):
 		# Inquiry/Quotation line) must be picked from a Damages Bay specifically, not
 		# suggested a normal "main" bay -- suggest_bays already supports this via `kind`.
 		kind = "damage" if row.get("custom_damaged_stock") else "normal"
-		suggestion = suggest_bays(item_group, row.qty, kind=kind)["main"]
-		suggested_bay = suggestion[0]["bay"]["id"] if suggestion else None
+		# Where the boxes actually are comes first. suggest_bays answers "where would new stock of this
+		# category go", so it pointed at an empty sample bay for an item whose 66 boxes sat in C2 and the
+		# picker was sent to a shelf with nothing on it.
+		suggested_bay = _bay_holding_stock(row.item_code, kind == "damage")
+		if not suggested_bay:
+			suggestion = suggest_bays(item_group, row.qty, kind=kind)["main"]
+			suggested_bay = suggestion[0]["bay"]["id"] if suggestion else None
 
 		doc = frappe.get_doc(
 			{
@@ -215,3 +221,49 @@ def assert_allocation_is_sane(doc) -> None:
 			_("Allocate stock for {0} before marking it picked -- nothing is allocated yet.").format(doc.item),
 			frappe.ValidationError,
 		)
+	# Only at the moment it becomes Picked: stock leaves the bays at dispatch, so a task picked days ago
+	# is rightly allowed to be re-saved after the shelf has since emptied. Without this a line of an item
+	# with no stock at all was ticked "picked" (the app sends the allocation along with the status, so the
+	# check above is satisfied by the number alone) and the order sailed to Ready to Dispatch; it was
+	# only the delivery note that finally refused it.
+	if doc.status == "Picked" and (doc.is_new() or doc.has_value_changed("status")):
+		on_hand = _pickable_stock(doc)
+		if allocated > on_hand + 0.0001:
+			frappe.throw(
+				_("Only {0} boxes of {1} are in stock to pick, but {2} are marked picked. Receive the stock first.").format(
+					flt(on_hand), doc.item, allocated
+				),
+				frappe.ValidationError,
+			)
+
+
+def _bay_holding_stock(item: str, damaged: bool) -> str | None:
+	"""The bay with the most of `item` in it (ordinary bays, or damage/claim bays for damaged stock),
+	or None when there is none -- the caller then falls back to where new stock would go."""
+	from dms_erp.warehouse.utils import (
+		DAMAGE_BAY_TYPES,
+		EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES,
+		list_stock_lots,
+	)
+
+	best, best_boxes = None, 0.0
+	for lot in list_stock_lots(item=item):
+		bay_type = frappe.get_cached_value("Warehouse", lot["bayId"], "custom_bay_type")
+		wanted = bay_type in DAMAGE_BAY_TYPES if damaged else bay_type not in EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES
+		if wanted and lot["boxes"] > best_boxes:
+			best, best_boxes = lot["bayId"], lot["boxes"]
+	return best
+
+
+def _pickable_stock(doc) -> float:
+	"""What this task may be picked from: ordinary bays, or the damage and claim bays for a line the dealer
+	asked for as damaged stock (ISS-2026-00678). Display and blocked bays never count."""
+	from dms_erp.warehouse.utils import (
+		DAMAGE_BAY_TYPES,
+		excluded_stock_for_item,
+		sellable_stock_for_item,
+	)
+
+	if doc.damaged_stock:
+		return sum(r["boxes"] for r in excluded_stock_for_item(doc.item) if r["bayType"] in DAMAGE_BAY_TYPES)
+	return sellable_stock_for_item(doc.item)

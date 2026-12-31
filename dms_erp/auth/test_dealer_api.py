@@ -1,4 +1,4 @@
-import re
+from unittest.mock import patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -28,12 +28,23 @@ class TestDealerAuthApi(FrappeTestCase):
 		if user:
 			frappe.delete_doc("User", user, force=True, ignore_permissions=True)
 
+	def setUp(self):
+		# The code is read from the WhatsApp send itself, as a dealer reads it off their phone: the audit log
+		# keeps a note that a code was sent but never the code (every staff user can read that log).
+		self.sent_codes = []
+		sender = patch.object(dealer_api, "send_otp_template", side_effect=lambda phone, code: self.sent_codes.append(code))
+		sender.start()
+		self.addCleanup(sender.stop)
+
 	def _latest_otp_code(self) -> str:
-		# The plaintext code is never persisted (only its hash) -- it's only ever
-		# observable in the WhatsApp message it was delivered in, same as a real dealer
-		# would read it off their phone.
+		return self.sent_codes[-1]
+
+	def test_the_audit_log_never_carries_the_code(self):
+		dealer_api.request_otp(phone=TEST_PHONE)
+		code = self._latest_otp_code()
 		text = frappe.db.get_value("WhatsApp Message", {"dealer": self.dealer}, "text", order_by="creation desc")
-		return re.search(r"\b(\d{6})\b", text).group(1)
+		self.assertTrue(text)  # a note that a code was sent is still kept
+		self.assertNotIn(code, text)
 
 	def test_request_otp_creates_otp_and_sends_whatsapp_message(self):
 		result = dealer_api.request_otp(phone=TEST_PHONE)

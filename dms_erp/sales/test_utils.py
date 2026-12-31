@@ -1,7 +1,7 @@
 import frappe
 from frappe.tests.utils import FrappeTestCase
 
-from dms_erp.sales.utils import dealer_contact_line, safe_customer_message
+from dms_erp.sales.utils import dealer_contact_line, dealer_gstin, safe_customer_message
 from dms_erp.warehouse.test_fixtures import make_dealer
 
 
@@ -207,3 +207,23 @@ class TestResolveTaxForDealer(FrappeTestCase):
 		self.assertEqual(resolve_tax_template_arg(dealer, "auto"), "T-Out-State")
 		self.assertIsNone(resolve_tax_template_arg(dealer, None))
 		self.assertEqual(resolve_tax_template_arg(dealer, "Some Template"), "Some Template")
+
+
+class TestDealerGstin(FrappeTestCase):
+	def test_falls_back_to_the_gstin_typed_on_the_dealer_form(self):
+		"""The dealer form keeps the GSTIN in `custom_gstin`, not on the billing Address, so a document whose
+		address has none used to print "—" for a dealer who has one on file."""
+		dealer = make_dealer("Gstin Fallback Dealer")
+		frappe.db.set_value("Customer", dealer, "custom_gstin", "29ABCDE1234F1Z5")
+
+		self.assertEqual(dealer_gstin(dealer), "29ABCDE1234F1Z5")
+		self.assertEqual(dealer_gstin(dealer, ""), "29ABCDE1234F1Z5")
+
+	def test_the_documents_own_gstin_wins_and_a_dealer_with_none_gives_none(self):
+		dealer = make_dealer("Gstin Absent Dealer")
+		frappe.db.set_value("Customer", dealer, "custom_gstin", "29ABCDE1234F1Z5")
+		self.assertEqual(dealer_gstin(dealer, "27AAAAA0000A1Z5"), "27AAAAA0000A1Z5")
+
+		frappe.db.set_value("Customer", dealer, "custom_gstin", None)
+		self.assertIsNone(dealer_gstin(dealer))
+		self.assertIsNone(dealer_gstin(None))

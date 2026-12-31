@@ -130,6 +130,17 @@ def _enquiry_for_key(data: dict) -> dict:
 	return {**_only(data, _KEY_ENQUIRY_FIELDS), "items": _lines_for_key(data["items"])}
 
 
+def _catalog_price_allowed(dealer: str) -> bool:
+	"""Whether the catalogue carries a price for this person: their role may see prices AND the dealer
+	has not been switched off with "Show price in dealer portal" on the dealer form (BRD C.13.1: the price
+	shows "if enabled for that dealer"). That switch stopped being read when roles took over on 24 Nov, so
+	staff could untick it, be told it hides prices, and the portal went on showing them."""
+	if not dealer_roles.can("see_price"):
+		return False
+	visible = frappe.db.get_value("Customer", dealer, "custom_price_visible")
+	return True if visible is None else bool(cint(visible))
+
+
 def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False, with_price: bool | None = None) -> dict:
 	"""A trimmed, dealer-safe view of catalog.api.get_product's full serialization --
 	drops dealerCodes (every dealer's own item code for this item, including other
@@ -168,7 +179,7 @@ def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False, with_
 	del product["dealerCodes"]
 	product.pop("dealerPrice", None)
 	if with_price is None:
-		with_price = dealer_roles.can("see_price")
+		with_price = _catalog_price_allowed(dealer)
 	if with_price:
 		product["price"] = get_price_for_dealer(item_code, dealer)
 	# Client finding "stock accuracy" -- a dealer only ever sees availableStockQty (damage/
@@ -345,7 +356,7 @@ def get_catalog(
 		{**params, "limit": limit, "offset": offset},
 		pluck=True,
 	)
-	with_price = dealer_roles.can("see_price")
+	with_price = _catalog_price_allowed(dealer)
 	return {
 		"items": [_item_for_key(_catalog_entry(code, dealer, with_price=with_price)) for code in codes],
 		"total": total,
@@ -796,7 +807,7 @@ def suggest_alternatives(item: str, limit: int = 5) -> list[dict]:
 		candidates = item_codes
 
 	ranked = sorted(candidates, key=lambda code: total_stock_for_item(code), reverse=True)
-	with_price = dealer_roles.can("see_price")
+	with_price = _catalog_price_allowed(dealer)
 	entries = [_catalog_entry(code, dealer, with_price=with_price) for code in (picks + ranked)[:limit]]
 	for entry in entries:
 		entry["isRecommended"] = entry["id"] in picks
@@ -1502,6 +1513,14 @@ def cancel_my_order(order: str, note: str | None = None) -> dict:
 	stage = doc.custom_fulfillment_stage
 	if stage in ("Delivered", "Cancelled"):
 		frappe.throw(_("Order {0} can no longer be cancelled (currently {1}).").format(order, stage), frappe.ValidationError)
+	# Dispatched is past the point a dealer can pull back on their own: the goods have left, a delivery
+	# note is posted and an invoice may exist. Inside the 24-hour window the branch below would have
+	# flipped the stage straight to Cancelled with none of that unwound; it needs a person, not a button.
+	if stage == "Dispatched":
+		frappe.throw(
+			_("Order {0} has already been dispatched, so it can't be cancelled here. Please contact us.").format(order),
+			frappe.ValidationError,
+		)
 	# Said here in the dealer's terms: the staff-side refusal names the supplier's order.
 	if drop_ship.live_purchase_orders(order):
 		frappe.throw(

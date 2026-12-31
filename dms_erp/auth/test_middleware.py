@@ -289,3 +289,91 @@ class TestDealerApiKeyIsConfinedLikeALoginToken(FrappeTestCase):
 
 	def test_the_hook_is_registered(self):
 		self.assertIn("dms_erp.auth.middleware.confine_dealer_api_key", frappe.get_hooks("auth_hooks", app_name="dms_erp"))
+
+
+class _FakeEnvironRequest:
+	"""What resolve_dealer_alias touches: headers read from the WSGI environ it rewrites, as Werkzeug's do."""
+
+	def __init__(self, authorization: str):
+		from werkzeug.datastructures import EnvironHeaders
+
+		self.environ = {"HTTP_AUTHORIZATION": authorization}
+		self.headers = EnvironHeaders(self.environ)
+
+
+class TestDealerApiAlias(FrappeTestCase):
+	"""A dealer sends the same `token <key>:<secret>` header with an alias pair in it; the hook swaps in the real one."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		from frappe.core.doctype.user.user import generate_keys
+
+		cls.dealer = make_dealer("Alias Test Dealer")
+		cls.user = _make_dealer_user("alias.dealer@pacific.test")
+		frappe.db.set_value("User", cls.user, "custom_dealer", cls.dealer)
+		frappe.set_user("Administrator")
+		generate_keys(cls.user)
+
+	def _real_pair(self) -> tuple[str, str]:
+		from frappe.utils.password import get_decrypted_password
+
+		return frappe.db.get_value("User", self.user, "api_key"), get_decrypted_password("User", self.user, "api_secret")
+
+	def _alias(self):
+		doc = frappe.get_doc({"doctype": "Dealer API Alias", "user": self.user})
+		doc.flags.quiet = True
+		doc.insert(ignore_permissions=True)
+		return doc, doc.flags.plain_secret
+
+	def _resolve(self, authorization: str) -> str:
+		request = _FakeEnvironRequest(authorization)
+		middleware.resolve_dealer_alias(request)
+		return request.environ["HTTP_AUTHORIZATION"]
+
+	def test_an_alias_pair_becomes_the_users_real_pair(self):
+		doc, secret = self._alias()
+		real_key, real_secret = self._real_pair()
+		self.assertEqual(self._resolve(f"token {doc.alias_key}:{secret}"), f"token {real_key}:{real_secret}")
+		self.assertNotIn(secret, doc.secret_hash)  # only a hash is kept
+
+	def test_a_wrong_secret_a_disabled_alias_and_garbage_are_left_alone(self):
+		doc, secret = self._alias()
+		for header in (f"token {doc.alias_key}:not-the-secret", "token nokey:nosecret", "token onlyonepart", "token a:b:c", "Basic abc"):
+			self.assertEqual(self._resolve(header), header)
+		frappe.db.set_value("Dealer API Alias", doc.name, "disabled", 1)
+		header = f"token {doc.alias_key}:{secret}"
+		self.assertEqual(self._resolve(header), header)
+
+	def test_a_real_key_and_a_login_token_still_work_untouched(self):
+		real_key, real_secret = self._real_pair()
+		for header in (f"token {real_key}:{real_secret}", "Bearer abc.def.ghi"):
+			self.assertEqual(self._resolve(header), header)
+
+	def test_the_alias_follows_the_user_when_the_keys_are_regenerated(self):
+		from frappe.core.doctype.user.user import generate_keys
+
+		doc, secret = self._alias()
+		new_secret = generate_keys(self.user)["api_secret"]
+		new_key = frappe.db.get_value("User", self.user, "api_key")
+		self.assertEqual(self._resolve(f"token {doc.alias_key}:{secret}"), f"token {new_key}:{new_secret}")
+
+	def test_an_alias_is_only_for_a_dealer_only_user_with_keys(self):
+		staff = _make_staff_user("alias.staff@pacific.test")
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({"doctype": "Dealer API Alias", "user": staff}).insert(ignore_permissions=True)
+		nokeys = _make_dealer_user("alias.nokeys@pacific.test")
+		frappe.db.set_value("User", nokeys, "custom_dealer", self.dealer)
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc({"doctype": "Dealer API Alias", "user": nokeys}).insert(ignore_permissions=True)
+
+	def test_the_hook_runs_first_in_authenticate_request(self):
+		doc, secret = self._alias()
+		before = getattr(frappe.local, "request", None)
+		frappe.local.request = _FakeEnvironRequest(f"token {doc.alias_key}:{secret}")
+		try:
+			middleware.authenticate_request()
+			real_key, real_secret = self._real_pair()
+			self.assertEqual(frappe.local.request.environ["HTTP_AUTHORIZATION"], f"token {real_key}:{real_secret}")
+		finally:
+			frappe.local.request = before

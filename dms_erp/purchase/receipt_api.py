@@ -65,6 +65,7 @@ def _serialize(doc) -> dict:
 		"showRates": priced,
 		"id": doc.name,
 		"state": STATES[doc.docstatus or 0],
+		"createdAt": doc.creation,
 		"editable": doc.docstatus == 0 and not doc.amended_from and _is_app_draft(doc),
 		"amendedFrom": doc.amended_from,
 		"date": doc.posting_date,

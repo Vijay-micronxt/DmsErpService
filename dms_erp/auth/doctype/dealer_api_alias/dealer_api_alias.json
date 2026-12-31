@@ -1,0 +1,92 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-31 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "user",
+  "dealer",
+  "disabled",
+  "column_break_1",
+  "alias_key",
+  "secret_hash"
+ ],
+ "fields": [
+  {
+   "description": "The dealer's API user (role DMS Dealer, Dealer set, keys generated under API Access). The alias stands in for that user's own key and secret.",
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "label": "User",
+   "options": "User",
+   "reqd": 1,
+   "set_only_once": 1
+  },
+  {
+   "fetch_from": "user.custom_dealer",
+   "fieldname": "dealer",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Dealer",
+   "options": "Customer",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "description": "Tick to stop this alias working. The user's own key and secret are not touched.",
+   "fieldname": "disabled",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "label": "Disabled"
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "description": "Given to the dealer in place of the API key. The matching secret is shown once, when this is saved, and never stored.",
+   "fieldname": "alias_key",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Alias key",
+   "read_only": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "secret_hash",
+   "fieldtype": "Data",
+   "hidden": 1,
+   "label": "Alias secret (hashed)",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-31 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Auth",
+ "name": "Dealer API Alias",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 0,
+   "export": 0,
+   "print": 0,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 0,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

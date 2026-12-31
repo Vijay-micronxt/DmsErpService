@@ -144,9 +144,11 @@ def request_otp(phone: str):
 		# invalid phone) is logged inside send_otp_template and never raises, so
 		# it can't change this endpoint's response shape (see module docstring).
 		send_otp_template(phone, code)
+		# The audit log never carries the code itself: it shows on the dealer's page to every staff user, and
+		# anyone who read it could sign in as the dealer. The dealer gets the real code through send_otp_template.
 		_send_message(
 			dealer,
-			_("Your Pacific Inc verification code is {0}. It expires in {1} minutes.").format(code, OTP_TTL_MINUTES),
+			_("A verification code was sent to the dealer's WhatsApp. It expires in {0} minutes.").format(OTP_TTL_MINUTES),
 		)
 
 	# Same response whether or not a new code was actually sent (cooldown).

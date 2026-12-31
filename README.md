@@ -286,7 +286,7 @@ everyone can read.
 | `dms_erp.catalog.api.update_product` | write-restricted; `patch` is a partial `Product`-shaped dict |
 | `dms_erp.catalog.api.list_item_groups` | paginated; optional `search`; leaf `Item Group` categories only |
 | `dms_erp.catalog.dealer_catalog_api.catalog_for` | item codes visible to a dealer; full catalog if unassigned |
-| `dms_erp.catalog.dealer_catalog_api.list_catalog_assignments` | `{dealer: [item codes]}` for every dealer that has a Dealer Catalog; a dealer not in the map sees the full catalog |
+| `dms_erp.catalog.dealer_catalog_api.list_catalog_assignments` | `{dealer: [item codes]}` for every dealer that has a Dealer Catalog (`"*"` instead of the list for a dealer holding every item); a dealer not in the map sees the full catalog |
 | `dms_erp.catalog.dealer_catalog_api.is_visible` | single dealer+item check |
 | `dms_erp.catalog.dealer_catalog_api.set_product_visibility` | write-restricted |
 | `dms_erp.catalog.dealer_catalog_api.set_category_visibility` | write-restricted; bulk by Item Group |
@@ -694,4 +694,4 @@ list_my_enquiries, get_my_enquiry), and only for items switched on in that deale
 The role is required: without it the dealer endpoints refuse the key. Give the User no staff role.
 The key's replies carry no price, no stock count (only `inStock` and what is arriving) and no internal field.
 Everything else is refused for the key (`auth.middleware.DEALER_API_KEY_METHODS`); the dealer app's login is unchanged.
-A key cannot be revoked like a login token: generate new keys, or disable the user. There is no call-rate limit yet. Request and response of each API: `docs/dealer-api.md`.
+**Giving the dealer an alias instead of the real key and secret.** In ERP Desk add a Dealer API Alias for that User (keys must already be generated; the User must be dealer-only). Saving it shows an alias key and alias secret once (the secret is kept only as a hash). The dealer sends them exactly where the real pair goes, `Authorization: token <alias key>:<alias secret>`, so no request changes. `auth.middleware.resolve_dealer_alias` swaps in the User's real pair before Frappe checks the key; a real pair, a wrong secret or a disabled alias is left as it came and refused as before. The alias follows the User's current keys, so regenerating them does not break it; to stop an alias, tick Disabled. Needs `bench migrate` (new doctype). The same can be done from a script with `dms_erp.auth.doctype.dealer_api_alias.dealer_api_alias.create_dealer_api_alias` (System Manager). A key cannot be revoked like a login token: generate new keys, or disable the user. There is no call-rate limit yet. Request and response of each API: `docs/dealer-api.md`.

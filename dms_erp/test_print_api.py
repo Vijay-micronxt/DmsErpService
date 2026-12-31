@@ -138,8 +138,19 @@ class TestPrintApi(FrappeTestCase):
 		self.assertNotIn("MRP / box", html)
 
 	def test_a_draft_delivery_note_or_invoice_is_not_printable(self):
-		for doctype, fn in (("Delivery Note", print_api.render_delivery_note_html), ("Sales Invoice", print_api.render_sales_invoice_html)):
+		for doctype, fn in (
+			("Delivery Note", print_api.render_delivery_note_html),
+			("Sales Invoice", print_api.render_sales_invoice_html),
+			("Purchase Receipt", print_api.render_purchase_receipt_html),
+			("Purchase Invoice", print_api.render_purchase_invoice_html),
+			("Payment Entry", print_api.render_payment_entry_html),
+		):
 			draft = frappe.get_all(doctype, filters={"docstatus": 0}, limit=1, pluck="name")
 			if draft:
 				with self.assertRaises(frappe.DoesNotExistError):
 					fn(draft[0])
+
+	def test_purchase_invoice_and_payment_entry_are_printable_pdfs_too(self):
+		for doctype in ("Material Request", "Purchase Receipt", "Purchase Invoice", "Payment Entry"):
+			self.assertIn(doctype, print_api.PRINTABLE)
+			self.assertIn(doctype, print_api.POSTED_ONLY)

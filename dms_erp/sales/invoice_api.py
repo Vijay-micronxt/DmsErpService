@@ -26,6 +26,7 @@ from dms_erp.catalog.utils import (
 from dms_erp.document_drafts import advance_of, apply_order_advances
 from dms_erp.pagination import clamp
 from dms_erp.sales.payment_terms import apply_terms, assert_may_choose, reset_schedule
+from dms_erp.sales.utils import dealer_gstin
 
 INVOICE_READ_ROLES = {"DMS Sales", "DMS Management", "DMS Finance", "System Manager"}
 INVOICE_TYPES = ["Sales", "Credit Note", "Opening", "Proforma"]
@@ -74,6 +75,7 @@ def _serialize_row(row) -> dict:
 	return {
 		"id": row.name,
 		"date": row.posting_date,
+		"createdAt": row.creation,
 		"dealer": row.customer,
 		"dealerName": row.customer_name,
 		"type": _invoice_type(row),
@@ -126,7 +128,7 @@ def list_sales_invoices(
 
 	optional = [f for f in ("tally_voucher_type", "tally_vehicle_no", "tally_lr_no") if _has(f)]
 	columns = ", ".join(
-		["name", "posting_date", "customer", "customer_name", "is_return", "is_opening", "net_total", "total_taxes_and_charges", "grand_total", *optional]
+		["name", "posting_date", "creation", "customer", "customer_name", "is_return", "is_opening", "net_total", "total_taxes_and_charges", "grand_total", *optional]
 	)
 	total = frappe.db.sql(f"select count(*) from `tabSales Invoice` where {where}", params)[0][0]
 	rows = frappe.db.sql(
@@ -188,13 +190,7 @@ def _invoice_detail(doc) -> dict:
 		"salesOrders": sorted({row.sales_order for row in doc.items if row.sales_order}),
 		# Only when every line's weight is known -- a partial sum would understate it.
 		"totalWeightKg": round(sum(line_weights), 2) if line_weights and None not in line_weights else None,
-		# Customer.gstin only exists where India Compliance is installed.
-		"dealerGstin": doc.get("billing_address_gstin")
-		or (
-			frappe.db.get_value("Customer", doc.customer, "gstin")
-			if frappe.get_meta("Customer").has_field("gstin")
-			else None
-		),
+		"dealerGstin": dealer_gstin(doc.customer, doc.get("billing_address_gstin")),
 		"address": doc.get("address_display"),
 		"poNumber": doc.po_no,
 		"returnAgainst": doc.return_against,

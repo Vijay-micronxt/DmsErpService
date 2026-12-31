@@ -92,6 +92,7 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"lr": doc.lr_number,
+		"createdAt": doc.creation,
 		"supplier": doc.supplier,
 		"vehicleType": doc.vehicle_type,
 		"vehicle": doc.vehicle_number,

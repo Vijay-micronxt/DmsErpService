@@ -532,7 +532,20 @@ def _submit_amendment(doctype: str, name: str) -> dict:
 		doc.flags.dms_prevalidated = True
 		doc.flags.dms_gated = True
 		doc.flags.ignore_permissions = True
-		doc.submit()
+		try:
+			doc.submit()
+		except frappe.ValidationError as err:
+			# Raising a quantity above what the quotation behind the order allows is refused by ERPNext in words
+			# meant for its own users ("Are you making another Sales Order against the same Quotation Item?").
+			# Said here in terms of what staff actually did. The exception carries no text (Frappe keeps it in
+			# its message log), so it is recognised by type, and the raw message is dropped so only ours shows.
+			if type(err).__name__ != "OverAllowanceError":
+				raise
+			frappe.local.message_log = []
+			frappe.throw(
+				_("An item is ordered in more than the quotation this order came from allows. Keep to the quoted quantity, or change the quotation first."),
+				frappe.ValidationError,
+			)
 
 	return {"id": name}
 

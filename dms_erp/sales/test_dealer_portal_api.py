@@ -24,6 +24,10 @@ class TestDealerPortalApi(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
+		# Items are on for every dealer by default (client decision, 30 Dec 2026). These tests are about
+		# an item that is, and one that is not, in a dealer's catalogue, so they set that up themselves.
+		frappe.db.set_single_value("DMS Sales Settings", "enable_all_items_for_dealers", 0)
+		cls.addClassCleanup(frappe.db.set_single_value, "DMS Sales Settings", "enable_all_items_for_dealers", 1)
 		ensure_company()
 		setup_catalog()
 		setup_pricing()
@@ -417,6 +421,24 @@ class TestDealerPortalApi(FrappeTestCase):
 		self.assertTrue(result["cancelled"])
 		self.assertEqual(frappe.db.get_value("Sales Order", confirmed["id"], "custom_fulfillment_stage"), "Cancelled")
 
+	def test_a_dealer_cannot_cancel_an_order_that_has_been_dispatched(self):
+		"""Inside the 24-hour window the self-cancel branch flips the stage straight to Cancelled; once the goods
+		have left there is a delivery note and maybe an invoice behind it, which only a person can unwind."""
+		frappe.set_user("Administrator")
+		dispatched = order_api.create_order(
+			dealer=self.dealer,
+			lines=[{"item": self.item, "qty": 1}],
+			expected_dispatch=add_days(today(), 5),
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+		)
+		frappe.db.set_value("Sales Order", dispatched["id"], "custom_fulfillment_stage", "Dispatched")
+		frappe.set_user(self.dealer_user)
+
+		with self.assertRaises(frappe.ValidationError):
+			dealer_portal_api.cancel_my_order(dispatched["id"], "changed my mind")
+		self.assertEqual(frappe.db.get_value("Sales Order", dispatched["id"], "custom_fulfillment_stage"), "Dispatched")
+
 	def test_convert_to_order_rejects_an_inquiry_that_belongs_to_another_dealer(self):
 		frappe.set_user(self.other_dealer_user)
 		inquiry = dealer_portal_api.raise_inquiry(item=self.item, qty=10)
@@ -577,14 +599,14 @@ class TestDealerPortalApi(FrappeTestCase):
 			"get_item": dealer_portal_api.get_item(self.item),
 			"resolve_code": dealer_portal_api.resolve_code(self.item),
 		}
-		views.update({f"get_catalog/{row['code']}": row for row in dealer_portal_api.get_catalog(limit=100)["items"]})
+		views.update({f"get_catalog/{row['code']}": row for row in dealer_portal_api.get_catalog(search=self.item, limit=100)["items"]})
 		views.update({f"suggest_alternatives/{row['code']}": row for row in dealer_portal_api.suggest_alternatives(item=self.item)})
 		return views
 
 	def test_the_catalog_carries_a_price_when_the_role_may_see_prices(self):
 		self._tick_see_price(True)
 		views = self._every_catalog_view()
-		self.assertIn(self.item, [row["code"] for row in dealer_portal_api.get_catalog(limit=100)["items"]])
+		self.assertIn(self.item, [row["code"] for row in dealer_portal_api.get_catalog(search=self.item, limit=100)["items"]])
 		for name, row in views.items():
 			self.assertIn("price", row, name)
 			self.assertNotIn("dealerPrice", row, name)
@@ -595,10 +617,22 @@ class TestDealerPortalApi(FrappeTestCase):
 		# price (setUpClass), so its absence is the permission and not an empty price list.
 		self._tick_see_price(False)
 		views = self._every_catalog_view()
-		self.assertIn(self.item, [row["code"] for row in dealer_portal_api.get_catalog(limit=100)["items"]])
+		self.assertIn(self.item, [row["code"] for row in dealer_portal_api.get_catalog(search=self.item, limit=100)["items"]])
 		for name, row in views.items():
 			self.assertNotIn("price", row, name)
 			self.assertNotIn("dealerPrice", row, name)
+
+	def test_the_dealers_own_price_switch_hides_the_catalog_price_even_for_a_role_that_may_see_prices(self):
+		"""BRD C.13.1 shows the price "if enabled for that dealer". "Show price in dealer portal" on the dealer form
+		was saved but no longer read once roles took over, so unticking it hid nothing."""
+		self._tick_see_price(True)
+		frappe.db.set_value("Customer", self.dealer, "custom_price_visible", 0)
+		for name, row in self._every_catalog_view().items():
+			self.assertNotIn("price", row, name)
+
+		frappe.db.set_value("Customer", self.dealer, "custom_price_visible", 1)
+		for name, row in self._every_catalog_view().items():
+			self.assertIn("price", row, name)
 
 	def test_raised_and_listed_enquiries_never_carry_a_price(self):
 		inquiry = dealer_portal_api.raise_inquiry(item=self.item, qty=3)

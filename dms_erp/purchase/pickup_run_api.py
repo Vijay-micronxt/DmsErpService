@@ -84,6 +84,7 @@ def _serialize(doc) -> dict:
 		"vehicleNumber": doc.vehicle_number,
 		"driver": doc.get("driver") or None,
 		"scheduledDate": doc.scheduled_date,
+		"createdAt": doc.creation,
 		"status": doc.status,
 		"totalBoxes": doc.total_boxes,
 		"lines": [_serialize_line(row) for row in doc.lines],

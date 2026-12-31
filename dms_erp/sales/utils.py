@@ -300,6 +300,38 @@ def safe_customer_message(error: Exception, dealer: str | None = None) -> str:
 	return f"We couldn't place this order: {text}. {contact}"
 
 
+def dealer_gstin(customer: str | None, document_gstin: str | None = None) -> str | None:
+	"""The GSTIN to show for a dealer on a document: the one the document took from the billing Address, else
+	the Customer's own. This app keeps the GSTIN typed on the dealer form in `custom_gstin` (free text, see
+	dealer_api -- an Address-level GSTIN would run the GST checksum validation the form isn't the place to
+	resolve), so an Address with no GSTIN was read as "no GSTIN" and the delivery note and invoice printed
+	"—" for a dealer who has one on file."""
+	if document_gstin:
+		return document_gstin
+	if not customer:
+		return None
+	meta = frappe.get_meta("Customer")
+	for field in ("gstin", "custom_gstin"):  # `gstin` only exists where India Compliance adds it
+		if meta.has_field(field):
+			value = frappe.db.get_value("Customer", customer, field)
+			if value:
+				return value
+	return None
+
+
+def dealer_place_of_supply(doc) -> str | None:
+	"""A document's Place of Supply, or the state of its billing address when the document has none yet
+	("29-Karnataka", the way India Compliance writes it). An unsaved preview has no Place of Supply until
+	ERPNext sets it on save, so the form showed "—" even though the dealer's address names the state."""
+	if doc.get("place_of_supply"):
+		return doc.get("place_of_supply")
+	address = doc.get("customer_address")
+	if not address:
+		return None
+	state_number, state = frappe.db.get_value("Address", address, ["gst_state_number", "gst_state"]) or (None, None)
+	return f"{state_number}-{state}" if state_number and state else None
+
+
 def clear_unrequested_default_tax(doc) -> None:
 	"""Belt-and-suspenders companion to apply_tax_template's dont_auto_add_taxes
 	flag. Call after doc.insert() (while still a draft, before submit): if the

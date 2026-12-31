@@ -142,6 +142,7 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"claimRef": doc.name,
+		"createdAt": doc.creation,
 		"claimType": doc.claim_type,
 		"supplier": doc.supplier,
 		"stockEntry": doc.stock_entry,

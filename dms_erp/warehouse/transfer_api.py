@@ -49,6 +49,7 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"ref": doc.name,
+		"createdAt": doc.creation,
 		"itemCode": row.item_code,
 		"batchNumber": row.batch_no,
 		"fromBayId": row.s_warehouse,

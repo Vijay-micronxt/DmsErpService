@@ -152,7 +152,9 @@ in this module.
   `Stock Ledger Entry` grouped by item+warehouse+batch. Not a doctype — Bin has no
   batch dimension, so batch-wise on-hand qty is read straight from the ledger. Each
   lot also carries `damageType`/`claimRef` (Phase 9) for lots sitting in a damage or
-  insurance-claim bay — `damageType` is just that bay's `custom_bay_type`, and
+  insurance-claim bay — `damageType` is just that bay's `custom_bay_type` (screens and
+  claims read it as "set aside as damaged", so its meaning is kept; the type staff chose,
+  Broken/Chipped/..., is the separate `recordedDamageType`, read off the moving Stock Entry), and
   `claimRef` is traced back through the ledger to the Stock Entry that moved the lot
   there and its `custom_claim_ref` (Phase 6), the same trace the Phase 8 dashboard's
   "damage awaiting claim" count already did — now shared via `utils.claim_ref_for_lot`

@@ -46,6 +46,8 @@ from dms_erp.sales.utils import (
 	apply_tax_template,
 	assert_address_belongs_to,
 	clear_unrequested_default_tax,
+	dealer_gstin,
+	dealer_place_of_supply,
 	is_interstate_delivery,
 	resolve_tax_template_arg,
 	round_half_up,
@@ -745,8 +747,13 @@ def _priced_order_line(item: str, dealer: str, line: dict, default_delivery_date
 	re-prices every line through here without `lenient`, so the same checks and messages apply
 	before anything is reserved."""
 	price_list_rate = get_price_for_dealer(item, dealer)
-	if price_list_rate is None:
-		if not lenient:
+	unpriced = price_list_rate is None
+	if unpriced:
+		# Same rule as a quotation (quotation_api._priced_items): staff may order an item that has no approved
+		# dealer price at a rate they type, and the rate is gated for approval like any typed rate. The order form
+		# has a Rate box, but the server refused the order whatever was typed in it. No rate: still refused.
+		typed = line.get("rate")
+		if not lenient and (typed in (None, "") or float(typed) <= 0):
 			frappe.throw(_("{0} has no approved dealer price yet.").format(item), frappe.ValidationError)
 		price_list_rate = 0
 	discount_pct = float(line.get("discount_percentage") or 0)
@@ -757,9 +764,14 @@ def _priced_order_line(item: str, dealer: str, line: dict, default_delivery_date
 	rate = round_half_up(price_list_rate * (1 - discount_pct / 100), 2) if discount_pct else price_list_rate
 	from dms_erp.sales.quotation_api import _typed_rate
 
-	typed_rate = _typed_rate(item, line, discount_pct)
+	typed_rate = _typed_rate(item, line, discount_pct, unpriced=unpriced)
 	if typed_rate is not None:
 		rate = typed_rate  # BRD C.11 #3, gated before creation (see create_order)
+		if unpriced:
+			# The typed rate is the base for a priced-by-hand line, kept as the price list rate so a discount
+			# comes off it and a reload shows the same line instead of repricing it from 0.
+			price_list_rate = typed_rate
+			rate = round_half_up(typed_rate * (1 - discount_pct / 100), 2)
 
 	# ISS-2026-00712 -- a dealer may ask for a specific batch instead of leaving
 	# it on Auto. Checked against real on-hand stock at order time so a doomed
@@ -1262,7 +1274,7 @@ def _estimate_order_value(dealer: str, lines: list[dict]) -> float:
 
 
 @frappe.whitelist(methods=["POST", "PUT"])
-def confirm_advance_payment(order: str, confirmed: bool = True):
+def confirm_advance_payment(order: str, confirmed: bool = True, reason: str | None = None):
 	"""BRD C.3.4 — interim manual gate ahead of the real VALS API integration
 	(blocked on external credentials, not built here). No dealer-level "requires
 	advance" concept exists in this app -- Management confirms (or reverses)
@@ -1271,6 +1283,18 @@ def confirm_advance_payment(order: str, confirmed: bool = True):
 	_assert_can_confirm_advance()
 
 	frappe.db.set_value("Sales Order", order, "custom_advance_confirmed", 1 if confirmed else 0)
+	# A one-click waiver of money the dealer owes left no trace of who did it or why. The reason is
+	# optional here (the approvals replay and older callers send none) but the staff screen asks for one,
+	# and the note goes on the order's own timeline either way.
+	reason = (reason or "").strip()
+	frappe.get_doc("Sales Order", order).add_comment(
+		"Info",
+		_("Advance payment {0} by {1}.{2}").format(
+			_("confirmed manually") if confirmed else _("confirmation reversed"),
+			frappe.session.user,
+			f" {_('Reason')}: {reason}" if reason else "",
+		),
+	)
 	return get_order(order)
 
 
@@ -1687,12 +1711,12 @@ def _document_preview(doc) -> dict:
 	return {
 		"customer": doc.customer,
 		"customerName": doc.get("customer_name"),
-		"customerGstin": doc.get("billing_address_gstin") or None,
+		"customerGstin": dealer_gstin(doc.customer, doc.get("billing_address_gstin")),
 		"billingAddress": doc.get("address_display") or None,
 		"shippingAddress": doc.get("shipping_address") or None,
 		"company": doc.company,
 		"companyGstin": doc.get("company_gstin") or None,
-		"placeOfSupply": doc.get("place_of_supply") or None,
+		"placeOfSupply": dealer_place_of_supply(doc),
 		"poNumber": doc.get("po_no") or None,
 		"paymentTerms": doc.get("payment_terms_template") or None,
 		"dueDate": doc.get("due_date"),

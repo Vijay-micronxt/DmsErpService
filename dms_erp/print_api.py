@@ -130,7 +130,7 @@ def _dealer_lines(customer: str) -> list[str]:
 
 # Doctypes the staff app prints, keyed by the endpoint's own argument name. A posted-only rule keeps a draft
 # from being handed to a dealer as if it were final (kept from the hard-coded renderers).
-POSTED_ONLY = {"Delivery Note", "Sales Invoice", "Purchase Receipt"}
+POSTED_ONLY = {"Delivery Note", "Sales Invoice", "Purchase Receipt", "Purchase Invoice", "Payment Entry"}
 
 
 def _print_from_desk(doctype: str, name: str, print_format: str | None = None, as_pdf: bool = False):
@@ -151,7 +151,8 @@ def _print_from_desk(doctype: str, name: str, print_format: str | None = None, a
 
 PRINTABLE = {
 	"Quotation", "Sales Order", "Purchase Order", "Inquiry", "Delivery Note", "Sales Invoice",
-	"Purchase Receipt", "Pickup Run", "Route Plan", "Bay Allocation", "Sample Request",
+	"Purchase Receipt", "Purchase Invoice", "Payment Entry", "Material Request", "Pickup Run", "Route Plan", "Bay Allocation",
+	"Sample Request",
 }
 
 
@@ -201,6 +202,21 @@ def render_sales_invoice_html(invoice: str, print_format: str | None = None) -> 
 @frappe.whitelist(methods=["GET"])
 def render_purchase_receipt_html(purchase_receipt: str, print_format: str | None = None) -> str:
 	return _print_from_desk("Purchase Receipt", purchase_receipt, print_format)
+
+
+@frappe.whitelist(methods=["GET"])
+def render_material_request_html(material_request: str, print_format: str | None = None) -> str:
+	return _print_from_desk("Material Request", material_request, print_format)
+
+
+@frappe.whitelist(methods=["GET"])
+def render_purchase_invoice_html(purchase_invoice: str, print_format: str | None = None) -> str:
+	return _print_from_desk("Purchase Invoice", purchase_invoice, print_format)
+
+
+@frappe.whitelist(methods=["GET"])
+def render_payment_entry_html(payment_entry: str, print_format: str | None = None) -> str:
+	return _print_from_desk("Payment Entry", payment_entry, print_format)
 
 
 @frappe.whitelist(methods=["GET"])

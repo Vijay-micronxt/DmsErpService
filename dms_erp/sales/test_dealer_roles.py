@@ -150,6 +150,30 @@ class TestDealerRoles(FrappeTestCase):
 		self.assertEqual(dealer_roles.price_filtered({"qty": 1, "rate": 5}), {"qty": 1, "rate": 5})
 
 
+class TestStoredSettingsDefaults(FrappeTestCase):
+	def test_the_patch_stores_a_default_that_was_never_saved_and_leaves_a_saved_value_alone(self):
+		"""A Single's unsaved boxes are drawn unticked by the Desk while the code applies the shipped default, so
+		the form said "not ticked" for a permission that was in force, and the first save wrote that 0."""
+		from dms_erp.patches.store_sales_settings_defaults import execute
+
+		frappe.db.sql(
+			"delete from `tabSingles` where doctype = 'DMS Sales Settings' and field in %s",
+			(("dealer_accounts_can_see_price", "dealer_accounts_can_view_orders"),),
+		)
+		frappe.db.set_single_value("DMS Sales Settings", "dealer_accounts_can_view_orders", 0)
+
+		execute()
+
+		stored = dict(
+			frappe.db.sql(
+				"select field, value from `tabSingles` where doctype = 'DMS Sales Settings' and field in %s",
+				(("dealer_accounts_can_see_price", "dealer_accounts_can_view_orders"),),
+			)
+		)
+		self.assertEqual(stored["dealer_accounts_can_see_price"], "1")  # filled in from the default
+		self.assertEqual(stored["dealer_accounts_can_view_orders"], "0")  # someone's saved choice, kept
+
+
 class TestStaffSetsDealerRoles(FrappeTestCase):
 	@classmethod
 	def setUpClass(cls):

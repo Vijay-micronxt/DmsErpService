@@ -62,6 +62,7 @@ def _serialize_row(row) -> dict:
 	return {
 		"id": row.name,
 		"date": row.posting_date,
+		"createdAt": row.creation,
 		"supplier": row.supplier,
 		"supplierName": row.supplier_name,
 		"billNo": row.bill_no,
@@ -133,7 +134,7 @@ def list_purchase_invoices(
 		"Purchase Invoice",
 		filters=filters,
 		fields=[
-			"name", "posting_date", "supplier", "supplier_name", "bill_no", "status", "grand_total", "outstanding_amount", "docstatus",
+			"name", "posting_date", "creation", "supplier", "supplier_name", "bill_no", "status", "grand_total", "outstanding_amount", "docstatus",
 			*(["custom_msme_reminded_on"] if frappe.get_meta("Purchase Invoice").has_field("custom_msme_reminded_on") else []),
 		],
 		order_by="posting_date desc, name desc",

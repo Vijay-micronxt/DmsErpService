@@ -33,9 +33,11 @@ enforces it, rather than auditing and re-gating every read endpoint across the a
 
 import frappe
 import jwt as pyjwt
+from frappe.utils.password import get_decrypted_password
 
 from dms_erp.auth import jwt_utils
 from dms_erp.auth.api import STAFF_ROLES
+from dms_erp.auth.doctype.dealer_api_alias.dealer_api_alias import secret_matches
 
 BEARER_PREFIX = "Bearer "
 
@@ -78,10 +80,41 @@ def signed_in_with_api_key() -> bool:
 	return (request.headers.get("Authorization") or "").split(" ")[0].lower() in ("token", "basic")
 
 
+def resolve_dealer_alias(request) -> None:
+	"""Swap a dealer's alias key and secret for the User's real ones, before Frappe checks the key.
+
+	The dealer's request is the documented one (`Authorization: token <key>:<secret>`); the values in it are the
+	alias pair made under Dealer API Alias. Frappe's own check of the key runs after the `before_request` hooks
+	(frappe.app.application: init_request, then validate_auth), so rewriting the header here is enough.
+
+	Anything that is not a live alias with the right secret is left exactly as it came: a real key (already
+	issued ones keep working), a wrong secret, a disabled alias and garbage all fall through to Frappe's own
+	refusal, which says no more than "invalid key" whichever of them it was. Nothing here may raise: this hook
+	sees every request to the site, other apps' included (see this module's docstring)."""
+	try:
+		parts = (request.headers.get("Authorization") or "").split(" ")
+		if len(parts) != 2 or parts[0].lower() != "token":
+			return
+		pair = parts[1].split(":")
+		if len(pair) != 2:
+			return
+		alias = frappe.db.get_value("Dealer API Alias", {"alias_key": pair[0], "disabled": 0}, ["user", "secret_hash"], as_dict=True)
+		if not alias or not secret_matches(pair[1], alias.secret_hash):
+			return
+		api_key = frappe.db.get_value("User", alias.user, "api_key")
+		api_secret = get_decrypted_password("User", alias.user, "api_secret", raise_exception=False)
+		if api_key and api_secret:
+			request.environ["HTTP_AUTHORIZATION"] = f"token {api_key}:{api_secret}"
+	except Exception:  # noqa: BLE001 -- a hook on every request must never turn a lookup problem into a 500
+		frappe.log_error(title="Dealer API alias lookup failed")
+
+
 def authenticate_request():
 	request = frappe.local.request
 	if not request:
 		return
+
+	resolve_dealer_alias(request)
 
 	auth_header = request.headers.get("Authorization")
 	if not auth_header or not auth_header.startswith(BEARER_PREFIX):

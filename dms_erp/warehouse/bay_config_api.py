@@ -8,6 +8,7 @@ from frappe.utils import flt
 
 from dms_erp.warehouse.bay_api import BAY_WRITE_ROLES
 from dms_erp.warehouse.bay_config import (
+	_config_for_bay,
 	_floor_view,
 	bay_placement,
 	config_for_bay,
@@ -30,7 +31,8 @@ def _assert_can_view():
 		frappe.throw(_("Only Warehouse or Management can view bay configurations."), frappe.PermissionError)
 
 
-def _serialize(config: dict, bay_counts: dict[str, int]) -> dict:
+def _serialize(config: dict, bay_counts: dict[str, int], resolved: dict[str, int] | None = None) -> dict:
+	resolved = _resolved_counts() if resolved is None else resolved
 	return {
 		"id": config["name"],
 		"name": config["name"],
@@ -52,6 +54,10 @@ def _serialize(config: dict, bay_counts: dict[str, int]) -> dict:
 		"floorSizeLimits": config.get("floor_size_limits") or "",
 		"notes": config.get("notes"),
 		"baysChosen": bay_counts.get(config["name"], 0),
+		# Every bay that actually follows this configuration, chosen or not. A bay with none picked uses the
+		# one for its height (or its type), so counting only the explicit picks showed 0 on every row
+		# of a warehouse whose bays were all left to match by themselves.
+		"baysUsing": resolved.get(config["name"], 0),
 	}
 
 
@@ -62,6 +68,22 @@ def _counts() -> dict[str, int]:
 	return {name: n for name, n in rows}
 
 
+def _resolved_counts() -> dict[str, int]:
+	"""{configuration: how many bays follow it}, through the same resolver placement uses."""
+	configs = load_configs()
+	bays = frappe.get_all(
+		"Warehouse",
+		filters={"custom_bay_code": ["is", "set"]},
+		fields=["custom_bay_code", "custom_bay_type", "custom_bay_config", "custom_bay_placement", "custom_height_mm"],
+	)
+	counts: dict[str, int] = {}
+	for bay in bays:
+		found = _config_for_bay(bay, configs)
+		if found:
+			counts[found["name"]] = counts.get(found["name"], 0) + 1
+	return counts
+
+
 def _sizes(value) -> list[dict]:
 	value = frappe.parse_json(value) if isinstance(value, str) else value
 	return [{"width_mm": flt(s.get("widthMm")), "height_mm": flt(s.get("heightMm"))} for s in (value or [])]
@@ -70,8 +92,8 @@ def _sizes(value) -> list[dict]:
 @frappe.whitelist(methods=["GET"])
 def list_bay_configs():
 	_assert_can_view()
-	counts = _counts()
-	return [_serialize(c, counts) for c in load_configs()]
+	counts, resolved = _counts(), _resolved_counts()
+	return [_serialize(c, counts, resolved) for c in load_configs()]
 
 
 @frappe.whitelist(methods=["POST"])
