@@ -107,6 +107,7 @@ def list_transfers(
 	moved_by: str | None = None,
 	from_bay: str | None = None,
 	to_bay: str | None = None,
+	item: str | None = None,
 ):
 	"""One page of the transfer history. `search` matches what the history table shows --
 	reference, item, batch, type, reason or who moved it -- rather than only the Stock Entry
@@ -123,6 +124,8 @@ def list_transfers(
 		filters["custom_transfer_reason"] = reason
 	if moved_by:
 		filters["owner"] = moved_by
+	if item:
+		_restrict_to(filters, set(frappe.get_all("Stock Entry Detail", filters={"parenttype": "Stock Entry", "item_code": item}, pluck="parent")))
 	for column, bay in (("s_warehouse", from_bay), ("t_warehouse", to_bay)):
 		if bay:
 			lines = frappe.get_all(

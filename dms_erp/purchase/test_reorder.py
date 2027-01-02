@@ -235,9 +235,27 @@ class TestReorder(FrappeTestCase):
 
 		after = self._suggestion_for(item)
 		self.assertEqual(after["openPurchaseOrderQty"], 25)
-		self.assertEqual(after["openPurchaseOrders"], [{"po": po["id"], "pendingQty": 25}])
+		self.assertEqual([(o["po"], o["pendingQty"]) for o in after["openPurchaseOrders"]], [(po["id"], 25)])
 		self.assertEqual(after["suggestedQty"], 0)
 		self.assertTrue(any("already on order" in r for r in after["reasons"]))
+		# Not yet due: nothing is flagged late.
+		self.assertEqual((after["overdueQty"], after["oldestDueDate"], after["daysOverdue"]), (0, None, 0))
+
+	def test_an_overdue_purchase_order_is_flagged_but_still_nets_out_of_suggested_qty(self):
+		item = make_item("REORDER-OVERDUE-PO", "Vitrified")
+		self._missed_demand(item, 25)
+		po = po_api.create_purchase_order(item=item, ordered_qty=25, supplier=self.supplier, expected_ready_date=DISPATCH)
+		# A past date is refused on entry (it cannot precede the order date), so the order is made late directly,
+		# as one that was on time when placed and then not delivered is.
+		late = str(add_days(today(), -15))
+		frappe.db.set_value("Purchase Order Item", {"parent": po["id"]}, "schedule_date", late)
+
+		suggestion = self._suggestion_for(item)
+
+		self.assertEqual((suggestion["overdueQty"], str(suggestion["oldestDueDate"]), suggestion["daysOverdue"]), (25, late, 15))
+		# The quantity rule is unchanged: an order that has not arrived still counts as cover.
+		self.assertEqual(suggestion["suggestedQty"], 0)
+		self.assertTrue(any("overdue" in r and "15 day(s) late" in r for r in suggestion["reasons"]))
 
 	def test_drop_ship_purchase_order_qty_is_excluded_from_open_po_netting(self):
 		# BRD C.3.3 -- a drop-ship PO's material ships straight to the end customer and

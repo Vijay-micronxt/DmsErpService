@@ -61,9 +61,11 @@ class TestDealerAuthApi(FrappeTestCase):
 		self.assertEqual(frappe.db.count("WhatsApp Message"), messages)
 
 	def test_request_otp_for_malformed_phone_says_not_registered_and_sends_nothing(self):
+		# Compared with before the call, not with zero: a site that has had real logins already holds rows.
+		before = frappe.db.count("Dealer Login OTP")
 		with self.assertRaises(frappe.DoesNotExistError):
 			dealer_api.request_otp(phone="not-a-phone-number")
-		self.assertEqual(frappe.db.count("Dealer Login OTP"), 0)
+		self.assertEqual(frappe.db.count("Dealer Login OTP"), before)
 
 	def test_request_otp_matches_the_dealer_regardless_of_how_the_phone_is_formatted(self):
 		# The exact bug this normalization fixes: a phone typed with a +91 prefix

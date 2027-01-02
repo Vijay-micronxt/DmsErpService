@@ -83,6 +83,7 @@ def list_delivery_notes(
 	status: str | None = None,
 	billing: str | None = None,
 	sales_order: str | None = None,
+	item: str | None = None,
 	from_date: str | None = None,
 	to_date: str | None = None,
 	limit: int = 20,
@@ -121,6 +122,9 @@ def list_delivery_notes(
 			"name in (select parent from `tabDelivery Note Item` where against_sales_order = %(sales_order)s)"
 		)
 		params["sales_order"] = sales_order.strip()
+	if item:
+		conditions.append("name in (select parent from `tabDelivery Note Item` where item_code = %(item)s)")
+		params["item"] = item.strip()
 	if search:
 		conditions.append(
 			"("

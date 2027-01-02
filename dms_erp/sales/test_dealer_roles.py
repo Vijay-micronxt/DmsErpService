@@ -127,6 +127,12 @@ class TestDealerRoles(FrappeTestCase):
 		profile = dealer_portal_api.my_profile()
 		self.assertEqual((profile["role"], profile["permissions"]), (dealer_roles.SALES, ["view_orders"]))
 
+	def test_profile_shows_the_number_this_person_signed_in_with_not_the_dealers_main_one(self):
+		frappe.set_user(self._user(EXTRA))
+		self.assertEqual(dealer_portal_api.my_profile()["phone"], EXTRA)
+		frappe.set_user(self._user(MAIN))
+		self.assertEqual(dealer_portal_api.my_profile()["phone"], MAIN)
+
 	def test_money_is_stripped_at_any_depth_and_other_fields_stay(self):
 		data = {
 			"id": "SO-1",

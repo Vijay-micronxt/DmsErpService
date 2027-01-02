@@ -1525,11 +1525,10 @@ def _stamp_transport(target, so) -> None:
 def _assert_lines_ready_for_delivery(doc) -> None:
 	"""Every Sales Order line needs a Pick Task that's actually Picked -- staff's own
 	"Mark picked" confirmation (picking.tsx) -- before dispatch can post a real stock
-	movement against it. `suggested_bay` is only ever ensure_pick_tasks's initial
-	category-based guess, never confirmed by the picking screen's own flow (it doesn't
-	ask staff to correct it before "Mark picked"), so it's a signal that picking is
-	underway, not where the stock dispatch will actually draw from -- see
-	_resolve_delivery_picks, which finds that from real on-hand stock instead.
+	movement against it. `suggested_bay` starts as ensure_pick_tasks's guess (the bay holding
+	the most of the item) and is whatever the picker left or changed it to by "Mark picked" --
+	_resolve_delivery_picks draws from that bay/batch first, and from real on-hand stock for
+	whatever it cannot cover.
 	A line with no Pick Task, or one not yet Picked, blocks the move rather than
 	silently skipping the stock effect of a real dispatch."""
 	picked = set(
@@ -1543,7 +1542,13 @@ def _assert_lines_ready_for_delivery(doc) -> None:
 		)
 
 
-def _resolve_delivery_picks(item: str, qty: float, preferred_batch_no: str | None = None) -> list[tuple[str, str, float]]:
+def _resolve_delivery_picks(
+	item: str,
+	qty: float,
+	preferred_batch_no: str | None = None,
+	picked_bay: str | None = None,
+	picked_batch: str | None = None,
+) -> list[tuple[str, str, float]]:
 	"""Which bay(s)+batch(es) a Delivery Note line should actually draw `qty` of
 	`item` from. Reads the same ground truth the Stock View page already uses
 	(warehouse.utils.list_stock_lots) rather than Pick Task's own `suggested_bay`,
@@ -1564,14 +1569,26 @@ def _resolve_delivery_picks(item: str, qty: float, preferred_batch_no: str | Non
 	split over, drawn the same greedy way, large enough combined or not -- never
 	silently spilling into a different batch the dealer didn't choose. Re-checked
 	here even though _priced_order_line already checked it at order time, since
-	stock can move between order and dispatch."""
+	stock can move between order and dispatch.
+
+	`picked_bay` / `picked_batch` are what the picker recorded on the line's Pick Task. Dispatch used
+	to ignore them and draw largest lot first, so the Delivery Note could name a bay the boxes were
+	never taken from. The picked lot now goes first and only what it cannot cover spills to the
+	largest-first rule -- never refused for a short lot, because the picker's bay may simply hold less
+	than the order needs. The dealer's preferred batch still wins over the picker's: a dealer who chose
+	a batch is never given a different one just because the picker's task names another."""
 	from dms_erp.warehouse.utils import list_stock_lots
 
 	lots = [l for l in list_stock_lots(item=item) if l["boxes"] > 0]
 	if preferred_batch_no:
 		lots = [l for l in lots if l["batchNumber"] == preferred_batch_no]
 
-	lots = sorted(lots, key=lambda l: l["boxes"], reverse=True)
+	def _is_pickers_lot(lot) -> bool:
+		if not (picked_bay or picked_batch):
+			return False
+		return (not picked_bay or lot["bayId"] == picked_bay) and (not picked_batch or lot["batchNumber"] == picked_batch)
+
+	lots = sorted(lots, key=lambda l: (not _is_pickers_lot(l), -l["boxes"]))
 	picks: list[tuple[str, str, float]] = []
 	remaining = qty
 	for lot in lots:
@@ -1684,7 +1701,23 @@ def _build_delivery_note(doc):
 		preferred_batch_no = (
 			frappe.db.get_value("Sales Order Item", row.so_detail, "custom_preferred_batch_no") if row.so_detail else None
 		)
-		picks = _resolve_delivery_picks(row.item_code, row.qty, preferred_batch_no)
+		picked = (
+			frappe.db.get_value(
+				"Pick Task",
+				{"sales_order": doc.name, "sales_order_item": row.so_detail, "status": "Picked"},
+				["suggested_bay", "batch_no"],
+				as_dict=True,
+			)
+			if row.so_detail
+			else None
+		)
+		picks = _resolve_delivery_picks(
+			row.item_code,
+			row.qty,
+			preferred_batch_no,
+			picked_bay=picked.suggested_bay if picked else None,
+			picked_batch=picked.batch_no if picked else None,
+		)
 		row_fields = {k: v for k, v in row.as_dict().items() if k not in _MAPPED_ITEM_ROW_SYSTEM_FIELDS}
 		for bay, batch, pick_qty in picks:
 			split_fields = dict(row_fields)

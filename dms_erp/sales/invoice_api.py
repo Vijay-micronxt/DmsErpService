@@ -92,6 +92,7 @@ def list_sales_invoices(
 	search: str | None = None,
 	dealer: str | None = None,
 	invoice_type: str | None = None,
+	item: str | None = None,
 	from_date: str | None = None,
 	to_date: str | None = None,
 	limit: int = 20,
@@ -120,6 +121,9 @@ def list_sales_invoices(
 		params["to_date"] = to_date
 	if invoice_type:
 		conditions.append(f"({_type_condition(invoice_type)})")
+	if item:
+		conditions.append("name in (select parent from `tabSales Invoice Item` where item_code = %(item)s)")
+		params["item"] = item.strip()
 	if search:
 		fields = [f for f in _SEARCH_FIELDS if _has(f)]
 		conditions.append("(" + " or ".join(f"`{f}` like %(search)s" for f in fields) + ")")

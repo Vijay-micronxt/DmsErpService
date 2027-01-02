@@ -63,6 +63,9 @@ def list_pick_tasks(
 	order: str | None = None,
 	search: str | None = None,
 	status: str | None = None,
+	bay: str | None = None,
+	from_date: str | None = None,
+	to_date: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
 	pending_first: bool = False,
@@ -71,14 +74,22 @@ def list_pick_tasks(
 	# Pick Task's own name is a random hash (autoname: hash), not something a user
 	# would ever type — item code is the human-facing identifier on this screen.
 	filters = {"sales_order": order} if order else {}
-	if search:
-		filters["item"] = ["like", f"%{search}%"]
+	if bay:
+		filters["suggested_bay"] = bay
+	if from_date and to_date:
+		filters["creation"] = ["between", [f"{from_date} 00:00:00", f"{to_date} 23:59:59"]]
+	elif from_date:
+		filters["creation"] = [">=", f"{from_date} 00:00:00"]
+	elif to_date:
+		filters["creation"] = ["<=", f"{to_date} 23:59:59"]
+	# An order number is as likely to be typed as an item code, so the search takes either.
+	or_filters = [["item", "like", f"%{search}%"], ["sales_order", "like", f"%{search}%"]] if search else None
 	if status:
 		filters["status"] = status
-	total = frappe.db.count("Pick Task", filters=filters)
+	total = len(frappe.get_all("Pick Task", filters=filters, or_filters=or_filters, pluck="name")) if or_filters else frappe.db.count("Pick Task", filters=filters)
 	if pending_first and not status:
 		return {
-			"items": [_serialize(frappe.get_doc("Pick Task", name)) for name in _names_pending_first(filters, offset, limit)],
+			"items": [_serialize(frappe.get_doc("Pick Task", name)) for name in _names_pending_first(filters, offset, limit, or_filters)],
 			"total": total,
 			"limit": limit,
 			"offset": offset,
@@ -88,6 +99,7 @@ def list_pick_tasks(
 	names = frappe.get_all(
 		"Pick Task",
 		filters=filters,
+		or_filters=or_filters,
 		pluck="name",
 		order_by="modified desc" if status else "creation asc",
 		limit_start=offset,
@@ -101,22 +113,23 @@ def list_pick_tasks(
 	}
 
 
-def _names_pending_first(filters: dict, offset: int, limit: int) -> list[str]:
+def _names_pending_first(filters: dict, offset: int, limit: int, or_filters: list | None = None) -> list[str]:
 	"""Work still to do, oldest first, then finished picks, newest first, as one list that pages
 	normally. A picker opening this on a phone should not scroll past a day of finished picks to
 	reach the task that needs them. Done as two reads rather than one ORDER BY on status, because
 	"Pending, Allocated, Picked" is not alphabetical and Frappe will not take a CASE expression there."""
 	to_do = {**filters, "status": ["!=", "Picked"]}
-	to_do_count = frappe.db.count("Pick Task", filters=to_do)
+	to_do_count = len(frappe.get_all("Pick Task", filters=to_do, or_filters=or_filters, pluck="name"))
 	names = []
 	if offset < to_do_count:
 		names = frappe.get_all(
-			"Pick Task", filters=to_do, pluck="name", order_by="creation asc", limit_start=offset, limit_page_length=limit
+			"Pick Task", filters=to_do, or_filters=or_filters, pluck="name", order_by="creation asc", limit_start=offset, limit_page_length=limit
 		)
 	if len(names) < limit:
 		names += frappe.get_all(
 			"Pick Task",
 			filters={**filters, "status": "Picked"},
+			or_filters=or_filters,
 			pluck="name",
 			order_by="modified desc",
 			limit_start=max(0, offset - to_do_count),

@@ -1593,7 +1593,9 @@ def my_profile() -> dict:
 	return {
 		"id": doc.name,
 		"name": doc.customer_name,
-		"phone": doc.custom_phone,
+		# The number this person signed in with, not the dealer's main one: a dealer has several people and each
+		# signs in on their own number. A user made before per-phone users existed has none, and is the main number's.
+		"phone": frappe.db.get_value("User", frappe.session.user, "custom_dealer_phone") or doc.custom_phone,
 		"email": doc.custom_email,
 		"classification": doc.custom_dealer_classification,
 		# So the portal can hide what this person may not use instead of showing a button that only

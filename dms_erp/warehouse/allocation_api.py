@@ -157,29 +157,50 @@ def _names_with_item(item) -> set:
 	return set(frappe.get_all("Bay Allocation Line", filters={"parenttype": "Bay Allocation", "item": item}, pluck="parent"))
 
 
+def _created_between(filters: dict, from_date: str | None, to_date: str | None) -> None:
+	"""creation is a datetime, so a bare "to" date would stop at midnight and drop the whole last day."""
+	if from_date and to_date:
+		filters["creation"] = ["between", [f"{from_date} 00:00:00", f"{to_date} 23:59:59"]]
+	elif from_date:
+		filters["creation"] = [">=", f"{from_date} 00:00:00"]
+	elif to_date:
+		filters["creation"] = ["<=", f"{to_date} 23:59:59"]
+
+
 @frappe.whitelist(methods=["GET"])
 def list_allocations(
 	inward_truck: str | None = None,
 	status: str | None = None,
 	item: str | None = None,
 	search: str | None = None,
+	bay: str | None = None,
+	from_date: str | None = None,
+	to_date: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
 ):
 	limit, offset = clamp(limit, offset)
 	filters = {}
+	_created_between(filters, from_date, to_date)
 	if inward_truck:
 		filters["inward_truck"] = inward_truck
 	if status:
 		filters["status"] = status
 	if item:
 		filters["name"] = ["in", list(_names_with_item(item)) or [""]]
+	if bay:
+		with_bay = set(frappe.get_all("Bay Allocation Line", filters={"parenttype": "Bay Allocation", "bay": bay}, pluck="parent"))
+		if "name" in filters:
+			with_bay &= set(filters["name"][1])
+		filters["name"] = ["in", list(with_bay) or [""]]
 	if search and search.strip():
 		pattern = ["like", f"%{search.strip()}%"]
 		# The allocation number or the item: staff look an allocation up by what was put away.
 		matches = set(frappe.get_all("Bay Allocation", filters={"name": pattern}, pluck="name")) | _names_with_item(pattern)
 		if item:
 			matches &= _names_with_item(item)
+		if bay:
+			matches &= with_bay
 		filters["name"] = ["in", list(matches) or [""]]
 	total = frappe.db.count("Bay Allocation", filters=filters)
 	names = frappe.get_all(
