@@ -249,6 +249,7 @@ def _serialize(doc) -> dict:
 		"driver": doc.get("driver") or None,
 		"vehicleKind": doc.vehicle_kind,
 		"scheduledDate": doc.scheduled_date,
+		"createdAt": doc.creation,
 		"status": doc.status,
 		"totalDistanceKm": doc.total_distance_km,
 		"totalDurationMinutes": doc.total_duration_minutes,

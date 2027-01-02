@@ -46,6 +46,8 @@ from dms_erp.sales.utils import (
 	apply_tax_template,
 	assert_address_belongs_to,
 	clear_unrequested_default_tax,
+	dealer_gstin,
+	dealer_place_of_supply,
 	is_interstate_delivery,
 	resolve_tax_template_arg,
 	round_half_up,
@@ -745,8 +747,13 @@ def _priced_order_line(item: str, dealer: str, line: dict, default_delivery_date
 	re-prices every line through here without `lenient`, so the same checks and messages apply
 	before anything is reserved."""
 	price_list_rate = get_price_for_dealer(item, dealer)
-	if price_list_rate is None:
-		if not lenient:
+	unpriced = price_list_rate is None
+	if unpriced:
+		# Same rule as a quotation (quotation_api._priced_items): staff may order an item that has no approved
+		# dealer price at a rate they type, and the rate is gated for approval like any typed rate. The order form
+		# has a Rate box, but the server refused the order whatever was typed in it. No rate: still refused.
+		typed = line.get("rate")
+		if not lenient and (typed in (None, "") or float(typed) <= 0):
 			frappe.throw(_("{0} has no approved dealer price yet.").format(item), frappe.ValidationError)
 		price_list_rate = 0
 	discount_pct = float(line.get("discount_percentage") or 0)
@@ -757,9 +764,14 @@ def _priced_order_line(item: str, dealer: str, line: dict, default_delivery_date
 	rate = round_half_up(price_list_rate * (1 - discount_pct / 100), 2) if discount_pct else price_list_rate
 	from dms_erp.sales.quotation_api import _typed_rate
 
-	typed_rate = _typed_rate(item, line, discount_pct)
+	typed_rate = _typed_rate(item, line, discount_pct, unpriced=unpriced)
 	if typed_rate is not None:
 		rate = typed_rate  # BRD C.11 #3, gated before creation (see create_order)
+		if unpriced:
+			# The typed rate is the base for a priced-by-hand line, kept as the price list rate so a discount
+			# comes off it and a reload shows the same line instead of repricing it from 0.
+			price_list_rate = typed_rate
+			rate = round_half_up(typed_rate * (1 - discount_pct / 100), 2)
 
 	# ISS-2026-00712 -- a dealer may ask for a specific batch instead of leaving
 	# it on Auto. Checked against real on-hand stock at order time so a doomed
@@ -1262,7 +1274,7 @@ def _estimate_order_value(dealer: str, lines: list[dict]) -> float:
 
 
 @frappe.whitelist(methods=["POST", "PUT"])
-def confirm_advance_payment(order: str, confirmed: bool = True):
+def confirm_advance_payment(order: str, confirmed: bool = True, reason: str | None = None):
 	"""BRD C.3.4 — interim manual gate ahead of the real VALS API integration
 	(blocked on external credentials, not built here). No dealer-level "requires
 	advance" concept exists in this app -- Management confirms (or reverses)
@@ -1271,6 +1283,18 @@ def confirm_advance_payment(order: str, confirmed: bool = True):
 	_assert_can_confirm_advance()
 
 	frappe.db.set_value("Sales Order", order, "custom_advance_confirmed", 1 if confirmed else 0)
+	# A one-click waiver of money the dealer owes left no trace of who did it or why. The reason is
+	# optional here (the approvals replay and older callers send none) but the staff screen asks for one,
+	# and the note goes on the order's own timeline either way.
+	reason = (reason or "").strip()
+	frappe.get_doc("Sales Order", order).add_comment(
+		"Info",
+		_("Advance payment {0} by {1}.{2}").format(
+			_("confirmed manually") if confirmed else _("confirmation reversed"),
+			frappe.session.user,
+			f" {_('Reason')}: {reason}" if reason else "",
+		),
+	)
 	return get_order(order)
 
 
@@ -1501,11 +1525,10 @@ def _stamp_transport(target, so) -> None:
 def _assert_lines_ready_for_delivery(doc) -> None:
 	"""Every Sales Order line needs a Pick Task that's actually Picked -- staff's own
 	"Mark picked" confirmation (picking.tsx) -- before dispatch can post a real stock
-	movement against it. `suggested_bay` is only ever ensure_pick_tasks's initial
-	category-based guess, never confirmed by the picking screen's own flow (it doesn't
-	ask staff to correct it before "Mark picked"), so it's a signal that picking is
-	underway, not where the stock dispatch will actually draw from -- see
-	_resolve_delivery_picks, which finds that from real on-hand stock instead.
+	movement against it. `suggested_bay` starts as ensure_pick_tasks's guess (the bay holding
+	the most of the item) and is whatever the picker left or changed it to by "Mark picked" --
+	_resolve_delivery_picks draws from that bay/batch first, and from real on-hand stock for
+	whatever it cannot cover.
 	A line with no Pick Task, or one not yet Picked, blocks the move rather than
 	silently skipping the stock effect of a real dispatch."""
 	picked = set(
@@ -1519,7 +1542,13 @@ def _assert_lines_ready_for_delivery(doc) -> None:
 		)
 
 
-def _resolve_delivery_picks(item: str, qty: float, preferred_batch_no: str | None = None) -> list[tuple[str, str, float]]:
+def _resolve_delivery_picks(
+	item: str,
+	qty: float,
+	preferred_batch_no: str | None = None,
+	picked_bay: str | None = None,
+	picked_batch: str | None = None,
+) -> list[tuple[str, str, float]]:
 	"""Which bay(s)+batch(es) a Delivery Note line should actually draw `qty` of
 	`item` from. Reads the same ground truth the Stock View page already uses
 	(warehouse.utils.list_stock_lots) rather than Pick Task's own `suggested_bay`,
@@ -1540,14 +1569,26 @@ def _resolve_delivery_picks(item: str, qty: float, preferred_batch_no: str | Non
 	split over, drawn the same greedy way, large enough combined or not -- never
 	silently spilling into a different batch the dealer didn't choose. Re-checked
 	here even though _priced_order_line already checked it at order time, since
-	stock can move between order and dispatch."""
+	stock can move between order and dispatch.
+
+	`picked_bay` / `picked_batch` are what the picker recorded on the line's Pick Task. Dispatch used
+	to ignore them and draw largest lot first, so the Delivery Note could name a bay the boxes were
+	never taken from. The picked lot now goes first and only what it cannot cover spills to the
+	largest-first rule -- never refused for a short lot, because the picker's bay may simply hold less
+	than the order needs. The dealer's preferred batch still wins over the picker's: a dealer who chose
+	a batch is never given a different one just because the picker's task names another."""
 	from dms_erp.warehouse.utils import list_stock_lots
 
 	lots = [l for l in list_stock_lots(item=item) if l["boxes"] > 0]
 	if preferred_batch_no:
 		lots = [l for l in lots if l["batchNumber"] == preferred_batch_no]
 
-	lots = sorted(lots, key=lambda l: l["boxes"], reverse=True)
+	def _is_pickers_lot(lot) -> bool:
+		if not (picked_bay or picked_batch):
+			return False
+		return (not picked_bay or lot["bayId"] == picked_bay) and (not picked_batch or lot["batchNumber"] == picked_batch)
+
+	lots = sorted(lots, key=lambda l: (not _is_pickers_lot(l), -l["boxes"]))
 	picks: list[tuple[str, str, float]] = []
 	remaining = qty
 	for lot in lots:
@@ -1660,7 +1701,23 @@ def _build_delivery_note(doc):
 		preferred_batch_no = (
 			frappe.db.get_value("Sales Order Item", row.so_detail, "custom_preferred_batch_no") if row.so_detail else None
 		)
-		picks = _resolve_delivery_picks(row.item_code, row.qty, preferred_batch_no)
+		picked = (
+			frappe.db.get_value(
+				"Pick Task",
+				{"sales_order": doc.name, "sales_order_item": row.so_detail, "status": "Picked"},
+				["suggested_bay", "batch_no"],
+				as_dict=True,
+			)
+			if row.so_detail
+			else None
+		)
+		picks = _resolve_delivery_picks(
+			row.item_code,
+			row.qty,
+			preferred_batch_no,
+			picked_bay=picked.suggested_bay if picked else None,
+			picked_batch=picked.batch_no if picked else None,
+		)
 		row_fields = {k: v for k, v in row.as_dict().items() if k not in _MAPPED_ITEM_ROW_SYSTEM_FIELDS}
 		for bay, batch, pick_qty in picks:
 			split_fields = dict(row_fields)
@@ -1687,12 +1744,12 @@ def _document_preview(doc) -> dict:
 	return {
 		"customer": doc.customer,
 		"customerName": doc.get("customer_name"),
-		"customerGstin": doc.get("billing_address_gstin") or None,
+		"customerGstin": dealer_gstin(doc.customer, doc.get("billing_address_gstin")),
 		"billingAddress": doc.get("address_display") or None,
 		"shippingAddress": doc.get("shipping_address") or None,
 		"company": doc.company,
 		"companyGstin": doc.get("company_gstin") or None,
-		"placeOfSupply": doc.get("place_of_supply") or None,
+		"placeOfSupply": dealer_place_of_supply(doc),
 		"poNumber": doc.get("po_no") or None,
 		"paymentTerms": doc.get("payment_terms_template") or None,
 		"dueDate": doc.get("due_date"),

@@ -39,9 +39,17 @@ Settings.whatsapp_auto_reply_send_enabled, on by default -- see
 _whatsapp_auto_reply_send_enabled).
 """
 
+import re
+
 import frappe
 from frappe import _
-from frappe.utils import cint, get_datetime, get_system_timezone, now_datetime
+from frappe.utils import (
+	add_to_date,
+	cint,
+	get_datetime,
+	get_system_timezone,
+	now_datetime,
+)
 
 from dms_erp.comms.intent import classify_affirmation, classify_message
 from dms_erp.comms.utils import MESSAGE_TEMPLATES, verify_webhook_secret
@@ -561,7 +569,7 @@ def _maybe_category_follow_up(dealer: str, text: str) -> bool:
 		return False
 
 	from dms_erp.catalog.api import _dealer_catalog_vocabulary, list_all_products
-	from dms_erp.warehouse.utils import total_stock_for_item
+	from dms_erp.warehouse.utils import available_to_promise
 
 	vocab = _dealer_catalog_vocabulary(dealer)
 	lower_text = text.lower()
@@ -576,7 +584,7 @@ def _maybe_category_follow_up(dealer: str, text: str) -> bool:
 		candidates = [c for c in candidates if (c.get("size") or "").lower() == matched_size.lower()]
 	if matched_finish:
 		candidates = [c for c in candidates if (c.get("finish") or "").lower() == matched_finish.lower()]
-	in_stock = [c for c in candidates if total_stock_for_item(c["id"]) > 0]
+	in_stock = [c for c in candidates if available_to_promise(c["id"]) > 0]
 
 	if not in_stock:
 		reply = _(
@@ -828,26 +836,34 @@ def _maybe_auto_reply(dealer: str, text: str):
 		return
 	if _whatsapp_category_inquiry_enabled() and _maybe_category_follow_up(dealer, text):
 		return
+	if _maybe_status_reply(dealer, text):
+		return
+	if _maybe_confirm_order_reply(dealer, text):
+		return
+	if _maybe_quantity_answer(dealer, text):
+		return
 
 	from dms_erp.catalog.api import resolve_item_by_name, resolve_item_mention
-	from dms_erp.sales.inquiry_api import _create_inquiry
-	from dms_erp.warehouse.utils import total_stock_for_item
 
 	classification = classify_message(text)
-	if not classification:
-		return
-	if classification["intent"] == "category_inquiry":
+	intent = classification["intent"] if classification else None
+	if intent == "category_inquiry":
 		if _whatsapp_category_inquiry_enabled():
 			_dispatch_auto_reply(dealer, _category_clarifying_question(dealer), related_type="General")
 		return
-	if classification["intent"] == "discount_request":
+	if intent == "discount_request":
 		if _whatsapp_discount_policy_explanation_enabled():
 			_dispatch_auto_reply(dealer, _discount_policy_explanation(dealer), related_type="General")
 		return
-	if classification["intent"] not in AUTO_REPLY_INTENTS:
+	mention = classification.get("item_mention") if intent in AUTO_REPLY_INTENTS else None
+	quotation = _is_quotation_request(text)
+	if not mention and quotation:
+		_ask_or_note_quotation(dealer, text)
 		return
-	mention = classification.get("item_mention")
 	if not mention:
+		# No item named at all: it may be about the one just discussed ("i need 50 boxes", "show the
+		# details of this item"). Nothing to go on otherwise, so the message stays for a human.
+		_maybe_reply_about_remembered_item(dealer, text, intent)
 		return
 
 	item = resolve_item_mention(dealer, mention)
@@ -874,30 +890,493 @@ def _maybe_auto_reply(dealer: str, text: str):
 			return
 		item = result["item"]
 
+	# A quotation asked for alongside the item ("quotation for X 50 boxes"), or the item sent in answer to our
+	# "which item would you like a quotation for?", carries on as a quotation request.
+	for_quotation = quotation or _previous_has(dealer, _QUOTATION_ITEM_ASK)
+	_send_stock_reply(
+		dealer,
+		item,
+		classification["intent"],
+		_asked_quantity(text) if for_quotation else None,
+		details=_wants_details(text),
+		for_quotation=for_quotation,
+	)
+
+
+LAST_ITEM_MEMORY_MINUTES = 30
+_QUANTITY_UNITS = r"boxes|box|bxs|qty|quantity|nos|pcs|pc|pieces|piece|units|unit|cartons|carton|ctns|ctn"
+# "50 boxes" and "qty 50" / "quantity: 50" -- a dealer writes it either way round.
+_QUANTITY_RE = re.compile(
+	rf"(?<![\w.])(\d+)\s*(?:{_QUANTITY_UNITS})\b|\b(?:{_QUANTITY_UNITS})\s*[:=\-]?\s*(\d+)\b", re.IGNORECASE
+)
+
+
+def _remembered_item(dealer: str) -> dict | None:
+	"""The item this dealer was last answered about, for LAST_ITEM_MEMORY_MINUTES after that answer --
+	what "this item" and a bare "50 boxes" refer to. Read off the thread itself: every stock reply is
+	logged against the Inquiry it made, and that Inquiry's one line is the item, so nothing new is stored.
+	The window is short on purpose: an hour-old "50 boxes" is as likely to be about something else, and
+	guessing the wrong item into a quantity is worse than leaving the message for a person."""
+	cutoff = add_to_date(now_datetime(), minutes=-LAST_ITEM_MEMORY_MINUTES)
+	refs = frappe.get_all(
+		"WhatsApp Message",
+		filters={
+			"dealer": dealer,
+			"direction": "Outbound",
+			"related_type": "Inquiry",
+			"related_reference": ["is", "set"],
+			"sent_at": [">=", cutoff],
+		},
+		pluck="related_reference",
+		order_by="sent_at desc",
+		limit_page_length=1,
+	)
+	code = frappe.db.get_value("Inquiry Item", {"parent": refs[0]}, "item") if refs else None
+	if not code:
+		return None
+	from dms_erp.catalog.api import _serialize as serialize_item
+
+	return serialize_item(frappe.get_doc("Item", code))
+
+
+def _asked_quantity(text: str) -> int | None:
+	"""A whole number of boxes the dealer named ("i need 50 boxes", "need 50 qty"). A bare number is
+	not read as a quantity: it could as well be part of a code, a date or a phone number."""
+	m = _QUANTITY_RE.search(text or "")
+	qty = int(m.group(1) or m.group(2)) if m else 0
+	return qty if qty > 0 else None
+
+
+# "details"-type wording, or a question about the item's own attributes ("what is the size of this item"). The
+# second form needs a question word: "do you have 600x600 size" is an availability question, not a request for details.
+_DETAILS_RE = re.compile(
+	# the word itself, in its usual forms and in Hinglish
+	r"\b(?:details?|specifications?|specs?|information|info|features?|describe|description|jaankari|jankari|vivaran)\b"
+	# "tell me more", "tell me about ...", "about this item"
+	r"|\btell\s+(?:me\s+)?(?:more|about)\b|\babout\s+(?:this|that|it|the\s+item)\b|\bmore\s+about\b"
+	# an attribute on its own is a request for it
+	r"|\b(?:thickness|weight|coverage|sq\.?\s*ft)\b|\b(?:pieces|pcs)\s+(?:per|in)\b"
+	# a question about an attribute
+	r"|\b(?:what|which|how\s+many|how\s+much|tell|show|give|send|kya|kitna|kitne)\b[^.?!]*\b(?:size|finish|colou?r|packing|design|pieces|pcs)\b"
+	r"|\bsize\s+(?:kya|kitna)\b",
+	re.IGNORECASE,
+)
+# "confirm/place/book ... order" either way round. A question ("is my order confirmed?") or a status word is
+# a different request and is not answered with how to place one.
+_CONFIRM_ORDER_RE = re.compile(
+	r"\b(?:confirm\w*|place|book|proceed|create|make|raise|start|generate)\b[^.?!]*\border\b"
+	r"|\border\b[^.?!]*\b(?:confirm\w*|place|book|create)\b"
+	# "i want to order", "need to order", "order now", "order karna hai", "book it"
+	r"|\b(?:want|wanna|like|need|wish|plan)\s+to\s+(?:place\s+|make\s+|book\s+|create\s+)?order\b"
+	r"|\border\s+(?:now|karna|karo|kar\s*do|dena|de\s*do|this|it)\b|\b(?:book|order)\s+(?:it|this)\b",
+	re.IGNORECASE,
+)
+# A quotation request. A "?" does not exclude it ("can you send a quotation?" is one); a question about one already
+# asked for is _QUOTATION_WHERE_RE's.
+_QUOTATION_RE = re.compile(r"\b(?:quotations?|quotes?|estimates?|pro-?forma)\b", re.IGNORECASE)
+# Asking where an order or a quotation is ("where is my order", "order kab aayega", "quotation status").
+_ORDER_WHERE_RE = re.compile(
+	r"\b(?:where|status|track\w*|update|kahan|kab|when)\b[^.?!]*\border\b"
+	r"|\border\b[^.?!]*\b(?:status|track\w*|update|kahan|kab|when|arrive\w*|dispatch\w*|deliver\w*|confirmed|received|ready)\b"
+	r"|\b(?:delivery|dispatch)\s+status\b",
+	re.IGNORECASE,
+)
+_QUOTATION_WHERE_RE = re.compile(
+	r"\b(?:where|status|track\w*|update|kahan|kab|when|received|sent|pending|ready)\b[^.?!]*\b(?:quotations?|quotes?)\b"
+	r"|\b(?:quotations?|quotes?)\b[^.?!]*\b(?:status|track\w*|update|kahan|kab|when|ready|received|sent|pending|pdf|copy|previous|last)\b",
+	re.IGNORECASE,
+)
+# Our own questions while a quotation is being asked for; what the next message is read against.
+_QUOTATION_ITEM_ASK = "Which item would you like a quotation for?"
+_QUOTATION_QTY_ASK = "For the quotation, how many boxes of {0} do you need?"
+_QUOTATION_QTY_MARKER = "For the quotation, how many boxes"
+_ORDER_STATUS_RE = re.compile(
+	r"\b(?:status|track\w*|where|when|kab|kahan|confirmed|dispatched|delivered|arrive\w*|received|pending|cancel\w*|delay\w*|eta)\b",
+	re.IGNORECASE,
+)
+# Our own replies that invite an order; a plain "yes" straight after one means "yes, order it".
+_ORDER_INVITE_MARKERS = ("confirm the order", "send *Menu*")
+_MAX_YES_WORDS = 4
+# What an available item's reply ends with, and what a bare number straight after it answers.
+_QUANTITY_QUESTION = "How many boxes do you need?"
+_BARE_QUANTITY_RE = re.compile(
+	rf"\s*(?:(?:{_QUANTITY_UNITS})\s*[:=\-]?\s*)?(\d+)\s*(?:{_QUANTITY_UNITS})?\s*[.!]?\s*", re.IGNORECASE
+)
+
+
+def _wants_details(text: str) -> bool:
+	return bool(_DETAILS_RE.search(text or ""))
+
+
+def _item_details_text(item: dict, available: float) -> str:
+	"""What a dealer is told when they ask for an item's details: the facts the catalog holds, and whether it
+	is available. Not how much: like the dealer portal, a dealer is not shown the stock count or its batches
+	-- only the quantity they ask about is answered (_send_stock_reply). Never a price (client rule, Oct
+	2026: price comes with the quotation), and nothing internal such as the bay."""
+	lines = [f"{item['name']} ({item['code']})" if item.get("code") else item["name"]]
+	spec = [
+		f"{label}: {item[key]}"
+		for label, key in (("Size", "size"), ("Finish", "finish"), ("Colour", "color"), ("Series", "series"))
+		if item.get(key)
+	]
+	if spec:
+		lines.append(" · ".join(spec))
+	pack = []
+	if item.get("piecesPerBox"):
+		pack.append(_("{0} pcs per box").format(int(item["piecesPerBox"])))
+	if item.get("sqftPerBox"):
+		pack.append(_("{0} sq ft per box").format(f"{item['sqftPerBox']:g}"))
+	if item.get("weightPerBoxKg"):
+		pack.append(_("{0} kg per box").format(f"{item['weightPerBoxKg']:g}"))
+	if pack:
+		lines.append(" · ".join(pack))
+
+	if available > 0:
+		lines.append(_("Available."))
+		lines.append(_("To place an order, send *Menu*."))
+	else:
+		lead_time = item.get("leadTimeDays")
+		lines.append(
+			_("Currently out of stock.")
+			+ (" " + _("Expected lead time: {0} day{1}.").format(int(lead_time), "" if lead_time == 1 else "s") if lead_time else "")
+		)
+	return "\n".join(lines)
+
+
+def _previous_outbound_text(dealer: str) -> str | None:
+	"""Our message immediately before the dealer's current one (already logged, so it is the newest), or
+	None when the thread's previous message was theirs. Two rows only -- not the whole thread."""
+	rows = frappe.get_all(
+		"WhatsApp Message",
+		filters={"dealer": dealer},
+		fields=["direction", "text"],
+		order_by="sent_at desc",
+		limit_page_length=2,
+	)
+	return rows[1]["text"] if len(rows) == 2 and rows[1]["direction"] == "Outbound" else None
+
+
+def _maybe_confirm_order_reply(dealer: str, text: str) -> bool:
+	"""Free text cannot take an order (the quotation, batch and credit steps live in the Flow), so a dealer
+	who says they confirm or want to place one is told how to, rather than left in silence after our own
+	"let us know if you'd like to confirm the order". Explicit wording is matched directly; a plain
+	"yes" only counts straight after a reply of ours that invited an order, and is read by
+	classify_affirmation like every other yes here. True when handled."""
+	steps = _("send *Menu*, choose *1. Item Availability & Price*, enter the item, then tap *🛒 Place Order*.")
+	explicit = bool(_CONFIRM_ORDER_RE.search(text or "")) and not _ORDER_STATUS_RE.search(text or "")
+	if not explicit:
+		previous = _previous_outbound_text(dealer)
+		if not previous or not any(marker in previous for marker in _ORDER_INVITE_MARKERS):
+			return False
+		# A yes is a few words. Without this every message after one of our stock replies (a new item
+		# question, say) would cost an LLM call to find out it is not one.
+		if len(text.split()) > _MAX_YES_WORDS or classify_affirmation(text) != "yes":
+			return False
+
+	# Not named after the item we last discussed: a message that says "place order" may be about another.
+	_dispatch_auto_reply(dealer, _("To place an order: {0}").format(steps), related_type="General")
+	return True
+
+
+def _previous_has(dealer: str, marker: str) -> bool:
+	previous = _previous_outbound_text(dealer)
+	return bool(previous) and marker in previous
+
+
+def _is_quotation_request(text: str) -> bool:
+	return bool(_QUOTATION_RE.search(text or "")) and not _QUOTATION_WHERE_RE.search(text or "")
+
+
+def _order_status_text(dealer: str) -> str:
+	"""The dealer's own latest orders and where each is, in the one vocabulary this app uses for order and
+	delivery alike (custom_fulfillment_stage). A draft is staff work in progress and never shown."""
+	from frappe.utils import formatdate
+
+	rows = frappe.get_all(
+		"Sales Order",
+		filters={"customer": dealer, "docstatus": ["!=", 0]},
+		fields=["name", "custom_fulfillment_stage", "transaction_date", "docstatus"],
+		order_by="creation desc",
+		limit_page_length=3,
+	)
+	if not rows:
+		return _("We couldn't find any orders on your account yet. To place one, send *Menu*.")
+	lines = [
+		f"• {row.name} — {_('Cancelled') if row.docstatus == 2 else row.custom_fulfillment_stage or _('Confirmed')}"
+		f" ({_('placed')} {formatdate(row.transaction_date, 'dd MMM')})"
+		for row in rows
+	]
+	return (
+		_("Here is where your latest order(s) stand:")
+		+ "\n"
+		+ "\n".join(lines)
+		+ "\n"
+		+ _("For the vehicle and delivery details, send *Menu* and choose *2. Delivery Status*.")
+	)
+
+
+def _quotation_status_text(dealer: str) -> str:
+	"""Where the dealer's quotation is: the newest of one we have issued (submitted -- a draft is staff work
+	in progress and is not theirs to see) and one they have asked for that is still being prepared."""
+	from frappe.utils import formatdate
+
+	issued = frappe.get_all(
+		"Quotation",
+		filters={"quotation_to": "Customer", "party_name": dealer, "docstatus": 1},
+		fields=["name", "status", "valid_till", "creation"],
+		order_by="creation desc",
+		limit_page_length=1,
+	)
+	asked = frappe.get_all(
+		"Inquiry",
+		filters={
+			"dealer": dealer,
+			"dealer_requested_quote": 1,
+			"linked_quotation": ["is", "not set"],
+			"status": ["not in", ["Converted to Order", "Rejected", "Closed", "Mapped to PO"]],
+		},
+		fields=["name", "dealer_requested_quote_at"],
+		order_by="dealer_requested_quote_at desc",
+		limit_page_length=1,
+	)
+	if asked and (not issued or (asked[0].dealer_requested_quote_at or issued[0].creation) >= issued[0].creation):
+		return _(
+			"Your quotation request {0} is with our team. We'll share the quotation as soon as it is ready."
+		).format(asked[0].name)
+	if issued:
+		quote = issued[0]
+		valid = f", {_('valid till')} {formatdate(quote.valid_till, 'dd MMM')}" if quote.valid_till else ""
+		return _(
+			"Your latest quotation is {0} ({1}{2}). You can open it under Quotes in your dealer portal."
+		).format(quote.name, _(quote.status or "Open"), valid)
+	return _("We don't have a quotation request from you yet. Send *quotation* with the item and the number of boxes and we'll raise it.")
+
+
+def _maybe_status_reply(dealer: str, text: str) -> bool:
+	""""Where is my order" / "where is my quotation" (and the same in other words) is answered from the dealer's
+	own records rather than left in silence. A quotation is checked first: a message naming one is not about an
+	order. True when handled."""
+	if _QUOTATION_WHERE_RE.search(text or ""):
+		reply = _quotation_status_text(dealer)
+	elif _ORDER_WHERE_RE.search(text or ""):
+		reply = _order_status_text(dealer)
+	else:
+		return False
+	_dispatch_auto_reply(dealer, reply, related_type="General")
+	return True
+
+
+def _note_quotation(dealer: str, item: dict, qty: float, inquiry: str) -> str:
+	"""Records a quotation request the way the dealer portal's "Ask for quotation" does (the inquiry is flagged,
+	and Accounts get a draft quotation and a notice -- dealer_portal_api._request_quotation is that one core) and
+	returns what the dealer is told. Never says anything about price or stock here."""
+	from dms_erp.sales.dealer_portal_api import _request_quotation
+
+	linked = frappe.db.get_value("Inquiry", inquiry, "linked_quotation")
+	if linked:
+		return _("A quotation for {0} is already prepared. You can open it under Quotes in your dealer portal.").format(
+			item["name"]
+		)
 	try:
-		inquiry = _create_inquiry(dealer=dealer, item=item["id"], qty=1, source="WhatsApp")
+		result = _request_quotation(dealer, inquiry)
+	except (frappe.PermissionError, frappe.ValidationError):
+		return _("We couldn't raise a quotation for that item here. Please contact us and we'll help.")
+	if not result.get("first"):
+		return _("Your quotation request for {0} is already with our team (ref {1}). We'll share it as soon as it is ready.").format(
+			item["name"], inquiry
+		)
+	return _(
+		"Noted — your quotation request for {0} boxes of {1} is with our team (ref {2}). We'll prepare it and share it with you."
+	).format(int(qty), item["name"], inquiry)
+
+
+def _ask_or_note_quotation(dealer: str, text: str) -> None:
+	"""A quotation asked for with no item named in the message. With an item just discussed and a quantity
+	(said now, or on its inquiry) it is recorded straight away; missing the quantity, that is asked; with no item
+	at all, the item is asked. The answers come back through _maybe_quantity_answer /
+	_maybe_reply_about_remembered_item (the quantity) and the normal item path (the item)."""
+	item = _remembered_item(dealer)
+	if not item:
+		_dispatch_auto_reply(
+			dealer,
+			_(_QUOTATION_ITEM_ASK) + " " + _("Send its name or code, and the number of boxes."),
+			related_type="General",
+		)
+		return
+	try:
+		inquiry = _inquiry_for_reply(dealer, item["id"], _asked_quantity(text) or 1)
+	except (frappe.PermissionError, frappe.ValidationError):
+		_dispatch_auto_reply(
+			dealer, _("We couldn't raise a quotation for that item here. Please contact us and we'll help."), related_type="General"
+		)
+		return
+	qty = _asked_quantity(text) or (_open_whatsapp_inquiry(dealer, item["id"]) or {}).get("qty") or 1
+	if qty > 1:
+		_dispatch_auto_reply(dealer, _note_quotation(dealer, item, qty, inquiry["id"]), related_reference=inquiry["id"])
+	else:
+		_dispatch_auto_reply(dealer, _(_QUOTATION_QTY_ASK).format(item["name"]), related_reference=inquiry["id"])
+
+
+def _answer_quotation_quantity(dealer: str, item: dict, qty: int) -> None:
+	"""The quantity asked for by "For the quotation, how many boxes..." -- recorded, not answered with stock."""
+	try:
+		inquiry = _inquiry_for_reply(dealer, item["id"], qty)
+	except (frappe.PermissionError, frappe.ValidationError):
+		_dispatch_auto_reply(
+			dealer, _("We couldn't raise a quotation for that item here. Please contact us and we'll help."), related_type="General"
+		)
+		return
+	_dispatch_auto_reply(dealer, _note_quotation(dealer, item, qty, inquiry["id"]), related_reference=inquiry["id"])
+
+
+def _maybe_quantity_answer(dealer: str, text: str) -> bool:
+	"""A bare number ("50") straight after our "How many boxes do you need?" is the answer to it, for the item
+	just discussed. Only then: a bare number on its own is never read as a quantity (it may be a code, a date
+	or a phone number). True when handled."""
+	m = _BARE_QUANTITY_RE.fullmatch(text or "")
+	qty = int(m.group(1)) if m else 0
+	if qty <= 0:
+		return False
+	previous = _previous_outbound_text(dealer)
+	for_quotation = bool(previous) and _QUOTATION_QTY_MARKER in previous
+	if not previous or (_QUANTITY_QUESTION not in previous and not for_quotation):
+		return False
+	item = _remembered_item(dealer)
+	if not item:
+		return False
+	if for_quotation:
+		_answer_quotation_quantity(dealer, item, qty)
+	else:
+		_send_stock_reply(dealer, item, None, qty)
+	return True
+
+
+def _maybe_reply_about_remembered_item(dealer: str, text: str, intent: str | None) -> None:
+	"""A message naming no item, answered about the item this dealer was last told about. Only three kinds
+	of message qualify -- a stock/price question, a request for details ("show the details of this item")
+	and a quantity ("i need 50 boxes"); anything else is left alone, as before."""
+	qty = _asked_quantity(text)
+	details = _wants_details(text)
+	if intent not in AUTO_REPLY_INTENTS and not qty and not details:
+		return
+	item = _remembered_item(dealer)
+	if not item:
+		return
+	if qty and _previous_has(dealer, _QUOTATION_QTY_MARKER):
+		# The number answers our "For the quotation, how many boxes...": recorded as the request.
+		_answer_quotation_quantity(dealer, item, qty)
+		return
+	_send_stock_reply(dealer, item, intent, qty, details=details)
+
+
+INQUIRY_REUSE_MINUTES = 60
+
+
+def _open_whatsapp_inquiry(dealer: str, item: str) -> dict | None:
+	"""The reusable inquiry _inquiry_for_reply would reuse ({inquiry, row_name, qty}), or None."""
+	cutoff = add_to_date(now_datetime(), minutes=-INQUIRY_REUSE_MINUTES)
+	rows = frappe.db.sql(
+		"""
+		select i.name as inquiry, ii.name as row_name, ii.qty as qty
+		from `tabInquiry Item` ii
+		join `tabInquiry` i on i.name = ii.parent
+		where i.dealer = %(dealer)s and i.source = 'WhatsApp' and i.status = 'Open'
+			and ii.item = %(item)s and ii.damaged_stock = 0 and i.creation >= %(cutoff)s
+			and (select count(*) from `tabInquiry Item` other where other.parent = i.name) = 1
+		order by i.creation desc
+		limit 1
+		""",
+		{"dealer": dealer, "item": item, "cutoff": cutoff},
+		as_dict=True,
+	)
+	return rows[0] if rows else None
+
+
+def _inquiry_for_reply(dealer: str, item: str, qty: float) -> dict:
+	"""The Inquiry a stock reply is logged against: the dealer's still-open WhatsApp one for this item from
+	the last INQUIRY_REUSE_MINUTES if there is one, else a new one. Every "is it there?" used to make its own,
+	so one conversation left five for the same item (each also mirrored to an Opportunity), and staff had
+	to read them to find that it was one question. A bigger quantity said later ("i need 50 boxes" after
+	"is it there?") raises the existing inquiry's quantity, because that is the real demand -- reorder
+	planning reads it, and a 1 left standing would understate it. It is never lowered.
+
+	Only a single-line inquiry this channel made is reused: a portal or phone inquiry, or one with other
+	items on it, is not ours to change. Past the hour it is a new question and gets its own. Raising an
+	inquiry runs the catalog and sellability checks, so a reused one skips them only within an hour of
+	having passed them."""
+	from dms_erp.sales.inquiry_api import _create_inquiry
+	from dms_erp.warehouse.utils import total_stock_for_item
+
+	existing = _open_whatsapp_inquiry(dealer, item)
+	if not existing:
+		return _create_inquiry(dealer=dealer, item=item, qty=qty, source="WhatsApp")
+	if qty > (existing.qty or 0):
+		on_hand = total_stock_for_item(item)
+		status = "Out of Stock" if on_hand <= 0 else "Available" if on_hand >= qty else "Partially Available"
+		frappe.db.set_value("Inquiry Item", existing.row_name, {"qty": qty, "availability_status": status})
+	return {"id": existing.inquiry}
+
+
+def _send_stock_reply(
+	dealer: str,
+	item: dict,
+	intent: str | None,
+	qty: int | None = None,
+	details: bool = False,
+	for_quotation: bool = False,
+) -> None:
+	"""The stock reply for a resolved item, and the Inquiry it logs -- shared by a message that names the
+	item and one that refers back to it. `qty` is set only when the dealer named a quantity; `details`
+	when they asked for the item's details, which is answered with those instead of the one-line stock
+	figure. Details still log the Inquiry: it is what lets a following "i need 50 boxes" find the item."""
+	from dms_erp.warehouse.utils import available_to_promise
+
+	try:
+		inquiry = _inquiry_for_reply(dealer, item["id"], qty or 1)
 	except (frappe.PermissionError, frappe.ValidationError):
 		# Not in this dealer's assigned catalog, or no longer sellable -- can't
 		# confidently auto-reply "yes it's available" here either.
 		return
 
-	on_hand = total_stock_for_item(item["id"])
-	is_price_check = classification["intent"] == "price_check"
-	if on_hand > 0:
+	# The dealer portal's own figure (damaged and display stock, and boxes held for other dealers' open
+	# orders, taken off), and only said as available or not -- plus how many when that is less than they asked.
+	available = available_to_promise(item["id"])
+	if for_quotation:
+		if qty:
+			_dispatch_auto_reply(dealer, _note_quotation(dealer, item, qty, inquiry["id"]), related_reference=inquiry["id"])
+		else:
+			state = _("{0} is available.") if available > 0 else _("{0} is currently out of stock.")
+			_dispatch_auto_reply(
+				dealer,
+				state.format(item["name"]) + " " + _(_QUOTATION_QTY_ASK).format(item["name"]),
+				related_reference=inquiry["id"],
+			)
+		return
+	if details and not qty:
+		_dispatch_auto_reply(dealer, _item_details_text(item, available), related_reference=inquiry["id"])
+		return
+	is_price_check = intent == "price_check"
+	if available > 0:
 		rate = None
 		if is_price_check and _whatsapp_price_reply_enabled():
 			from dms_erp.pricing.api import get_price_for_dealer
 
 			rate = get_price_for_dealer(item["id"], dealer)
 
-		if rate is not None:
-			reply = _(
-				"{0} is in stock ({1} boxes available) at ₹{2} per box. Let us know if you'd like to confirm the order."
-			).format(item["name"], int(on_hand), f"{rate:,.0f}")
+		if qty:
+			# The dealer named a quantity (said about the item just discussed), so the answer is about
+			# that quantity. Free text cannot take an order, hence the pointer. Rounded down: a box that
+			# is not fully there is not offered.
+			if available >= qty:
+				reply = _("{0}: {1} boxes are available. To place the order, send *Menu*.").format(item["name"], int(qty))
+			else:
+				reply = _(
+					"{0}: only {1} boxes are available — short of the {2} boxes you asked for. Send *Menu* to see your options."
+				).format(item["name"], int(available), int(qty))
+		elif rate is not None:
+			reply = _("{0} is available at ₹{1} per box. {2}").format(item["name"], f"{rate:,.0f}", _("How many boxes do you need?"))
 		else:
-			reply = _(
-				"Good news — {0} is back in stock ({1} boxes available). Let us know if you'd like to confirm the order."
-			).format(item["name"], int(on_hand))
+			reply = _("{0} is available. {1}").format(item["name"], _("How many boxes do you need?"))
 			if is_price_check:
 				reply += " " + _("Price depends on order details — let us know and we'll share a quotation.")
 	else:

@@ -99,6 +99,23 @@ class TestLabourApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			labour_api.record_payment(record["id"], amount_paid=100, payment_mode="Wire Transfer")
 
+	def test_record_payment_cannot_exceed_what_is_still_due(self):
+		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=600)
+		# Nothing earned yet, so nothing can be paid.
+		with self.assertRaises(frappe.ValidationError):
+			labour_api.record_payment(record["id"], amount_paid=100, payment_mode="Cash")
+
+		add_day(record["id"], "2026-09-01", present=True)
+		with self.assertRaises(frappe.ValidationError):
+			labour_api.record_payment(record["id"], amount_paid=1000, payment_mode="Cash")
+		with self.assertRaises(frappe.ValidationError):
+			labour_api.record_payment(record["id"], amount_paid=0, payment_mode="Cash")
+
+		labour_api.record_payment(record["id"], amount_paid=600, payment_mode="Cash")
+		# Settled: even one rupee more is refused, not silently added.
+		with self.assertRaises(frappe.ValidationError):
+			labour_api.record_payment(record["id"], amount_paid=1, payment_mode="Cash")
+
 	def test_record_payment_never_posts_when_setting_unchecked(self):
 		record = labour_api.create_labour_record(labourer_name="Ramesh Bhai", daily_rate=500)
 		add_day(record["id"], "2026-09-01", present=True)

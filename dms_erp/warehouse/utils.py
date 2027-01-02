@@ -664,6 +664,10 @@ def list_stock_lots(bay: str | None = None, item: str | None = None) -> list[dic
 		else {}
 	)
 
+	recorded_damage = _recorded_damage_types(
+		{(r.item_code, r.batch_no) for r in rows if bay_type_by_name.get(r.bay) in DAMAGE_BAY_TYPES}
+	)
+
 	out = []
 	for row in rows:
 		item_doc = items_by_code[row.item_code]
@@ -695,10 +699,32 @@ def list_stock_lots(bay: str | None = None, item: str | None = None) -> list[dic
 				"totalSqm": round((sqm_per_box or 0) * row.boxes, 4) if sqm_per_box is not None else None,
 				"storedAt": str(row.stored_at),
 				"damageType": bay_type if is_damage_bay else None,
+				# What staff chose on the Damage screen (Broken, Chipped, ...); `damageType` above stays the bay's
+				# type because several screens and claims_api read it as "this lot is set aside as damaged".
+				"recordedDamageType": recorded_damage.get((row.item_code, row.batch_no)) if is_damage_bay else None,
 				"claimRef": claim_ref_for_lot(row.bay, row.item_code, row.batch_no) if is_damage_bay else None,
 			}
 		)
 	return out
+
+
+def _recorded_damage_types(pairs: set[tuple[str, str]]) -> dict[tuple[str, str], str]:
+	"""{(item, batch): the damage type staff picked when moving it to a damage bay}, latest entry winning.
+	Read off the Stock Entry that moved it (custom_damage_type), once for all lots, so the register can
+	show "Broken" rather than the name of the bay type."""
+	if not pairs:
+		return {}
+	entries = frappe.db.sql(
+		"""select d.item_code, coalesce(sbe.batch_no, d.batch_no) as batch_no, se.custom_damage_type as damage_type
+		from `tabStock Entry` se
+		join `tabStock Entry Detail` d on d.parent = se.name
+		left join `tabSerial and Batch Entry` sbe on sbe.parent = d.serial_and_batch_bundle
+		where se.docstatus = 1 and ifnull(se.custom_damage_type, '') != '' and d.item_code in %(items)s
+		order by se.creation""",
+		{"items": tuple({item for item, _batch in pairs})},
+		as_dict=True,
+	)
+	return {(e.item_code, e.batch_no): e.damage_type for e in entries if (e.item_code, e.batch_no) in pairs}
 
 
 _LOTS_CACHE_PREFIX = "dms_stock_lots"

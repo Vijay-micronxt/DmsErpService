@@ -35,7 +35,7 @@ import math
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, sbool, today
+from frappe.utils import add_days, date_diff, getdate, sbool, today
 
 from dms_erp.catalog.box_qty import qty_text
 from dms_erp.catalog.utils import is_reorderable, status_label
@@ -145,7 +145,8 @@ def _grouped_open_purchase_orders() -> dict[str, list[dict]]:
 	real reorder-reducing supply and must be excluded here too."""
 	rows = frappe.db.sql(
 		"""
-		select poi.item_code as item, po.name as po, (poi.qty - coalesce(poi.received_qty, 0)) as pending_qty
+		select poi.item_code as item, po.name as po, (poi.qty - coalesce(poi.received_qty, 0)) as pending_qty,
+			coalesce(poi.schedule_date, po.schedule_date) as due_date
 		from `tabPurchase Order Item` poi
 		inner join `tabPurchase Order` po on po.name = poi.parent
 		where po.docstatus = 1 and po.status not in ('Completed', 'Closed')
@@ -157,7 +158,7 @@ def _grouped_open_purchase_orders() -> dict[str, list[dict]]:
 	for row in rows:
 		if row.pending_qty <= 0:
 			continue
-		grouped.setdefault(row.item, []).append({"po": row.po, "pendingQty": row.pending_qty})
+		grouped.setdefault(row.item, []).append({"po": row.po, "pendingQty": row.pending_qty, "dueDate": row.due_date})
 	return grouped
 
 
@@ -361,6 +362,14 @@ def _suggestion_for(
 	daily_velocity = recent_retail_sales_qty / SALES_VELOCITY_WINDOW_DAYS
 	lead_time_demand_qty = round(daily_velocity * (item.lead_time_days or 0))
 	open_po_qty = sum(po["pendingQty"] for po in open_purchase_orders)
+	# A late order still counts as supply in the formula below (BRD C.4.1 nets every open PO), so an item
+	# whose only cover is weeks overdue reads as fully covered. These figures do not change the quantity;
+	# they let the screen say that some of the cover has not arrived when it was due. The line's own date
+	# is used when set, since a single PO can carry lines due on different days.
+	overdue_pos = [po for po in open_purchase_orders if po.get("dueDate") and getdate(po["dueDate"]) < getdate(today())]
+	overdue_qty = sum(po["pendingQty"] for po in overdue_pos)
+	oldest_due = min((getdate(po["dueDate"]) for po in overdue_pos), default=None)
+	days_overdue = date_diff(today(), oldest_due) if oldest_due else 0
 
 	# BRD C.4.1 -- "targets a configurable stock level (~ three months mandatory)":
 	# average MONTHLY retail sales (the window is SALES_VELOCITY_WINDOW_DAYS days,
@@ -393,6 +402,10 @@ def _suggestion_for(
 		reasons.append(f"{qty_text(item.name, reserved_qty)} reserved for open orders")
 	if open_po_qty > 0:
 		reasons.append(f"{qty_text(item.name, open_po_qty)} already on order across {len(open_purchase_orders)} open PO(s)")
+	if overdue_qty > 0:
+		reasons.append(
+			f"{qty_text(item.name, overdue_qty)} of that is overdue (oldest due {oldest_due}, {days_overdue} day(s) late)"
+		)
 
 	raw_need = missed_demand_qty + pending_inquiry_qty + lead_time_demand_qty + target_stock_qty - net_available
 	# BRD C.4.1 -- round UP to the nearest 5 boxes, never down (a shortfall rounded
@@ -437,6 +450,9 @@ def _suggestion_for(
 		"recentRetailSalesQty": recent_retail_sales_qty,
 		"openPurchaseOrderQty": open_po_qty,
 		"openPurchaseOrders": open_purchase_orders,
+		"overdueQty": overdue_qty,
+		"oldestDueDate": oldest_due,
+		"daysOverdue": days_overdue,
 		"moq": moq or 0,
 		"suggestedQty": suggested_qty,
 		"urgency": urgency,

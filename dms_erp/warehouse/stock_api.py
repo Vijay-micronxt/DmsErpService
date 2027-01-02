@@ -31,3 +31,18 @@ def suggest_bays(category: str, qty: float, kind: str = "normal", item: str | No
 @frappe.whitelist(methods=["GET"])
 def validate_allocation(bay: str, qty: float, category: str, item: str | None = None, batch: str | None = None):
 	return utils.validate_allocation(bay, qty, category, item, batch)
+
+
+@frappe.whitelist(methods=["GET"])
+def check_bay_for_item(bay: str, item: str, qty: float, batch: str | None = None):
+	"""Whether `bay` can take `qty` of `item` right now, answered by the same validator that posting a
+	receipt or a transfer runs. The receipt and transfer forms list every bay, so a bay that cannot take
+	the tile (wrong size for its stand, wall strip full) only said so after Submit; asking here the
+	moment a bay is chosen puts that message beside the field instead. Warnings are returned apart from
+	errors because only errors stop the posting."""
+	category = frappe.db.get_value("Item", item, "item_group")
+	issues = utils.validate_allocation(bay, float(qty), category, item, batch)
+	return {
+		"errors": [i["message"] for i in issues if i["level"] == "error"],
+		"warnings": [i["message"] for i in issues if i["level"] != "error"],
+	}

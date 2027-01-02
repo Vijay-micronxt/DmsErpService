@@ -88,6 +88,7 @@ def _serialize_many(names: list[str]) -> list[dict]:
 			fields=[
 				"name",
 				"transaction_date",
+				"creation",
 				"schedule_date",
 				"status",
 				"docstatus",
@@ -136,6 +137,7 @@ def _serialize_many(names: list[str]) -> list[dict]:
 			{
 				"id": name,
 				"date": str(doc.transaction_date),
+				"createdAt": str(doc.creation),
 				"requiredBy": str(doc.schedule_date) if doc.schedule_date else None,
 				"status": status,
 				"docstatus": doc.docstatus,

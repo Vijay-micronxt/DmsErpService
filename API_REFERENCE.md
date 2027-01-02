@@ -169,7 +169,7 @@ GET /api/method/dms_erp.catalog.dealer_catalog_api.catalog_for?dealer=Sharma Til
 GET /api/method/dms_erp.catalog.dealer_catalog_api.list_catalog_assignments
 ```
 ```json
-{ "message": { "Sharma Tiles": ["WT-3030", "WT-4040"] } }
+{ "message": { "Sharma Tiles": ["WT-3030", "WT-4040"], "Mehta Tiles": "*" } }
 ```
 
 **`dealer_catalog_api.set_product_visibility`** — POST — ✅ (local)
@@ -289,6 +289,20 @@ GET /api/method/dms_erp.warehouse.stock_api.suggest_bays?category=Wall Tiles&qty
 ```
 GET /api/method/dms_erp.warehouse.stock_api.validate_allocation?bay=A-01&qty=50&category=Wall Tiles
 ```
+
+**`stock_api.check_bay_for_item`** — GET — ✅ — whether a bay can take this much of an item now, by the same validator posting uses (the item's group is looked up here). The receipt and transfer forms call it as soon as a bay is chosen.
+```
+GET /api/method/dms_erp.warehouse.stock_api.check_bay_for_item?bay=C5&item=DEMO-OAK-1&qty=10&batch=B1
+→ {"errors": ["300 x 300 is not one of the tile sizes this bay (7 ft 8 in stand) takes."], "warnings": []}
+```
+
+Also changed in this round (same response shapes, new keys):
+- `stock_api.list_stock` lots carry `recordedDamageType` (what staff chose on the Damage screen); `damageType` is unchanged (the bay's type).
+- `bay_config_api.list_bay_configs` rows carry `baysUsing` (every bay following the configuration, picked or matched); `baysChosen` is still the explicit picks.
+- `delivery_note_api.get_delivery_note` returns `driverMobile`, `netTotal`, `taxes` (`[{description, amount}]`) and `grandTotal`.
+- `order_api.confirm_advance_payment` takes an optional `reason`, written to the order's timeline with the user.
+- `dealer_portal_api.cancel_my_order` refuses an order that is Dispatched, as it already did for Delivered and Cancelled.
+- `picking_api.patch_task` refuses `status: "Picked"` for more boxes than are in stock to pick.
 
 **`inward_api.list_trucks`** — GET — ⬜
 ```

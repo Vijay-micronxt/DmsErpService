@@ -36,6 +36,7 @@ def _serialize(doc) -> dict:
 		"supplier": doc.supplier,
 		"qtyRequired": doc.qty_required,
 		"askedOn": doc.asked_on,
+		"createdAt": doc.creation,
 		"status": doc.status,
 		"remarks": doc.remarks,
 		"availability": doc.availability,

@@ -505,6 +505,70 @@ class TestOrderApi(FrappeTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			order_api.advance_order_stage(order["id"], "Dispatched")
 
+	def _dispatch_from_pickers_lot(self, item, qty, picked_bay, picked_batch):
+		"""An order for `qty` of `item`, dispatched with its one Pick Task pointed at `picked_bay` /
+		`picked_batch` the way a picker changing them on the task would leave it."""
+		order = order_api.create_order(
+			dealer=self.dealer,
+			lines=[{"item": item, "qty": qty}],
+			expected_dispatch=DISPATCH,
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+		)
+		order_api.advance_order_stage(order["id"], "Picking")
+		task = picking_api.list_pick_tasks(order["id"])["items"][0]
+		picking_api.auto_allocate(task["id"])
+		picking_api.patch_task(
+			task["id"],
+			{"picker": "Administrator", "suggestedBayId": picked_bay, "batchNumber": picked_batch, "status": "Picked"},
+		)
+		order_api.confirm_advance_payment(order["id"])
+		order_api.advance_order_stage(order["id"], "Ready to Dispatch")
+		return order_api.advance_order_stage(order["id"], "Dispatched")["deliveryNotes"][0]["lines"]
+
+	def _two_lots(self, item, big, small):
+		"""`big` boxes in one bay/batch and `small` in another: largest-first would always pick the first."""
+		bays = []
+		for suffix, qty in (("BIG", big), ("SMALL", small)):
+			bay = make_bay(f"{item}-{suffix}-BAY", categories=["Vitrified"])
+			allocation_api.create_allocation(
+				item=item,
+				batch_no=f"{item}-{suffix}",
+				total_qty=qty,
+				lines=[{"bay": bay["code"], "qty": qty}],
+				supplier=self.supplier,
+			)
+			bays.append(bay["id"])
+		return bays
+
+	def test_the_delivery_note_draws_from_the_bay_and_batch_the_picker_recorded(self):
+		item = make_item("ORDER-PICKED-LOT-ITEM", "Vitrified")
+		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
+		_big_bay, small_bay = self._two_lots(item, big=10, small=6)
+
+		lines = self._dispatch_from_pickers_lot(item, 4, small_bay, f"{item}-SMALL")
+
+		# Largest-first would have taken these 4 from the 10-box lot.
+		self.assertEqual(lines, [{"itemCode": item, "qty": 4, "warehouse": small_bay, "batchNo": f"{item}-SMALL"}])
+
+	def test_what_the_pickers_lot_cannot_cover_spills_to_the_largest_other_lot(self):
+		item = make_item("ORDER-PICKED-SPILL-ITEM", "Vitrified")
+		pricing_api.ensure_price_record(item, self.supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=item, final_price=360, reason="Launch")
+		big_bay, small_bay = self._two_lots(item, big=10, small=3)
+
+		lines = self._dispatch_from_pickers_lot(item, 5, small_bay, f"{item}-SMALL")
+
+		# Not refused for a short lot: the picker's 3 first, the other 2 from the rest.
+		self.assertEqual(
+			lines,
+			[
+				{"itemCode": item, "qty": 3, "warehouse": small_bay, "batchNo": f"{item}-SMALL"},
+				{"itemCode": item, "qty": 2, "warehouse": big_bay, "batchNo": f"{item}-BIG"},
+			],
+		)
+
 	def test_the_previews_save_nothing_and_match_what_is_then_created(self):
 		self._stock(self.item, 10)
 		order = self._make_order(qty=10)
@@ -707,6 +771,29 @@ class TestOrderApi(FrappeTestCase):
 				shipping_address_name=self.shipping_address,
 				inquiry=inquiry["id"],
 			)
+
+	def test_an_unpriced_item_is_ordered_at_a_typed_rate_like_a_quotation_but_not_without_one(self):
+		"""The order form has a Rate box, but an item with no approved dealer price was refused whatever was
+		typed in it, while the same item could be quoted at a typed rate. Orders now follow the quotation rule;
+		with no rate typed it is still refused."""
+		from dms_erp.catalog import dealer_catalog_api
+
+		unpriced = make_item("ORDER-UNPRICED-ITEM", "Vitrified")
+		dealer_catalog_api.set_product_visibility(self.dealer, unpriced, True)
+		common = dict(
+			dealer=self.dealer,
+			expected_dispatch=DISPATCH,
+			customer_address=self.billing_address,
+			shipping_address_name=self.shipping_address,
+		)
+
+		with self.assertRaises(frappe.ValidationError):
+			order_api.create_order(lines=[{"item": unpriced, "qty": 2}], **common)
+
+		order = order_api.create_order(lines=[{"item": unpriced, "qty": 2, "rate": 450}], **common)
+		line = order["lines"][0]
+		self.assertEqual(line["rate"], 450)
+		self.assertEqual(line["priceListRate"], 450)  # the typed rate is the base, so a reload shows the same line
 
 	def test_create_order_respects_a_per_line_delivery_date_override(self):
 		inquiry = inquiry_api.create_inquiry(dealer=self.dealer, item=self.item, qty=10, source="Phone")

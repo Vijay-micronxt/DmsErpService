@@ -92,6 +92,7 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"lr": doc.lr_number,
+		"createdAt": doc.creation,
 		"supplier": doc.supplier,
 		"vehicleType": doc.vehicle_type,
 		"vehicle": doc.vehicle_number,
@@ -126,6 +127,7 @@ def list_trucks(
 	status: str | None = None,
 	from_date: str | None = None,
 	to_date: str | None = None,
+	item: str | None = None,
 ):
 	"""One page of inward trucks: status, expected-arrival date range and search (LR number or
 	vehicle number) all applied here."""
@@ -146,6 +148,11 @@ def list_trucks(
 		filters = {}
 	if status:
 		filters["status"] = status
+	if item:
+		with_item = set(frappe.get_all("Inward Truck Item", filters={"parenttype": "Inward Truck", "item": item}, pluck="parent"))
+		if "name" in filters:
+			with_item &= set(filters["name"][1])
+		filters["name"] = ["in", list(with_item) or [""]]
 	date_range_filter(filters, "eta", from_date, to_date)
 	total = frappe.db.count("Inward Truck", filters=filters)
 	names = frappe.get_all(

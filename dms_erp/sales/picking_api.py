@@ -40,6 +40,7 @@ def _serialize(doc) -> dict:
 		"suggestedBayId": doc.suggested_bay,
 		"picker": doc.picker,
 		"status": doc.status,
+		"createdAt": str(doc.creation),
 		# Whether the box was scanned when the pick was confirmed -- the server cannot see a scan
 		# itself, so this is the floor screen's own word for it, kept so a hand-confirmed pick is
 		# visible afterwards instead of looking the same as a scanned one.
@@ -62,6 +63,9 @@ def list_pick_tasks(
 	order: str | None = None,
 	search: str | None = None,
 	status: str | None = None,
+	bay: str | None = None,
+	from_date: str | None = None,
+	to_date: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
 	pending_first: bool = False,
@@ -70,14 +74,22 @@ def list_pick_tasks(
 	# Pick Task's own name is a random hash (autoname: hash), not something a user
 	# would ever type — item code is the human-facing identifier on this screen.
 	filters = {"sales_order": order} if order else {}
-	if search:
-		filters["item"] = ["like", f"%{search}%"]
+	if bay:
+		filters["suggested_bay"] = bay
+	if from_date and to_date:
+		filters["creation"] = ["between", [f"{from_date} 00:00:00", f"{to_date} 23:59:59"]]
+	elif from_date:
+		filters["creation"] = [">=", f"{from_date} 00:00:00"]
+	elif to_date:
+		filters["creation"] = ["<=", f"{to_date} 23:59:59"]
+	# An order number is as likely to be typed as an item code, so the search takes either.
+	or_filters = [["item", "like", f"%{search}%"], ["sales_order", "like", f"%{search}%"]] if search else None
 	if status:
 		filters["status"] = status
-	total = frappe.db.count("Pick Task", filters=filters)
+	total = len(frappe.get_all("Pick Task", filters=filters, or_filters=or_filters, pluck="name")) if or_filters else frappe.db.count("Pick Task", filters=filters)
 	if pending_first and not status:
 		return {
-			"items": [_serialize(frappe.get_doc("Pick Task", name)) for name in _names_pending_first(filters, offset, limit)],
+			"items": [_serialize(frappe.get_doc("Pick Task", name)) for name in _names_pending_first(filters, offset, limit, or_filters)],
 			"total": total,
 			"limit": limit,
 			"offset": offset,
@@ -87,6 +99,7 @@ def list_pick_tasks(
 	names = frappe.get_all(
 		"Pick Task",
 		filters=filters,
+		or_filters=or_filters,
 		pluck="name",
 		order_by="modified desc" if status else "creation asc",
 		limit_start=offset,
@@ -100,22 +113,23 @@ def list_pick_tasks(
 	}
 
 
-def _names_pending_first(filters: dict, offset: int, limit: int) -> list[str]:
+def _names_pending_first(filters: dict, offset: int, limit: int, or_filters: list | None = None) -> list[str]:
 	"""Work still to do, oldest first, then finished picks, newest first, as one list that pages
 	normally. A picker opening this on a phone should not scroll past a day of finished picks to
 	reach the task that needs them. Done as two reads rather than one ORDER BY on status, because
 	"Pending, Allocated, Picked" is not alphabetical and Frappe will not take a CASE expression there."""
 	to_do = {**filters, "status": ["!=", "Picked"]}
-	to_do_count = frappe.db.count("Pick Task", filters=to_do)
+	to_do_count = len(frappe.get_all("Pick Task", filters=to_do, or_filters=or_filters, pluck="name"))
 	names = []
 	if offset < to_do_count:
 		names = frappe.get_all(
-			"Pick Task", filters=to_do, pluck="name", order_by="creation asc", limit_start=offset, limit_page_length=limit
+			"Pick Task", filters=to_do, or_filters=or_filters, pluck="name", order_by="creation asc", limit_start=offset, limit_page_length=limit
 		)
 	if len(names) < limit:
 		names += frappe.get_all(
 			"Pick Task",
 			filters={**filters, "status": "Picked"},
+			or_filters=or_filters,
 			pluck="name",
 			order_by="modified desc",
 			limit_start=max(0, offset - to_do_count),
@@ -141,8 +155,13 @@ def ensure_pick_tasks(order: str):
 		# Inquiry/Quotation line) must be picked from a Damages Bay specifically, not
 		# suggested a normal "main" bay -- suggest_bays already supports this via `kind`.
 		kind = "damage" if row.get("custom_damaged_stock") else "normal"
-		suggestion = suggest_bays(item_group, row.qty, kind=kind)["main"]
-		suggested_bay = suggestion[0]["bay"]["id"] if suggestion else None
+		# Where the boxes actually are comes first. suggest_bays answers "where would new stock of this
+		# category go", so it pointed at an empty sample bay for an item whose 66 boxes sat in C2 and the
+		# picker was sent to a shelf with nothing on it.
+		suggested_bay = _bay_holding_stock(row.item_code, kind == "damage")
+		if not suggested_bay:
+			suggestion = suggest_bays(item_group, row.qty, kind=kind)["main"]
+			suggested_bay = suggestion[0]["bay"]["id"] if suggestion else None
 
 		doc = frappe.get_doc(
 			{
@@ -215,3 +234,49 @@ def assert_allocation_is_sane(doc) -> None:
 			_("Allocate stock for {0} before marking it picked -- nothing is allocated yet.").format(doc.item),
 			frappe.ValidationError,
 		)
+	# Only at the moment it becomes Picked: stock leaves the bays at dispatch, so a task picked days ago
+	# is rightly allowed to be re-saved after the shelf has since emptied. Without this a line of an item
+	# with no stock at all was ticked "picked" (the app sends the allocation along with the status, so the
+	# check above is satisfied by the number alone) and the order sailed to Ready to Dispatch; it was
+	# only the delivery note that finally refused it.
+	if doc.status == "Picked" and (doc.is_new() or doc.has_value_changed("status")):
+		on_hand = _pickable_stock(doc)
+		if allocated > on_hand + 0.0001:
+			frappe.throw(
+				_("Only {0} boxes of {1} are in stock to pick, but {2} are marked picked. Receive the stock first.").format(
+					flt(on_hand), doc.item, allocated
+				),
+				frappe.ValidationError,
+			)
+
+
+def _bay_holding_stock(item: str, damaged: bool) -> str | None:
+	"""The bay with the most of `item` in it (ordinary bays, or damage/claim bays for damaged stock),
+	or None when there is none -- the caller then falls back to where new stock would go."""
+	from dms_erp.warehouse.utils import (
+		DAMAGE_BAY_TYPES,
+		EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES,
+		list_stock_lots,
+	)
+
+	best, best_boxes = None, 0.0
+	for lot in list_stock_lots(item=item):
+		bay_type = frappe.get_cached_value("Warehouse", lot["bayId"], "custom_bay_type")
+		wanted = bay_type in DAMAGE_BAY_TYPES if damaged else bay_type not in EXCLUDED_FROM_DEALER_STOCK_BAY_TYPES
+		if wanted and lot["boxes"] > best_boxes:
+			best, best_boxes = lot["bayId"], lot["boxes"]
+	return best
+
+
+def _pickable_stock(doc) -> float:
+	"""What this task may be picked from: ordinary bays, or the damage and claim bays for a line the dealer
+	asked for as damaged stock (ISS-2026-00678). Display and blocked bays never count."""
+	from dms_erp.warehouse.utils import (
+		DAMAGE_BAY_TYPES,
+		excluded_stock_for_item,
+		sellable_stock_for_item,
+	)
+
+	if doc.damaged_stock:
+		return sum(r["boxes"] for r in excluded_stock_for_item(doc.item) if r["bayType"] in DAMAGE_BAY_TYPES)
+	return sellable_stock_for_item(doc.item)

@@ -42,6 +42,7 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"voucherNumber": doc.name,
+		"createdAt": doc.creation,
 		"truckId": doc.inward_truck,
 		"lr": truck.lr_number,
 		"contractor": doc.contractor,
@@ -73,9 +74,13 @@ def list_all_charges(status: str | None = None) -> list[dict]:
 
 
 @frappe.whitelist(methods=["GET"])
-def list_charges(status: str | None = None, search: str | None = None, limit: int = 20, offset: int = 0):
+def list_charges(status: str | None = None, search: str | None = None, item: str | None = None, limit: int = 20, offset: int = 0):
 	limit, offset = clamp(limit, offset)
 	filters = _charge_filters(status)
+	if item:
+		# A charge belongs to a truck, and the truck's lines say what it carried.
+		trucks = frappe.get_all("Inward Truck Item", filters={"parenttype": "Inward Truck", "item": item}, pluck="parent")
+		filters["inward_truck"] = ["in", trucks or [""]]
 	if search:
 		filters["name"] = ["like", f"%{search}%"]
 	total = frappe.db.count("Unloading Charge", filters=filters)

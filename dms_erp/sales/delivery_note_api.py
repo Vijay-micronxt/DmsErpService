@@ -63,6 +63,7 @@ def _serialize_row(row, qty_text: str | None = None) -> dict:
 	return {
 		"id": row.name,
 		"date": row.posting_date,
+		"createdAt": row.creation,
 		"dealer": row.customer,
 		"dealerName": row.customer_name,
 		"status": "Cancelled" if row.docstatus == 2 else "Submitted",
@@ -82,6 +83,7 @@ def list_delivery_notes(
 	status: str | None = None,
 	billing: str | None = None,
 	sales_order: str | None = None,
+	item: str | None = None,
 	from_date: str | None = None,
 	to_date: str | None = None,
 	limit: int = 20,
@@ -120,6 +122,9 @@ def list_delivery_notes(
 			"name in (select parent from `tabDelivery Note Item` where against_sales_order = %(sales_order)s)"
 		)
 		params["sales_order"] = sales_order.strip()
+	if item:
+		conditions.append("name in (select parent from `tabDelivery Note Item` where item_code = %(item)s)")
+		params["item"] = item.strip()
 	if search:
 		conditions.append(
 			"("
@@ -132,7 +137,7 @@ def list_delivery_notes(
 
 	total = frappe.db.sql(f"select count(*) from `tabDelivery Note` where {where}", params)[0][0]
 	rows = frappe.db.sql(
-		f"""select name, posting_date, customer, customer_name, docstatus, per_billed, total_qty,
+		f"""select name, posting_date, creation, customer, customer_name, docstatus, per_billed, total_qty,
 			transporter_name, vehicle_no, lr_no
 		from `tabDelivery Note` where {where}
 		order by posting_date desc, name desc limit %(limit)s offset %(offset)s""",
@@ -214,6 +219,15 @@ def get_delivery_note(delivery_note: str):
 		"shippingAddress": doc.get("shipping_address"),
 		"poNumber": doc.po_no,
 		"driverName": doc.get("driver_name"),
+		# The driver's number is typed at dispatch and kept on the order, not on the Delivery Note, so a note
+		# that showed only `driverName` read "Driver: —" for every dispatch made from the app.
+		"driverMobile": next(
+			(m for m in (frappe.db.get_value("Sales Order", so, "custom_driver_mobile") for so in orders) if m), None
+		),
+		# What the dealer is charged, so the page shows freight and the total and not only what left.
+		"netTotal": doc.get("net_total"),
+		"taxes": [{"description": t.description, "amount": t.tax_amount} for t in doc.get("taxes") or []],
+		"grandTotal": doc.get("rounded_total") or doc.get("grand_total"),
 		"remarks": doc.get("remarks"),
 		# Only when every line's weight is known -- a partial sum would understate it.
 		"totalWeightKg": round(sum(line_weights), 2) if line_weights and None not in line_weights else None,

@@ -157,29 +157,50 @@ def _names_with_item(item) -> set:
 	return set(frappe.get_all("Bay Allocation Line", filters={"parenttype": "Bay Allocation", "item": item}, pluck="parent"))
 
 
+def _created_between(filters: dict, from_date: str | None, to_date: str | None) -> None:
+	"""creation is a datetime, so a bare "to" date would stop at midnight and drop the whole last day."""
+	if from_date and to_date:
+		filters["creation"] = ["between", [f"{from_date} 00:00:00", f"{to_date} 23:59:59"]]
+	elif from_date:
+		filters["creation"] = [">=", f"{from_date} 00:00:00"]
+	elif to_date:
+		filters["creation"] = ["<=", f"{to_date} 23:59:59"]
+
+
 @frappe.whitelist(methods=["GET"])
 def list_allocations(
 	inward_truck: str | None = None,
 	status: str | None = None,
 	item: str | None = None,
 	search: str | None = None,
+	bay: str | None = None,
+	from_date: str | None = None,
+	to_date: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
 ):
 	limit, offset = clamp(limit, offset)
 	filters = {}
+	_created_between(filters, from_date, to_date)
 	if inward_truck:
 		filters["inward_truck"] = inward_truck
 	if status:
 		filters["status"] = status
 	if item:
 		filters["name"] = ["in", list(_names_with_item(item)) or [""]]
+	if bay:
+		with_bay = set(frappe.get_all("Bay Allocation Line", filters={"parenttype": "Bay Allocation", "bay": bay}, pluck="parent"))
+		if "name" in filters:
+			with_bay &= set(filters["name"][1])
+		filters["name"] = ["in", list(with_bay) or [""]]
 	if search and search.strip():
 		pattern = ["like", f"%{search.strip()}%"]
 		# The allocation number or the item: staff look an allocation up by what was put away.
 		matches = set(frappe.get_all("Bay Allocation", filters={"name": pattern}, pluck="name")) | _names_with_item(pattern)
 		if item:
 			matches &= _names_with_item(item)
+		if bay:
+			matches &= with_bay
 		filters["name"] = ["in", list(matches) or [""]]
 	total = frappe.db.count("Bay Allocation", filters=filters)
 	names = frappe.get_all(
@@ -691,10 +712,26 @@ def resolve_scan(code: str):
 
 	lots = [l for l in list_stock_lots() if l["itemCode"].upper() == upper or l["batchNumber"].upper() == upper]
 	if lots:
-		lot = lots[0]
+		lot = _preferred_lot(lots)
 		return {"ok": True, "kind": "item", "lot": lot, "message": f"{lot['itemCode']} · {lot['batchNumber']} — {qty_text(lot['itemCode'], lot['boxes'])} in {lot['bayId']}"}
 
 	return {"ok": False, "kind": "unknown", "message": f'No match for "{code}".'}
+
+
+_SET_ASIDE_BAY_TYPES = {"damage", "insurance_claim", "blocked", "display"}
+
+
+def _preferred_lot(lots: list[dict]) -> dict:
+	"""Of the lots a scan matched, stock in an ordinary bay before stock set aside, then the biggest.
+	A batch is often split (50 received, 2 later moved to the insurance-claim bay); taking the first
+	match resolved the whole batch to the claim bay and told the floor "wrong bay" for the bay the
+	allocation slip named."""
+
+	def rank(lot: dict):
+		bay_type = frappe.get_cached_value("Warehouse", lot["bayId"], "custom_bay_type")
+		return (1 if bay_type in _SET_ASIDE_BAY_TYPES else 0, -float(lot.get("boxes") or 0))
+
+	return min(lots, key=rank)
 
 
 def _resolve_bay_code(bay_code: str):
@@ -715,7 +752,7 @@ def _resolve_lot(item_code: str, batch: str, bay_code: str | None):
 	]
 	if not lots:
 		return {"ok": False, "kind": "unknown", "message": f"No stock found for {item_code} · {batch}."}
-	lot = lots[0]
+	lot = _preferred_lot(lots)
 	return {"ok": True, "kind": "item", "lot": lot, "message": f"{lot['itemCode']} · {lot['batchNumber']} — {qty_text(lot['itemCode'], lot['boxes'])} in {lot['bayId']}"}
 
 

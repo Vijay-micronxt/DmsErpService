@@ -47,6 +47,7 @@ def _serialize(doc) -> dict:
 	return {
 		"id": doc.name,
 		"labourerName": doc.labourer_name,
+		"createdAt": doc.creation,
 		"contractor": doc.contractor,
 		"dailyRate": doc.daily_rate,
 		"periodStart": doc.period_start,
@@ -212,6 +213,19 @@ def record_payment(record: str, amount_paid: float, payment_mode: str, payment_r
 		frappe.throw(_("Invalid payment_mode: {0}").format(payment_mode), frappe.ValidationError)
 
 	doc = frappe.get_doc("Labour Attendance And Payment", record)
+	# Without this a labourer owed Rs 600 was paid Rs 1,000 and then Rs 600 again: the status simply read
+	# "Paid" and the balance floored at zero, so the overpayment was invisible on screen. An advance is not
+	# a case this screen has -- attendance is added first -- so anything past the balance is a typing slip.
+	if not amount_paid or amount_paid <= 0:
+		frappe.throw(_("Enter an amount greater than zero."), frappe.ValidationError)
+	balance = (doc.amount_due or 0) - (doc.amount_paid or 0)
+	if amount_paid > balance + 0.005:
+		frappe.throw(
+			_("Only {0} is still due to {1}. Add their attendance first if more work was done.").format(
+				frappe.format(max(balance, 0), {"fieldtype": "Currency"}), doc.labourer_name
+			),
+			frappe.ValidationError,
+		)
 	doc.amount_paid = (doc.amount_paid or 0) + amount_paid
 	doc.payment_mode = payment_mode
 	doc.payment_reference = payment_reference

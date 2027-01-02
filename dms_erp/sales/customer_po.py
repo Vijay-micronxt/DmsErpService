@@ -743,14 +743,14 @@ def list_dealer_pos(
 		DPO,
 		filters=filters,
 		or_filters=or_filters,
-		fields=["name", "dealer", "dealer_name", "customer_po_number", "po_date", "file_name", "status", "inquiry", "quotation", "sales_order", "attached_on", "flag_count", "follow_up_status", "missed_summary"],
+		fields=["name", "dealer", "dealer_name", "customer_po_number", "po_date", "file_name", "status", "inquiry", "quotation", "sales_order", "attached_on", "flag_count", "follow_up_status", "missed_summary", "creation"],
 		order_by="creation desc",
 		limit_start=offset,
 		limit_page_length=limit,
 	)
 	items = [
 		{
-			"id": r.name, "dealer": r.dealer, "dealerName": r.dealer_name, "customerPoNumber": r.customer_po_number,
+			"id": r.name, "createdAt": r.creation, "dealer": r.dealer, "dealerName": r.dealer_name, "customerPoNumber": r.customer_po_number,
 			"poDate": str(r.po_date) if r.po_date else None, "fileName": r.file_name, "status": r.status,
 			"inquiry": r.inquiry, "quotation": r.quotation, "salesOrder": r.sales_order,
 			"attachedOn": str(r.attached_on) if r.attached_on else None, "flagCount": r.flag_count or 0,

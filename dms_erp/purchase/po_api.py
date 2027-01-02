@@ -80,6 +80,7 @@ def _serialize(doc) -> dict:
 		"state": _STATES[doc.docstatus or 0],
 		"amendedFrom": doc.amended_from,
 		"date": doc.transaction_date,
+		"createdAt": doc.creation,
 		"supplier": doc.supplier,
 		"expectedReadyDate": doc.schedule_date,
 		"remarks": doc.custom_remarks,
@@ -107,6 +108,7 @@ _PO_FIELDS = [
 	"docstatus",
 	"amended_from",
 	"transaction_date",
+	"creation",
 	"supplier",
 	"schedule_date",
 	"custom_remarks",
@@ -150,6 +152,7 @@ def list_purchase_orders(
 	to_date: str | None = None,
 	status: str | None = None,
 	supplier: str | None = None,
+	item: str | None = None,
 ):
 	"""One page of purchase orders with every filter applied here: status (Draft / Submitted /
 	Cancelled), payment status (Paid / Unpaid,
@@ -166,6 +169,8 @@ def list_purchase_orders(
 	if payment_status:
 		filters["custom_payment_status"] = payment_status if payment_status == "Paid" else ["in", ["Unpaid", ""]]
 	date_range_filter(filters, "transaction_date", from_date, to_date)
+	if item:
+		filters["name"] = ["in", frappe.get_all("Purchase Order Item", filters={"parenttype": "Purchase Order", "item_code": item}, pluck="parent") or [""]]
 	if search and search.strip():
 		pattern = ["like", f"%{search.strip()}%"]
 		matches = (
@@ -175,6 +180,8 @@ def list_purchase_orders(
 			| set(frappe.get_all("Purchase Order Item", filters={"parenttype": "Purchase Order", "item_code": pattern}, pluck="parent"))
 			| set(frappe.get_all("Purchase Order Item", filters={"parenttype": "Purchase Order", "item_name": pattern}, pluck="parent"))
 		)
+		if item:
+			matches &= set(filters["name"][1])
 		filters["name"] = ["in", list(matches) or [""]]
 	total = frappe.db.count("Purchase Order", filters=filters)
 	names = frappe.get_all(

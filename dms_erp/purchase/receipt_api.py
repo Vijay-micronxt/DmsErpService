@@ -65,6 +65,7 @@ def _serialize(doc) -> dict:
 		"showRates": priced,
 		"id": doc.name,
 		"state": STATES[doc.docstatus or 0],
+		"createdAt": doc.creation,
 		"editable": doc.docstatus == 0 and not doc.amended_from and _is_app_draft(doc),
 		"amendedFrom": doc.amended_from,
 		"date": doc.posting_date,
@@ -102,6 +103,7 @@ def list_purchase_receipts(
 	search: str | None = None,
 	purchase_order: str | None = None,
 	state: str | None = None,
+	item: str | None = None,
 	limit: int = 20,
 	offset: int = 0,
 ):
@@ -117,6 +119,9 @@ def list_purchase_receipts(
 	if purchase_order:
 		conditions.append("exists (select 1 from `tabPurchase Receipt Item` i where i.parent = pr.name and i.purchase_order = %(po)s)")
 		params["po"] = purchase_order
+	if item:
+		conditions.append("exists (select 1 from `tabPurchase Receipt Item` i where i.parent = pr.name and i.item_code = %(item)s)")
+		params["item"] = item
 	if search and search.strip():
 		conditions.append(
 			"(pr.name like %(search)s or pr.supplier like %(search)s or pr.supplier_name like %(search)s"

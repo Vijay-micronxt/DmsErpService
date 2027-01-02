@@ -167,6 +167,15 @@ class TestDealerCatalog(FrappeTestCase):
 		# An existing-but-empty catalog is still listed -- it means "nothing", not "everything".
 		self.assertEqual(api.list_catalog_assignments()[self.dealer], [])
 
+	def test_list_catalog_assignments_sends_star_for_a_dealer_holding_every_item(self):
+		api.enable_everything(self.dealer)
+		out = api.list_catalog_assignments()
+		self.assertEqual(out[self.dealer], "*")
+		# One item short of everything goes back to a plain list, so nothing is hidden by the shortcut.
+		frappe.db.delete("Dealer Catalog Item", {"parent": self.dealer, "item": self.item_a})
+		self.assertIsInstance(api.list_catalog_assignments()[self.dealer], list)
+		self.assertNotIn(self.item_a, api.list_catalog_assignments()[self.dealer])
+
 	def test_set_category_visibility_bulk_toggles(self):
 		api.set_category_visibility(self.dealer, "Vitrified", True)
 		coverage = api.category_coverage(self.dealer, "Vitrified")

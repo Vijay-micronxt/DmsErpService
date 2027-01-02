@@ -130,6 +130,17 @@ def _enquiry_for_key(data: dict) -> dict:
 	return {**_only(data, _KEY_ENQUIRY_FIELDS), "items": _lines_for_key(data["items"])}
 
 
+def _catalog_price_allowed(dealer: str) -> bool:
+	"""Whether the catalogue carries a price for this person: their role may see prices AND the dealer
+	has not been switched off with "Show price in dealer portal" on the dealer form (BRD C.13.1: the price
+	shows "if enabled for that dealer"). That switch stopped being read when roles took over on 24 Nov, so
+	staff could untick it, be told it hides prices, and the portal went on showing them."""
+	if not dealer_roles.can("see_price"):
+		return False
+	visible = frappe.db.get_value("Customer", dealer, "custom_price_visible")
+	return True if visible is None else bool(cint(visible))
+
+
 def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False, with_price: bool | None = None) -> dict:
 	"""A trimmed, dealer-safe view of catalog.api.get_product's full serialization --
 	drops dealerCodes (every dealer's own item code for this item, including other
@@ -168,7 +179,7 @@ def _catalog_entry(item_code: str, dealer: str, every_batch: bool = False, with_
 	del product["dealerCodes"]
 	product.pop("dealerPrice", None)
 	if with_price is None:
-		with_price = dealer_roles.can("see_price")
+		with_price = _catalog_price_allowed(dealer)
 	if with_price:
 		product["price"] = get_price_for_dealer(item_code, dealer)
 	# Client finding "stock accuracy" -- a dealer only ever sees availableStockQty (damage/
@@ -345,7 +356,7 @@ def get_catalog(
 		{**params, "limit": limit, "offset": offset},
 		pluck=True,
 	)
-	with_price = dealer_roles.can("see_price")
+	with_price = _catalog_price_allowed(dealer)
 	return {
 		"items": [_item_for_key(_catalog_entry(code, dealer, with_price=with_price)) for code in codes],
 		"total": total,
@@ -796,7 +807,7 @@ def suggest_alternatives(item: str, limit: int = 5) -> list[dict]:
 		candidates = item_codes
 
 	ranked = sorted(candidates, key=lambda code: total_stock_for_item(code), reverse=True)
-	with_price = dealer_roles.can("see_price")
+	with_price = _catalog_price_allowed(dealer)
 	entries = [_catalog_entry(code, dealer, with_price=with_price) for code in (picks + ranked)[:limit]]
 	for entry in entries:
 		entry["isRecommended"] = entry["id"] in picks
@@ -1039,21 +1050,30 @@ def request_quotation(enquiry: str) -> dict:
 	quoted, converted, rejected or closed) rather than throwing -- the portal only shows this
 	button while still waiting, so a flag-nothing call here means the dealer's own screen was
 	stale, not a real error worth surfacing."""
-	dealer = _current_dealer()
+	# `first` is for _request_quotation's other caller; the portal's response is what it always was.
+	return {"flagged": _request_quotation(_current_dealer(), enquiry)["flagged"]}
+
+
+def _request_quotation(dealer: str, enquiry: str) -> dict:
+	"""Unguarded core of request_quotation, so a quotation asked for over WhatsApp is recorded by exactly the
+	same steps as one asked for on the portal (the flag, and the draft quotation and notice for Accounts)
+	rather than a second copy of them. `dealer` is whoever the caller has already identified: the portal's
+	own session, or the WhatsApp number's dealer. Returns {"flagged": 0|1, "first": bool} -- `first` is false
+	when the dealer had already asked, so a caller can say so."""
 	doc = frappe.get_doc("Inquiry", enquiry)
 	if doc.dealer != dealer:
 		frappe.throw(_("Enquiry {0} does not belong to you.").format(enquiry), frappe.PermissionError)
 
 	terminal = {"Converted to Order", "Rejected", "Closed"}
 	if doc.linked_quotation or doc.status in terminal:
-		return {"flagged": 0}
+		return {"flagged": 0, "first": False}
 	first_request = not doc.dealer_requested_quote
 	doc.dealer_requested_quote = 1
 	doc.dealer_requested_quote_at = now_datetime()
 	doc.save(ignore_permissions=True)
 	if first_request:
 		_run_as_system(lambda: quote_requests.handle(doc.name))
-	return {"flagged": 1}
+	return {"flagged": 1, "first": first_request}
 
 
 @frappe.whitelist(methods=["GET"])
@@ -1502,6 +1522,14 @@ def cancel_my_order(order: str, note: str | None = None) -> dict:
 	stage = doc.custom_fulfillment_stage
 	if stage in ("Delivered", "Cancelled"):
 		frappe.throw(_("Order {0} can no longer be cancelled (currently {1}).").format(order, stage), frappe.ValidationError)
+	# Dispatched is past the point a dealer can pull back on their own: the goods have left, a delivery
+	# note is posted and an invoice may exist. Inside the 24-hour window the branch below would have
+	# flipped the stage straight to Cancelled with none of that unwound; it needs a person, not a button.
+	if stage == "Dispatched":
+		frappe.throw(
+			_("Order {0} has already been dispatched, so it can't be cancelled here. Please contact us.").format(order),
+			frappe.ValidationError,
+		)
 	# Said here in the dealer's terms: the staff-side refusal names the supplier's order.
 	if drop_ship.live_purchase_orders(order):
 		frappe.throw(
@@ -1640,7 +1668,9 @@ def my_profile() -> dict:
 	return {
 		"id": doc.name,
 		"name": doc.customer_name,
-		"phone": doc.custom_phone,
+		# The number this person signed in with, not the dealer's main one: a dealer has several people and each
+		# signs in on their own number. A user made before per-phone users existed has none, and is the main number's.
+		"phone": frappe.db.get_value("User", frappe.session.user, "custom_dealer_phone") or doc.custom_phone,
 		"email": doc.custom_email,
 		"classification": doc.custom_dealer_classification,
 		# So the portal can hide what this person may not use instead of showing a button that only

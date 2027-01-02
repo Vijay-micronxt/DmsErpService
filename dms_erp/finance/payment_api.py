@@ -41,7 +41,7 @@ def _union_sql() -> str:
 			pe.party_type, pe.party, coalesce(pe.party_name, pe.party) as party_name,
 			pe.paid_amount as amount, pe.mode_of_payment as mode, pe.reference_no,
 			{_voucher_type_col("Payment Entry", "pe", "''")} as voucher_type,
-			pe.remarks
+			pe.remarks, pe.creation
 		from `tabPayment Entry` pe
 		where pe.docstatus = 1 and pe.payment_type in ('Receive', 'Pay')
 		union all
@@ -51,7 +51,7 @@ def _union_sql() -> str:
 			coalesce(other.party, oa.account_name, other.account),
 			abs(cash.net), coalesce(ca.account_name, cash.account), je.cheque_no,
 			{_voucher_type_col("Journal Entry", "je", "je.voucher_type")},
-			je.user_remark
+			je.user_remark, je.creation
 		from `tabJournal Entry` je
 		join (
 			select jea.parent, sum(jea.debit - jea.credit) as net, min(jea.account) as account
@@ -129,6 +129,7 @@ def list_payments(
 				"id": r.name,
 				"source": r.source,
 				"date": r.posting_date,
+				"createdAt": r.creation,
 				"direction": r.direction,
 				"partyType": r.party_type or None,
 				"party": r.party,

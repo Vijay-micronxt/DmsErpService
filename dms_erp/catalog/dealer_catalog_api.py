@@ -134,14 +134,50 @@ def on_item_insert(doc, method=None):
 	)
 
 
-def _get_or_create(dealer: str) -> "frappe.model.document.Document":
+def _ensure_catalog(dealer: str) -> None:
+	"""The dealer's Dealer Catalog exists afterwards (every item on, or empty, as the default says), without
+	loading it. Loading a full catalog pulls ~4,500 child rows into memory."""
 	if all_items_by_default():
 		enable_everything(dealer)
-	if frappe.db.exists("Dealer Catalog", dealer):
-		return frappe.get_doc("Dealer Catalog", dealer)
-	doc = frappe.get_doc({"doctype": "Dealer Catalog", "dealer": dealer, "items": []})
-	doc.insert(ignore_permissions=True)
-	return doc
+	if not frappe.db.exists("Dealer Catalog", dealer):
+		frappe.get_doc({"doctype": "Dealer Catalog", "dealer": dealer, "items": []}).insert(ignore_permissions=True)
+
+
+def _add_items(dealer: str, items) -> None:
+	"""Switch items on for a dealer by inserting only the rows that are missing. Saving the catalog document
+	re-writes every child row, which is thousands once all items are on by default: one tap on an item's switch
+	took 5 to 9 seconds and the screen looked as if nothing had happened."""
+	items = list(dict.fromkeys(items))
+	if not items:
+		return
+	have = set(frappe.get_all("Dealer Catalog Item", filters={"parent": dealer, "item": ["in", items]}, pluck="item"))
+	new = [i for i in items if i not in have]
+	if not new:
+		return
+	idx = frappe.db.sql("select coalesce(max(idx), 0) from `tabDealer Catalog Item` where parent = %s", dealer)[0][0]
+	now, user = frappe.utils.now(), frappe.session.user
+	frappe.db.bulk_insert(
+		"Dealer Catalog Item",
+		fields=["name", "owner", "creation", "modified", "modified_by", "docstatus", "idx", "parent", "parenttype", "parentfield", "item"],
+		values=[
+			(frappe.generate_hash(length=24), user, now, now, user, 0, idx + n, dealer, "Dealer Catalog", "items", item)
+			for n, item in enumerate(new, start=1)
+		],
+	)
+	_touch_catalog(dealer)
+
+
+def _remove_items(dealer: str, items) -> None:
+	items = list(dict.fromkeys(items))
+	if not items:
+		return
+	frappe.db.delete("Dealer Catalog Item", {"parent": dealer, "parenttype": "Dealer Catalog", "item": ["in", items]})
+	_touch_catalog(dealer)
+
+
+def _touch_catalog(dealer: str) -> None:
+	"""The catalog's own "last changed" moves when its rows do, as it did when the document was saved."""
+	frappe.db.set_value("Dealer Catalog", dealer, "modified", frappe.utils.now(), update_modified=False)
 
 
 @frappe.whitelist(methods=["GET"])
@@ -163,10 +199,24 @@ def list_catalog_assignments() -> dict:
 	"""{dealer: [assigned item codes]} for every dealer that HAS a Dealer Catalog --
 	a dealer absent from the map has nothing switched on. One call for every dealer,
 	in place of one catalog_for each. Raw assignment, not sellable-filtered: the
-	frontend already applies isSellable itself everywhere it builds an orderable list."""
-	out = {}
-	for row in frappe.get_all("Dealer Catalog Item", fields=["parent", "item"], order_by="parent asc, idx asc"):
-		out.setdefault(row.parent, []).append(row.item)
+	frontend already applies isSellable itself everywhere it builds an orderable list.
+
+	A dealer holding every Item comes back as "*" instead of its codes. With all items on by default
+	(30 Dec 2026) the full map was 434 dealers x 4,672 codes, about 2 million strings in one response;
+	it failed to load, and the staff app (which treats a failed load as "nothing assigned") showed every
+	dealer at 0 assigned and could not order or quote for anyone."""
+	# One grouped count over the catalog rows (the Link on `item` already keeps them pointing at real Items), not a
+	# join against Item: with every dealer holding every item that table is about 2 million rows, the join took
+	# 22 s and the whole call 33 s, which is how long a dealer's catalog page sat on its loading skeleton.
+	total_items = frappe.db.count("Item")
+	counts = frappe.db.sql("select parent, count(*) from `tabDealer Catalog Item` group by parent")
+	out = {parent: "*" for parent, n in counts if n == total_items}
+	partial = [parent for parent, n in counts if n != total_items]
+	if partial:
+		for row in frappe.get_all(
+			"Dealer Catalog Item", filters={"parent": ["in", partial]}, fields=["parent", "item"], order_by="parent asc, idx asc"
+		):
+			out.setdefault(row.parent, []).append(row.item)
 	for dealer in frappe.get_all("Dealer Catalog", pluck="name"):
 		out.setdefault(dealer, [])
 	return out
@@ -194,15 +244,11 @@ def _set_product_visibility(dealer: str, item: str, visible: bool) -> dict:
 	with that default switched off, nothing was on and there is nothing to do."""
 	if not visible and not all_items_by_default() and not frappe.db.exists("Dealer Catalog", dealer):
 		return {"success": True}
-	doc = _get_or_create(dealer)
-	already_visible = any(row.item == item for row in doc.items)
-
-	if visible and not already_visible:
-		doc.append("items", {"item": item})
-		doc.save(ignore_permissions=True)
-	elif not visible and already_visible:
-		doc.items = [row for row in doc.items if row.item != item]
-		doc.save(ignore_permissions=True)
+	_ensure_catalog(dealer)
+	if visible:
+		_add_items(dealer, [item])
+	else:
+		_remove_items(dealer, [item])
 
 	if visible:
 		dealer_codes.ensure_rows(dealer, [item])
@@ -223,13 +269,12 @@ def set_category_visibility(dealer: str, item_group: str, visible: bool):
 	# Switching a category off for a dealer with no catalog has nothing to undo, unless every item is on by default.
 	if not visible and not all_items_by_default() and not frappe.db.exists("Dealer Catalog", dealer):
 		return {"success": True}
-	doc = _get_or_create(dealer)
-	category_items = set(frappe.get_all("Item", filters={"item_group": item_group}, pluck="name"))
-	current = {row.item for row in doc.items}
-
-	updated = (current | category_items) if visible else (current - category_items)
-	doc.set("items", [{"item": item} for item in updated])
-	doc.save(ignore_permissions=True)
+	_ensure_catalog(dealer)
+	category_items = sorted(frappe.get_all("Item", filters={"item_group": item_group}, pluck="name"))
+	if visible:
+		_add_items(dealer, category_items)
+	else:
+		_remove_items(dealer, category_items)
 
 	# The dealer-code rows follow, as they do one item at a time (_set_product_visibility).
 	if visible:
