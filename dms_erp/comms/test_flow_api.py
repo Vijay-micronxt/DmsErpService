@@ -200,8 +200,8 @@ class TestGetItemInfo(FrappeTestCase):
 		)
 
 		mock_combo.assert_called_once_with("GVT-6013", 20.0)
-		self.assertIn("Batch A030 (25)", result["message"])
-		self.assertIn("your 20 boxes", result["message"])
+		self.assertIn("Batch A030 alone covers your 20", result["message"])
+		self.assertIn("it has 25", result["message"])
 		# The quantity the dealer actually asked for feeds the Inquiry's own qty too,
 		# not the hardcoded placeholder used when no quantity was given.
 		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=20.0, source="WhatsApp")
@@ -231,8 +231,10 @@ class TestGetItemInfo(FrappeTestCase):
 			lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013 40 boxes"}
 		)
 
-		self.assertIn("Batch A030 (25) + Batch B012 (20)", result["message"])
-		self.assertIn("45 boxes total", result["message"])
+		self.assertIn("we'll combine Batch A030 (25", result["message"])
+		self.assertIn("Batch B012 (20", result["message"])
+		self.assertIn("45", result["message"])
+		self.assertIn("together", result["message"])
 
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.warehouse.utils.suggest_batch_combination")
@@ -256,8 +258,9 @@ class TestGetItemInfo(FrappeTestCase):
 			lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013 100 boxes"}
 		)
 
-		self.assertIn("only has 45 boxes", result["message"])
-		self.assertIn("short of your 100", result["message"])
+		self.assertIn("only has 45", result["message"])
+		self.assertIn("short of the 100", result["message"])
+		self.assertIn("you asked for", result["message"])
 
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.warehouse.utils.suggest_batch_combination")
@@ -287,8 +290,9 @@ class TestGetItemInfo(FrappeTestCase):
 	def test_falls_back_to_the_flat_total_when_quantity_is_given_but_no_batch_lots_exist(
 		self, mock_resolve, mock_create_inquiry, mock_stock, mock_combo, mock_price
 	):
-		# A data inconsistency (real Bin stock with no matching Batch lots) must never
-		# produce a broken "we suggest  -- 0 boxes total" reply.
+		# A data inconsistency (real Bin stock with no matching Batch lots, so
+		# suggest_batch_combination's own "batches" list comes back empty) must
+		# fall back to the flat total, never a broken reply naming no batch at all.
 		mock_resolve.return_value = {"id": "GVT-6013", "code": "GVT-6013", "name": "Nordic Oak"}
 		mock_create_inquiry.return_value = {"id": "INQ-0024"}
 		mock_stock.return_value = 45.0
@@ -324,9 +328,11 @@ class TestGetItemInfo(FrappeTestCase):
 
 		result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
 
-		self.assertIn("Batch A030 (45)", result["message"])
-		self.assertIn("Batch A031 (25)", result["message"])
-		self.assertIn("70 boxes total", result["message"])
+		self.assertIn("spread across 2 batches", result["message"])
+		self.assertIn("Batch A030 (45", result["message"])
+		self.assertIn("Batch A031 (25", result["message"])
+		self.assertIn("70", result["message"])
+		self.assertIn("in total", result["message"])
 
 	@patch("dms_erp.warehouse.utils.all_batches")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
@@ -342,7 +348,8 @@ class TestGetItemInfo(FrappeTestCase):
 
 		result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
 
-		self.assertIn("is in stock — Batch A030 (45 boxes)", result["message"])
+		self.assertIn("is in stock — Batch A030 has all 45", result["message"])
+		self.assertIn("of it", result["message"])
 
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
 	@patch("dms_erp.sales.inquiry_api._create_inquiry")
@@ -441,6 +448,42 @@ class TestGetItemInfo(FrappeTestCase):
 
 		self.assertNotIn("consider", result["message"])
 		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=1, source="WhatsApp")
+
+	@patch("dms_erp.catalog.api._suggest_similar_items")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	def test_smart_suggestion_used_when_no_alternative_is_configured_and_setting_is_on(
+		self, mock_resolve, mock_create_inquiry, mock_stock, mock_similar
+	):
+		# No altItemId at all -- the staff-curated link case above never applies here.
+		mock_resolve.return_value = {"id": "GVT-6013", "code": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-0019"}
+		mock_stock.return_value = 0.0
+		mock_similar.return_value = [{"id": "GVT-6099", "name": "Nordic Ash"}]
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 1)
+		try:
+			result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
+		finally:
+			frappe.db.set_single_value("WhatsApp Settings", "whatsapp_smart_alternatives_enabled", 0)
+
+		self.assertIn("Nordic Ash (GVT-6099)", result["message"])
+		mock_similar.assert_called_once_with(self.dealer, "GVT-6013", min_matches=2, limit=2)
+
+	@patch("dms_erp.catalog.api._suggest_similar_items")
+	@patch("dms_erp.warehouse.utils.total_stock_for_item")
+	@patch("dms_erp.sales.inquiry_api._create_inquiry")
+	@patch("dms_erp.catalog.api.resolve_item_mention")
+	def test_smart_suggestion_not_used_when_the_setting_is_off(self, mock_resolve, mock_create_inquiry, mock_stock, mock_similar):
+		# Off is the default -- today's "only ever the one staff-curated link" behavior.
+		mock_resolve.return_value = {"id": "GVT-6013", "code": "GVT-6013", "name": "Nordic Oak"}
+		mock_create_inquiry.return_value = {"id": "INQ-0020"}
+		mock_stock.return_value = 0.0
+
+		result = flow_api.get_item_info(lead={"event": "item.lookup", "phone": "919620204657", "message": "GVT-6013"})
+
+		self.assertNotIn("consider", result["message"])
+		mock_similar.assert_not_called()
 
 	@patch("dms_erp.pricing.api.get_price_for_dealer")
 	@patch("dms_erp.warehouse.utils.total_stock_for_item")
@@ -1188,3 +1231,122 @@ class TestWhatsAppQuotationBeforeOrder(FrappeTestCase):
 		again = flow_api.create_dealer_opportunity(lead=lead)
 		self.assertIn("can't be confirmed", again["message"])
 		self.assertEqual(frappe.db.count("Sales Order", {"po_no": "PO-ONCE"}), 1)
+
+
+class TestWhatsAppQuotationCreditHeadsUp(FrappeTestCase):
+	"""comms' "credit/outstanding-aware order heads-up" backlog item -- explains
+	sales.credit_limit.gate_credit_limit's own projected-value check earlier, in
+	the quotation message itself, before the dealer reaches the PO-number step.
+	Never a second/different gating decision -- _accept_whatsapp_quotation's own
+	real gate_credit_limit tests live in test_order_over_credit_limit_is_queued_
+	not_placed above; these only verify the preview."""
+
+	PHONE = "919620204790"
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		from dms_erp.catalog import dealer_catalog_api
+		from dms_erp.catalog.setup import setup_catalog
+		from dms_erp.pricing import api as pricing_api
+		from dms_erp.pricing.setup import setup_pricing
+		from dms_erp.warehouse.test_fixtures import make_item, make_supplier
+
+		ensure_company()
+		setup_catalog()
+		setup_pricing()
+		supplier = make_supplier("WA Credit Heads-Up Test Supplier")
+		cls.dealer = make_dealer("WA Credit Heads-Up Test Dealer")
+		make_dealer_addresses(cls.dealer)
+		frappe.db.set_value("Customer", cls.dealer, "custom_phone", cls.PHONE[2:])
+
+		cls.item = make_item("WAQ-CREDIT-PRICED", "Vitrified")
+		dealer_catalog_api.set_product_visibility(cls.dealer, cls.item, True)
+		pricing_api.ensure_price_record(cls.item, supplier, 300, 20, "2026-08-01")
+		pricing_api.approve_price(item=cls.item, final_price=360, reason="Launch")  # 220 x 360 = 79,200
+
+	def tearDown(self):
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 0)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 0)
+		doc = frappe.get_doc("Customer", self.dealer)
+		doc.credit_limits = []
+		doc.save(ignore_permissions=True)
+		frappe.db.delete("Sales Order", {"customer": self.dealer})
+
+	def _lead(self, qty="220", **extra):
+		variables = {"order_item_code": self.item, "order_qty_band": qty, "order_note": "No note", **extra}
+		return {"event": "quotation.create", "phone": self.PHONE, "message": "No note", "variables": variables}
+
+	def _set_credit_limit(self, limit):
+		doc = frappe.get_doc("Customer", self.dealer)
+		doc.append("credit_limits", {"company": default_company(), "credit_limit": limit})
+		doc.save(ignore_permissions=True)
+
+	def test_no_heads_up_when_the_setting_is_off(self):
+		# Off is the default -- the gate itself is unaffected either way, but no
+		# extra copy appears in the quotation message.
+		self._set_credit_limit(10000)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertNotIn("Heads up", result["message"])
+
+	def test_heads_up_when_the_order_would_cross_the_limit(self):
+		self._set_credit_limit(10000)  # 220 x 360 = 79,200, well over this
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertIn("Heads up", result["message"])
+		self.assertIn("₹79,200", result["message"])
+		self.assertIn("₹10,000", result["message"])
+
+	def test_no_heads_up_when_comfortably_under_the_limit(self):
+		self._set_credit_limit(1000000)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertNotIn("Heads up", result["message"])
+
+	def test_no_heads_up_when_no_limit_is_configured_at_all(self):
+		# Same "never gated" rule gate_credit_limit itself follows -- an untagged
+		# dealer behaves exactly as it always has.
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		result = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+
+		self.assertNotIn("Heads up", result["message"])
+
+	@patch("dms_erp.sales.dealer_portal_api._outstanding_for")
+	def test_outstanding_dues_only_shown_with_its_own_toggle_on(self, mock_outstanding):
+		self._set_credit_limit(10000)
+		mock_outstanding.return_value = 5000.0
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		without_dues = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+		self.assertIn("Heads up", without_dues["message"])
+		self.assertNotIn("outstanding dues", without_dues["message"])
+
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_show_outstanding_dues", 1)
+		with_dues = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+		self.assertIn("₹5,000", with_dues["message"])
+		self.assertIn("outstanding dues", with_dues["message"])
+
+	def test_never_changes_the_real_gate_at_confirmation(self):
+		# The heads-up is a preview, never a second decision -- confirming the
+		# same quotation still queues for approval via the real gate, exactly as
+		# it would with the toggle off (test_order_over_credit_limit_is_queued_
+		# not_placed above covers that path directly; this just confirms the
+		# heads-up doesn't short-circuit or duplicate it).
+		self._set_credit_limit(10000)
+		frappe.db.set_single_value("WhatsApp Settings", "whatsapp_credit_heads_up_enabled", 1)
+
+		quoted = flow_api.create_whatsapp_quotation(lead=self._lead(qty="220"))
+		self.assertIn("Heads up", quoted["message"])
+
+		result = flow_api.create_dealer_opportunity(
+			lead=self._lead(qty="220", message="PO-HEADSUP", po_number="PO-HEADSUP", quotation_id=quoted["quotation_id"])
+		)
+		self.assertIn("needs a quick review", result["message"])
+		self.assertFalse(frappe.db.exists("Sales Order", {"po_no": "PO-HEADSUP"}))

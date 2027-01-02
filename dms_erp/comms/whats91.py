@@ -281,7 +281,16 @@ def receive_webhook(event: str | None = None, data: dict | None = None, **kwargs
 
 		if event == "message.inbound.text":
 			phone = data.get("from")
-			text = data.get("text")
+			# whats91's own published docs show `data.text` as a plain string
+			# (https://developers.whats91.com/webhooks/samples), but whats91
+			# support itself confirmed a real delivery on this account actually
+			# nests it as `data.text.body` (their own WhatsApp message id,
+			# too, landed at `data.id`, not the documented `data.messageId`) --
+			# closer to Meta Cloud API's own raw webhook shape than whats91's
+			# documented normalized one. Accepting either shape rather than
+			# trusting the docs over a confirmed real payload.
+			raw_text = data.get("text")
+			text = raw_text.get("body") if isinstance(raw_text, dict) else raw_text
 			if not phone or not text:
 				frappe.throw("Malformed message.inbound.text payload -- missing 'from' or 'text'.", frappe.ValidationError)
 

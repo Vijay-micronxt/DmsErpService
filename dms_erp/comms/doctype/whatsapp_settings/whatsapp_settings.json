@@ -6,6 +6,14 @@
  "field_order": [
   "whatsapp_auto_reply_send_enabled",
   "whatsapp_price_reply_enabled",
+  "whatsapp_smart_alternatives_enabled",
+  "whatsapp_smart_alt_min_matches",
+  "whatsapp_credit_heads_up_enabled",
+  "whatsapp_credit_heads_up_show_outstanding_dues",
+  "whatsapp_category_inquiry_enabled",
+  "whatsapp_reorder_nudge_enabled",
+  "whatsapp_lead_time_routing_enabled",
+  "whatsapp_discount_policy_explanation_enabled",
   "status_section",
   "status_html"
  ],
@@ -23,6 +31,64 @@
    "fieldtype": "Check",
    "label": "Include a Real Price in the Price Auto-Reply",
    "description": "Off by default: Pacific's own WhatsApp bot (the numbered-menu one) deliberately never shows a price over WhatsApp (price depends on order/delivery details that only exist once a quotation is prepared) -- this keeps that same policy for the availability/price auto-reply above. Ticking it is a deliberate, per-site departure from that policy: a price question that resolves to an in-stock item gets the dealer's own real rate instead of just an acknowledgement."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_smart_alternatives_enabled",
+   "fieldtype": "Check",
+   "label": "Suggest Catalog-Matched Alternatives When None Is Configured",
+   "description": "Off by default: an out-of-stock reply only ever suggests the one staff-curated Item Alternative link today. Ticking this adds a fallback for when no such link exists at all -- other catalog items sharing enough attributes (Series, size, finish, base colour) with the out-of-stock one are ranked and offered instead, deterministic attribute matching, never an LLM guess. A staff-curated link, when one exists, always wins over this."
+  },
+  {
+   "default": "2",
+   "depends_on": "eval:doc.whatsapp_smart_alternatives_enabled",
+   "fieldname": "whatsapp_smart_alt_min_matches",
+   "fieldtype": "Int",
+   "label": "Minimum Matching Attributes for a Smart Alternative Suggestion",
+   "description": "Out of Series/size/finish/base colour (4 total), how many a catalog item must share with the out-of-stock one before it's confident enough to suggest. Lower is looser (more suggestions, weaker matches); raise it on a catalog with thinner attribute tagging to avoid a suggestion that only superficially resembles the original."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_credit_heads_up_enabled",
+   "fieldtype": "Check",
+   "label": "Warn Before a WhatsApp Order Would Need Credit Approval",
+   "description": "Off by default. The credit-limit check itself (whether an order needs Management approval) always runs the same way regardless of this setting -- this only adds an earlier, friendlier heads-up in the quotation message itself, before the dealer gives a PO number, instead of only finding out after. Never shown at all for a dealer with no credit limit configured, or comfortably under it."
+  },
+  {
+   "default": "0",
+   "depends_on": "eval:doc.whatsapp_credit_heads_up_enabled",
+   "fieldname": "whatsapp_credit_heads_up_show_outstanding_dues",
+   "fieldtype": "Check",
+   "label": "Also Mention Outstanding Dues in the Heads-Up",
+   "description": "A separate, more sensitive disclosure than the credit-limit math above -- a dealer's real outstanding ledger balance, volunteered unprompted in the same message. Off by default even when the heads-up itself is on."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_category_inquiry_enabled",
+   "fieldtype": "Check",
+   "label": "Ask a Clarifying Question on a Vague Product Need",
+   "description": "Off by default. A message with no specific item/code/model named at all, just a general category, room or style need (e.g. \"tiles for my bathroom\"), is left unanswered today, same as any other unresolved message. Ticking this sends a clarifying question instead (category/size/finish), and if the dealer answers with any of those, replies with a short, real, in-stock matching list from their own catalog -- never a price, never a guess at what they meant."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_reorder_nudge_enabled",
+   "fieldtype": "Check",
+   "label": "Nudge a Dealer When They're Due to Reorder",
+   "description": "Off by default. When on, a reply to the dealer's own inbound message may carry one extra line naming the single item their own order history says they're most overdue to reorder, with an invitation to place the usual order -- never a cold, dealer-uninitiated message (always rides along inside the 24-hour session their own message opened), and never more than once every few days per dealer. Needs at least 2 real past orders of an item, at roughly the same spacing, before any pattern is claimed at all."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_lead_time_routing_enabled",
+   "fieldtype": "Check",
+   "label": "Route Straight to an Alternative When an Item Has a Known Wait",
+   "description": "Off by default. An out-of-stock reply always shows the item's own lead time when one is on record, regardless of this setting. Ticking this goes further: when that lead time is set AND a real in-stock alternative exists (staff-curated link, or a smart match if that's also enabled), the alternative is named immediately in the same reply instead of first asking \"would you like us to check alternatives\" and waiting for a yes."
+  },
+  {
+   "default": "0",
+   "fieldname": "whatsapp_discount_policy_explanation_enabled",
+   "fieldtype": "Check",
+   "label": "Explain the Discount Policy When a Dealer Asks for a Better Rate",
+   "description": "Off by default. A dealer asking for a discount/better rate over WhatsApp gets no reply about it today, same as any other unrecognized message. Ticking this replies with the real, existing flat policy -- their own price list/tier rate, and that any discount beyond it needs a quick review by our team -- never a discounted number stated or implied by the bot itself, and never a change to the real approval rule (DMS Sales Settings -> discount_approval_threshold_pct), which still applies exactly as before."
   },
   {
    "fieldname": "status_section",
