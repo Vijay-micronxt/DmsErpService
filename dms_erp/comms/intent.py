@@ -80,12 +80,24 @@ import requests
 
 _REQUEST_TIMEOUT_SECONDS = 15
 
-VALID_INTENTS = {"availability_check", "price_check", "category_inquiry", "discount_request", "other"}
+VALID_INTENTS = {
+	"availability_check",
+	"price_check",
+	"category_inquiry",
+	"discount_request",
+	"order_request",
+	"quotation_request",
+	"order_status",
+	"quotation_status",
+	"inquiry_status",
+	"other",
+}
 
 _SYSTEM_PROMPT = (
 	"You classify a single inbound WhatsApp message from a tile dealer to a distributor. "
 	"Reply with ONLY a JSON object, no other text, matching exactly this shape: "
 	'{"intent": "availability_check" | "price_check" | "category_inquiry" | "discount_request" | '
+	'"order_request" | "quotation_request" | "order_status" | "quotation_status" | "inquiry_status" | '
 	'"other", "item_mention": string or null}. '
 	'"availability_check" is any question about whether/how much stock is available, in any '
 	'language or transliteration (e.g. Hindi/Hinglish like "stock hai kya", "available h", '
@@ -94,6 +106,16 @@ _SYSTEM_PROMPT = (
 	'Diamond Sky 600x1200 GVT", "GVT-6013"): a dealer messaging a distributor with nothing but a '
 	'product name is implicitly asking whether it is available, not making idle conversation -- '
 	'going silent on a named product is worse than assuming they meant to ask about it. '
+	'"order_request" is the dealer wanting to buy / book / go ahead with an order, in ANY wording -- '
+	'"place order", "proceed", "go ahead", "book it", "confirm", "send it", "I will take it", "order karo", '
+	'"bhej do" -- not a question about an order that already exists (where is it, its status, cancelling it). '
+	'"quotation_request" is asking for a quotation / quote / estimate / proforma to be made or sent, in any '
+	'wording ("send me a quote", "estimate bhejo"), not asking where an earlier one is. For both, '
+	'item_mention is the item named, if any, otherwise null. '
+	'"order_status" / "quotation_status" / "inquiry_status" is the dealer asking where an order, quotation or '
+	'inquiry they ALREADY made is, when it will come, or what happened to it, in any wording, language or '
+	'spelling ("when will I receive my quotaion?", "mera order kab aayega", "any update on my enquiry"); also a '
+	'request to list them. It is not a request to make a new one. item_mention is null for these. '
 	'"price_check" is asking WHAT the price/rate is. "discount_request" is different: asking for a '
 	"BETTER price than whatever they'd normally get -- a discount, a lower rate, negotiating, "
 	'"best price", "final price", "kuch kam karo", "discount milega kya", "thoda rate kam karo" -- '
@@ -293,3 +315,33 @@ def classify_affirmation(text: str) -> str | None:
 		return None
 	raw_text = _call_llm(text, _AFFIRMATION_SYSTEM_PROMPT)
 	return _parse_affirmation_response(raw_text) if raw_text is not None else None
+
+
+_INVITE_REPLY_SYSTEM_PROMPT = (
+	"A tile distributor just sent a dealer a WhatsApp message, and the dealer has replied. You are given both, as "
+	'"Our message: ..." and "Dealer reply: ...". Reply with ONLY a JSON object, no other text, exactly this shape: '
+	'{"answer": "order" | "quotation" | "no" | "unclear"}. '
+	'"order" -- the dealer wants to go ahead and buy / place the order, in ANY wording or language ("order this", '
+	'"book it", "send it", "I\'ll take it", "proceed", "place", "haan kar do", "bhej do"). If our message showed a '
+	"quotation and offered to place the order against it, any agreement is \"order\". "
+	'"quotation" -- the dealer wants a quotation / quote / price document made or sent. If our message only offered '
+	'a quotation, any agreement ("yes", "ok", "go ahead") is "quotation". '
+	'"no" -- they decline or want to stop, in any wording. '
+	'"unclear" -- anything else: a new question, another item, a complaint, chat. When in doubt use "unclear" '
+	"rather than guessing. Only ever return the JSON object, nothing else."
+)
+
+
+def classify_invite_reply(text: str, our_message: str) -> str | None:
+	"""What a dealer's reply means, read against the message of ours it answers: "order", "quotation" or "no"
+	(None for unclear, and for every "can't trust this" case, as with the other classifiers). It replaces a list
+	of accepted words: a dealer answering "Reply *quotation*..." can say "order this", "bhej do" or something
+	nobody thought of, and the meaning comes from our own message plus theirs."""
+	if not text or not text.strip() or not our_message:
+		return None
+	raw_text = _call_llm(f"Our message: {our_message}\nDealer reply: {text}", _INVITE_REPLY_SYSTEM_PROMPT)
+	try:
+		answer = json.loads((raw_text or "").strip()).get("answer")
+	except (ValueError, AttributeError):
+		return None
+	return answer if answer in ("order", "quotation", "no") else None

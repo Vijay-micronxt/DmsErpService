@@ -40,7 +40,7 @@ A message that names no item is read as being about the item this dealer was las
 reply is logged against the Inquiry it made, and that Inquiry's line is the item. Only two kinds of message
 use it -- a stock/price question ("show the details of this item") and a number followed by a unit word
 ("i need 50 boxes"; a bare number is never a quantity). The quantity form is answered about that quantity
-(available, or short of it), logs the Inquiry at that quantity, and offers "place order" or "quotation". Anything else ("yes") is left
+(available, or short of it), logs the Inquiry at that quantity, and offers only "quotation" -- "place order" is offered for the first time on the quotation itself (an order needs a submitted quotation and a PO number first); a fractional box is not counted (0.4 of a box reads as out of stock, never "only 0 boxes"). Anything else ("yes") is left
 alone, and with no recent item nothing is guessed. The window is a constant, not a WhatsApp Settings field: an older "50 boxes" is as likely to be
 about something else, and a quantity put on the wrong item is worse than no reply.
 
@@ -87,9 +87,9 @@ request reuses the chat's open WhatsApp inquiry (`_inquiry_for_reply`), so a quo
 
 An order asked for in the chat ("place order", "create order", "order karna hai") follows the dealer
 portal: it starts as a quotation request (`_request_quotation`, above), so Pacific gets a DRAFT quotation in
-the ERP to review and submit, and the dealer is told to reply *confirm order* once they have seen it. Once
+the ERP to review and submit, and the dealer is told to reply *place order* once they have seen it. Once
 Pacific has submitted it, "where is my quotation" shows it in full (the Flow's own `_quotation_message`), and
-*confirm order* (`_issued_quotation` finds the dealer's newest open, in-date quotation -- for the item being
+*place order* (`_issued_quotation` finds the dealer's newest open, in-date quotation -- for the item being
 discussed when there is one) asks for the PO number. The very next message, if it has a digit in it, is taken
 as the PO number and places the order through `flow_api._accept_whatsapp_quotation` -- the Flow's own PO
 step, so the credit-limit gate and the rule that nothing raw from ERPNext reaches a dealer are the same; here
@@ -306,3 +306,12 @@ Message templates are a static list (`utils.py`), same as the frontend — not a
 doctype, since nothing here needs them editable without a deploy yet.
 
 Sales/Management send messages and mark inbound ones read; everyone reads.
+
+### Asking for the count, and not looping
+
+A dealer who asks "how many are available?" is told we say available or not and do not share counts, and to give the
+number of boxes they need -- not handed the bare "How many boxes do you need?" again as if the question had not been
+asked. Separately, a stock reply is never sent more than `STOCK_REPEAT_LIMIT` (2) times in `REPEAT_WINDOW_MINUTES`
+(10): after that `_dispatch_stock_reply` sends nothing and the inbound message stays unreplied, which is what shows it
+to staff. A hand-off message was rejected: any outbound counts as "replied" and would hide the message from them.
+
