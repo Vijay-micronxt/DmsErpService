@@ -87,6 +87,9 @@ VALID_INTENTS = {
 	"discount_request",
 	"order_request",
 	"quotation_request",
+	"order_status",
+	"quotation_status",
+	"inquiry_status",
 	"other",
 }
 
@@ -94,7 +97,8 @@ _SYSTEM_PROMPT = (
 	"You classify a single inbound WhatsApp message from a tile dealer to a distributor. "
 	"Reply with ONLY a JSON object, no other text, matching exactly this shape: "
 	'{"intent": "availability_check" | "price_check" | "category_inquiry" | "discount_request" | '
-	'"order_request" | "quotation_request" | "other", "item_mention": string or null}. '
+	'"order_request" | "quotation_request" | "order_status" | "quotation_status" | "inquiry_status" | '
+	'"other", "item_mention": string or null}. '
 	'"availability_check" is any question about whether/how much stock is available, in any '
 	'language or transliteration (e.g. Hindi/Hinglish like "stock hai kya", "available h", '
 	'"milega kya") -- ALSO classify it as "availability_check" when the message is JUST an item '
@@ -108,6 +112,10 @@ _SYSTEM_PROMPT = (
 	'"quotation_request" is asking for a quotation / quote / estimate / proforma to be made or sent, in any '
 	'wording ("send me a quote", "estimate bhejo"), not asking where an earlier one is. For both, '
 	'item_mention is the item named, if any, otherwise null. '
+	'"order_status" / "quotation_status" / "inquiry_status" is the dealer asking where an order, quotation or '
+	'inquiry they ALREADY made is, when it will come, or what happened to it, in any wording, language or '
+	'spelling ("when will I receive my quotaion?", "mera order kab aayega", "any update on my enquiry"); also a '
+	'request to list them. It is not a request to make a new one. item_mention is null for these. '
 	'"price_check" is asking WHAT the price/rate is. "discount_request" is different: asking for a '
 	"BETTER price than whatever they'd normally get -- a discount, a lower rate, negotiating, "
 	'"best price", "final price", "kuch kam karo", "discount milega kya", "thoda rate kam karo" -- '

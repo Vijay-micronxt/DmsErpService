@@ -1474,7 +1474,8 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 			comms_api._send_message(self.dealer, invite, related_type="General")
 			with patch("dms_erp.comms.api._ask_or_note_request") as ask:
 				self._send(text)
-			self.assertEqual(ask.call_args.args[2], "quotation", text)
+			# A go-ahead word takes the invitation's meaning; "order this" / "book it" say it is an order.
+			self.assertEqual(ask.call_args.args[2], "order" if text in ("ok book it", "order this", "order it") else "quotation", text)
 		for text in ("no", "not now", "don't proceed", "cancel", "good morning", "thanks", "send details", "hello"):
 			comms_api._send_message(self.dealer, invite, related_type="General")
 			with patch("dms_erp.comms.api._ask_or_note_request") as ask:
@@ -1616,6 +1617,7 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		comms_api._send_stock_reply(self.dealer, REMEMBERED_ITEM, "availability_check", asks_count=True)
 		reply = comms_api.last_message(self.dealer)["text"]
 		self.assertIn("don't share stock counts", reply)
+		self.assertTrue(reply.endswith("How many boxes do you need?"))  # a bare number next is read as the answer
 		self.assertNotIn("5 boxes", reply)
 
 		# The same reply goes out at most STOCK_REPEAT_LIMIT times in a row; after that nothing more is sent.
@@ -1626,6 +1628,24 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 			if "don't share stock counts" in m
 		]
 		self.assertEqual(len(sent), comms_api.STOCK_REPEAT_LIMIT)
+
+	@patch("dms_erp.comms.api._quotation_status_text", return_value="QUOTATION-STATUS")
+	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
+	@patch("dms_erp.comms.api._whatsapp_auto_reply_send_enabled", return_value=True)
+	def test_a_status_question_the_patterns_miss_is_answered_from_the_classifiers_reading(self, _enabled, _send_text, _status):
+		with (
+			patch("dms_erp.comms.api.classify_affirmation", return_value=None),
+			patch("dms_erp.comms.api.classify_message", return_value={"intent": "quotation_status", "item_mention": None}),
+		):
+			self._send("mera wo kagaz aaya kya jo maine maanga tha")
+		self.assertEqual(comms_api.last_message(self.dealer)["text"], "QUOTATION-STATUS")
+
+	def test_misspelt_key_words_are_put_right_for_the_patterns_only(self):
+		self.assertEqual(comms_api._fix_typos("when i will receive my quotaion?"), "when i will receive my quotation?")
+		self.assertEqual(comms_api._fix_typos("qoutation staus"), "quotation status")
+		# Ordinary words and item names are left as typed.
+		for text in ("Nordic Oak 600x600", "do you have older stock", "quota", "hello there"):
+			self.assertEqual(comms_api._fix_typos(text), text)
 
 	def test_listing_quotations_shows_a_submitted_one_and_the_requests_still_with_our_team(self):
 		"""A later request still being prepared must not hide an earlier quotation Pacific has already submitted."""
@@ -2101,6 +2121,7 @@ class TestCommsWordingCoverage(FrappeTestCase):
 
 	@staticmethod
 	def _status_kind(text):
+		text = comms_api._fix_typos(text)  # as _maybe_status_reply reads it
 		if comms_api._QUOTATION_WHERE_RE.search(text):
 			return "quotation status"
 		if comms_api._INQUIRY_WHERE_RE.search(text):
@@ -2153,6 +2174,7 @@ class TestCommsWordingCoverage(FrappeTestCase):
 			"where is my order", "order status", "is my order confirmed?", "track my order", "has my order been dispatched",
 			"when will my order arrive", "has the order been received", "order kab aayega", "my order kahan hai", "delivery status",
 			"what happened to my order", "any news on my order",
+			"list my orders", "show my orders", "my orders", "check my order", "view orders", "list my ordrs",
 		):
 			with self.subTest(text=text):
 				self.assertEqual(self._status_kind(text), "order status")
@@ -2160,13 +2182,14 @@ class TestCommsWordingCoverage(FrappeTestCase):
 			"where is my quotation", "quotation status", "send me the previous quotation pdf", "quote kab milega",
 			"has the quotation been sent", "quotation update", "what happened to my quotation", "what append to quotations", "any news on the quote",
 				"list my quotations", "show my quotes", "my quotations", "check all quotations", "list my quotation",
+				"when i will receive my quotaion?", "wher is my qoutation", "quotaion status", "any news on my quotatoin",
 		):
 			with self.subTest(text=text):
 				self.assertEqual(self._status_kind(text), "quotation status")
 				self.assertFalse(comms_api._is_quotation_request(text))
 		for text in (
 			"list my inquiries", "show my enquiries", "what happened to my inquiries", "inquiry status", "my enquiry",
-			"check my inquiry", "any update on my enquiries", "pending inquiries", "inquiries kahan hai",
+			"check my inquiry", "any update on my enquiries", "pending inquiries", "inquiries kahan hai", "my inqury status", "show my enqiries",
 		):
 			with self.subTest(text=text):
 				self.assertEqual(self._status_kind(text), "inquiry status")
