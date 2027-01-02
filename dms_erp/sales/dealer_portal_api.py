@@ -1050,21 +1050,30 @@ def request_quotation(enquiry: str) -> dict:
 	quoted, converted, rejected or closed) rather than throwing -- the portal only shows this
 	button while still waiting, so a flag-nothing call here means the dealer's own screen was
 	stale, not a real error worth surfacing."""
-	dealer = _current_dealer()
+	# `first` is for _request_quotation's other caller; the portal's response is what it always was.
+	return {"flagged": _request_quotation(_current_dealer(), enquiry)["flagged"]}
+
+
+def _request_quotation(dealer: str, enquiry: str) -> dict:
+	"""Unguarded core of request_quotation, so a quotation asked for over WhatsApp is recorded by exactly the
+	same steps as one asked for on the portal (the flag, and the draft quotation and notice for Accounts)
+	rather than a second copy of them. `dealer` is whoever the caller has already identified: the portal's
+	own session, or the WhatsApp number's dealer. Returns {"flagged": 0|1, "first": bool} -- `first` is false
+	when the dealer had already asked, so a caller can say so."""
 	doc = frappe.get_doc("Inquiry", enquiry)
 	if doc.dealer != dealer:
 		frappe.throw(_("Enquiry {0} does not belong to you.").format(enquiry), frappe.PermissionError)
 
 	terminal = {"Converted to Order", "Rejected", "Closed"}
 	if doc.linked_quotation or doc.status in terminal:
-		return {"flagged": 0}
+		return {"flagged": 0, "first": False}
 	first_request = not doc.dealer_requested_quote
 	doc.dealer_requested_quote = 1
 	doc.dealer_requested_quote_at = now_datetime()
 	doc.save(ignore_permissions=True)
 	if first_request:
 		_run_as_system(lambda: quote_requests.handle(doc.name))
-	return {"flagged": 1}
+	return {"flagged": 1, "first": first_request}
 
 
 @frappe.whitelist(methods=["GET"])
