@@ -40,9 +40,8 @@ A message that names no item is read as being about the item this dealer was las
 reply is logged against the Inquiry it made, and that Inquiry's line is the item. Only two kinds of message
 use it -- a stock/price question ("show the details of this item") and a number followed by a unit word
 ("i need 50 boxes"; a bare number is never a quantity). The quantity form is answered about that quantity
-(available, or short of it), logs the Inquiry at that quantity, and points to *Menu* because free text
-cannot take an order. Anything else ("yes", "confirm order") is left alone, and with no recent item nothing
-is guessed. The window is a constant, not a WhatsApp Settings field: an older "50 boxes" is as likely to be
+(available, or short of it), logs the Inquiry at that quantity, and offers "place order" or "quotation". Anything else ("yes") is left
+alone, and with no recent item nothing is guessed. The window is a constant, not a WhatsApp Settings field: an older "50 boxes" is as likely to be
 about something else, and a quantity put on the wrong item is worse than no reply.
 
 Two more messages that used to get silence are answered. A request for an item's details (the wording
@@ -56,9 +55,12 @@ straight after a reply of ours that invited an order, at most four words, read b
 
 A stock reply is logged against the dealer's still-open WhatsApp inquiry for that item from the last
 `INQUIRY_REUSE_MINUTES` (60), not a new one each time (`_inquiry_for_reply`): one conversation used to leave
-five inquiries (and five Opportunities) for one question. A bigger quantity said later raises that inquiry's
-quantity and re-works its availability status, since reorder planning reads it as missed demand; it is
-never lowered. Only a single-line inquiry this channel made is touched. The reply for an item in stock now
+five inquiries (and five Opportunities) for one question. The same question again, or one that names no
+quantity, is the same inquiry; the first quantity the dealer gives fills in the placeholder of 1 that "is it
+there?" left (and re-works its availability status, which reorder planning reads as missed demand); a
+different quantity is a different request and gets its own inquiry, so an earlier one is never overwritten. An
+inquiry a quotation was asked for is never changed: its draft quotation was made from it. Only a single-line
+inquiry this channel made is touched. The reply for an item in stock now
 says "is available": "back in stock" claimed a restock that had not happened (the staff-sent
 "Item available" template, which really is one, keeps it).
 
@@ -71,7 +73,10 @@ named ("only 30 boxes are available -- short of the 50 you asked for"). The Flow
 "Where is my order" and "where is my quotation" (and the same in other words) are answered from the dealer's
 own records (`_maybe_status_reply`): the latest three orders with their stage -- the one vocabulary this app
 uses for order and delivery -- and, for a quotation, the newer of one still being prepared for them and the
-latest issued one. A draft (staff work in progress) is never shown.
+latest issued one. A draft (staff work in progress) is never shown. "List my inquiries" / "what happened to
+my enquiries" (`_inquiry_status_text`) lists the latest five with a plain stage each -- open (and whether it can be
+supplied), quotation requested, quotation ready, ordered, closed; asking to make an enquiry is not asking about
+one, and gets no list.
 
 A quotation is asked for in the chat the way the dealer portal asks for one: `sales.dealer_portal_api.
 _request_quotation`, the unguarded core split out of the portal's `request_quotation` so both record it by the
@@ -79,6 +84,18 @@ same steps (the inquiry is flagged, Accounts get a draft quotation and a notice)
 -- the item ("Which item would you like a quotation for?"), then the quantity ("For the quotation, how many
 boxes of X do you need?") -- each question is read back off our own last message, so no state is stored. The
 request reuses the chat's open WhatsApp inquiry (`_inquiry_for_reply`), so a quotation never adds a second one.
+
+An order asked for in the chat ("place order", "create order", "order karna hai") follows the dealer
+portal: it starts as a quotation request (`_request_quotation`, above), so Pacific gets a DRAFT quotation in
+the ERP to review and submit, and the dealer is told to reply *confirm order* once they have seen it. Once
+Pacific has submitted it, "where is my quotation" shows it in full (the Flow's own `_quotation_message`), and
+*confirm order* (`_issued_quotation` finds the dealer's newest open, in-date quotation -- for the item being
+discussed when there is one) asks for the PO number. The very next message, if it has a digit in it, is taken
+as the PO number and places the order through `flow_api._accept_whatsapp_quotation` -- the Flow's own PO
+step, so the credit-limit gate and the rule that nothing raw from ERPNext reaches a dealer are the same; here
+its reply is also really sent (the Flow leaves that to whats91). "cancel" or anything without a digit creates
+nothing. Nothing these replies say sends the dealer to the Flow's Menu, which is the Flow's own business and
+may not be running.
 
 Item resolution tries `catalog.api.resolve_item_mention` first (the dealer's
 own private code), then falls back to `resolve_item_by_name`'s `"matched"`

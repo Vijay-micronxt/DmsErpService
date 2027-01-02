@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
@@ -1218,6 +1219,10 @@ class TestCommsRememberedItem(FrappeTestCase):
 		frappe.conf.pop("dms_erp_whatsapp_webhook_secret", None)
 		super().tearDownClass()
 
+	def setUp(self):
+		# Each test starts a fresh chat: what we last asked a dealer is read back off the thread.
+		frappe.db.delete("WhatsApp Message", {"dealer": self.dealer})
+
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
@@ -1253,7 +1258,8 @@ class TestCommsRememberedItem(FrappeTestCase):
 		self.assertIn("Nordic Oak", reply)
 		self.assertIn("50 boxes are available", reply)
 		self.assertNotIn("170", reply)
-		self.assertIn("Menu", reply)
+		self.assertIn("place order", reply)
+		self.assertNotIn("Menu", reply)
 
 	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
@@ -1308,7 +1314,7 @@ class TestCommsRememberedItem(FrappeTestCase):
 	def test_a_message_that_is_neither_a_stock_question_nor_a_quantity_is_left_alone(
 		self, _classify, _remembered, mock_create_inquiry, _affirm
 	):
-		self._send("i am confirm with order")
+		self._send("thanks bhai")
 		self._send("50")
 
 		mock_create_inquiry.assert_not_called()
@@ -1332,11 +1338,25 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		frappe.conf.pop("dms_erp_whatsapp_webhook_secret", None)
 		super().tearDownClass()
 
+	def setUp(self):
+		# Each test starts a fresh chat: what we last asked a dealer is read back off the thread.
+		frappe.db.delete("WhatsApp Message", {"dealer": self.dealer})
+
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
 	def _send(self, text):
 		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text=text)
+
+	def test_the_item_code_is_not_repeated_when_it_is_the_name_and_the_series_is_never_shown(self):
+		same = {**DETAILED_ITEM, "name": "Tropicana White 600x600", "code": "Tropicana White 600x600", "series": "600X600 Double Charged"}
+
+		text = comms_api._item_details_text(same, 10)
+
+		self.assertEqual(text.splitlines()[0], "Tropicana White 600x600")
+		self.assertNotIn("(Tropicana", text)
+		self.assertNotIn("Series", text)
+		self.assertNotIn("Double Charged", text)
 
 	def test_a_request_for_details_is_recognised(self):
 		self.assertTrue(comms_api._wants_details("show the detail of this item"))
@@ -1365,6 +1385,7 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=1, source="WhatsApp")
 		reply = comms_api.last_message(self.dealer)["text"]
 		self.assertIn("Nordic Oak (GVT-6013)", reply)
+		self.assertNotIn("Series", reply)
 		self.assertIn("Size: 600x600", reply)
 		self.assertIn("Finish: Matt", reply)
 		self.assertIn("4 pcs per box", reply)
@@ -1372,7 +1393,8 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		self.assertIn("Available.", reply)
 		self.assertNotIn("Batch", reply)
 		self.assertNotIn("170", reply)
-		self.assertIn("Menu", reply)
+		self.assertIn("place order", reply)
+		self.assertNotIn("Menu", reply)
 		# Never a price, and not the one-line stock reply.
 		self.assertNotIn("₹", reply)
 		self.assertNotIn("Good news", reply)
@@ -1392,15 +1414,16 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		self.assertIn("Size: 600x600", reply)
 		self.assertIn("Currently out of stock. Expected lead time: 7 days.", reply)
 
+	@patch("dms_erp.comms.api._remembered_item", return_value=None)
 	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
 	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None})
-	def test_confirming_an_order_is_told_how_to_place_it(self, _classify, _send_text, _affirm):
+	def test_confirming_an_order_is_taken_here_not_sent_to_the_menu(self, _classify, _send_text, _affirm, _remembered):
 		self._send("i am confirm with order")
 
 		reply = comms_api.last_message(self.dealer)["text"]
-		self.assertIn("Place Order", reply)
-		self.assertIn("Menu", reply)
+		self.assertIn("Which item would you like to order?", reply)
+		self.assertNotIn("Menu", reply)
 
 	@patch("dms_erp.comms.api._order_status_text", return_value="ORDER-STATUS")
 	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
@@ -1413,12 +1436,13 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		self.assertEqual(reply, "ORDER-STATUS")
 		self.assertNotIn("Place Order", reply)
 
+	@patch("dms_erp.comms.api._remembered_item", return_value=None)
 	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None})
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
-	def test_a_plain_yes_after_our_stock_reply_is_told_how_to_place_the_order(self, _send_text, _classify):
+	def test_a_plain_yes_after_our_invite_to_order_starts_the_order_request(self, _send_text, _classify, _remembered):
 		comms_api._send_message(
 			self.dealer,
-			"Good news — Nordic Oak is back in stock (40 boxes available). Let us know if you'd like to confirm the order.",
+			"Nordic Oak: 50 boxes are available. Reply *place order* to order them, or *quotation* for a quotation.",
 			related_type="Inquiry",
 			related_reference="INQ-NOPE",
 		)
@@ -1426,7 +1450,7 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 			self._send("haan kar do")
 
 		asked.assert_called_once()
-		self.assertIn("Place Order", comms_api.last_message(self.dealer)["text"])
+		self.assertIn("Which item would you like to order?", comms_api.last_message(self.dealer)["text"])
 
 	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None})
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
@@ -1448,26 +1472,22 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
 	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None})
-	def test_a_create_order_request_is_told_how_to_place_it_and_a_quotation_request_is_asked_for_its_item(
-		self, _classify, _send_text, _affirm, _remembered
-	):
-		for text in ("create order", "please create an order", "i want to place an order"):
+	def test_an_order_or_quotation_request_with_no_item_asks_for_the_item(self, _classify, _send_text, _affirm, _remembered):
+		for text in ("create order", "please create an order", "i want to place an order", "order karna hai"):
 			self._send(text)
-			reply = comms_api.last_message(self.dealer)["text"]
-			self.assertIn("Place Order", reply, text)
-			self.assertIn("Menu", reply, text)
-		# A quotation is not pointed at the Menu: it is taken here, starting with which item.
+			self.assertIn("Which item would you like to order?", comms_api.last_message(self.dealer)["text"], text)
 		for text in ("i need quotation", "can you send me a quotation?"):
 			self._send(text)
 			self.assertIn("Which item would you like a quotation for?", comms_api.last_message(self.dealer)["text"], text)
 
 	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
+	@patch("dms_erp.comms.api._inquiry_status_text", return_value="INQUIRY-STATUS")
 	@patch("dms_erp.comms.api._quotation_status_text", return_value="QUOTATION-STATUS")
 	@patch("dms_erp.comms.api._order_status_text", return_value="ORDER-STATUS")
 	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None})
-	def test_where_is_my_order_and_where_is_my_quotation_are_answered_from_the_dealers_records(
-		self, _classify, _order, _quotation, _send_text, _affirm
+	def test_where_is_my_order_quotation_and_inquiry_are_answered_from_the_dealers_records(
+		self, _classify, _order, _quotation, _inquiry, _send_text, _affirm
 	):
 		for text in ("where is my order", "order status please", "is my order confirmed?", "order kab aayega", "track my order"):
 			self._send(text)
@@ -1475,6 +1495,9 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		for text in ("where is my quotation", "quotation status", "send me the previous quotation pdf", "quote kab milega"):
 			self._send(text)
 			self.assertEqual(comms_api.last_message(self.dealer)["text"], "QUOTATION-STATUS", text)
+		for text in ("list my inquiries", "what happened to my inquiries", "inquiry status", "my enquiries"):
+			self._send(text)
+			self.assertEqual(comms_api.last_message(self.dealer)["text"], "INQUIRY-STATUS", text)
 
 	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None})
 	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
@@ -1607,6 +1630,185 @@ class TestCommsDetailsAndConfirmOrder(FrappeTestCase):
 		request.assert_called_once_with(self.dealer, "INQ-Q")
 		self.assertIn("50 boxes of Nordic Oak", comms_api.last_message(self.dealer)["text"])
 
+	@patch(
+		"dms_erp.comms.api.classify_message",
+		# As the live classifier read them: the typo is nothing, the clean number "10" an item named "10".
+		side_effect=lambda text: {"intent": "availability_check", "item_mention": "10"}
+		if text == "10"
+		else {"intent": "other", "item_mention": None},
+	)
+	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
+	@patch("dms_erp.warehouse.utils.available_to_promise", return_value=170.0)
+	@patch("dms_erp.sales.inquiry_api._create_inquiry", return_value={"id": "INQ-TEST"})
+	@patch("dms_erp.comms.api._remembered_item", return_value=REMEMBERED_ITEM)
+	def test_a_number_is_the_answer_even_after_a_message_we_could_not_read_and_is_never_looked_up_as_an_item(
+		self, _remembered, mock_create_inquiry, _available, _send_text, _classify
+	):
+		# As seen live: our question, then a typo ("1o") that got no reply, then "10".
+		comms_api._send_message(
+			self.dealer, "Nordic Oak is available. How many boxes do you need?", related_type="Inquiry", related_reference="INQ-NOPE"
+		)
+		comms_api.webhook_inbound_message(secret=TEST_WEBHOOK_SECRET, dealer=self.dealer, text="1o")
+
+		self._send("10")
+
+		mock_create_inquiry.assert_called_once_with(dealer=self.dealer, item="GVT-6013", qty=10, source="WhatsApp")
+		reply = comms_api.last_message(self.dealer)["text"]
+		self.assertIn("10 boxes are available", reply)
+		self.assertNotIn("exact match", reply)
+
+	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "availability_check", "item_mention": "10"})
+	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
+	@patch("dms_erp.comms.api._remembered_item", return_value=None)
+	def test_a_bare_number_the_classifier_calls_an_item_gets_no_clarifying_question(self, _remembered, _send_text, _classify):
+		with patch("dms_erp.catalog.api.resolve_item_by_name") as by_name:
+			self._send("10")
+
+		by_name.assert_not_called()
+		self.assertEqual(comms_api.unreplied_inbound_count(self.dealer), 1)
+
+	def test_an_order_asks_the_quantity_then_raises_the_quotation_first_like_the_portal(self):
+		patches = self._quotation_flow_patches(REMEMBERED_ITEM, inquiry_qty=1)
+		with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patch(
+			"dms_erp.comms.api._issued_quotation", return_value=None
+		), patch("dms_erp.sales.dealer_portal_api._request_quotation", return_value={"flagged": 1, "first": True}) as request:
+			self._send("place order")
+			self.assertEqual(comms_api.last_message(self.dealer)["text"], "For the order, how many boxes of Nordic Oak do you need?")
+			request.assert_not_called()
+
+			self._send("50")
+
+			# A quotation request, the portal's own: the order is confirmed only after the dealer has seen it.
+			request.assert_called_once_with(self.dealer, "INQ-Q")
+			reply = comms_api.last_message(self.dealer)["text"]
+			self.assertIn("we first raise a quotation for 50 boxes of Nordic Oak", reply)
+			self.assertIn("reply *confirm order* with your PO number", reply)
+
+	def test_an_order_with_the_quantity_known_raises_the_quotation_at_once(self):
+		patches = self._quotation_flow_patches(REMEMBERED_ITEM, inquiry_qty=40)
+		with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patch(
+			"dms_erp.comms.api._issued_quotation", return_value=None
+		), patch("dms_erp.sales.dealer_portal_api._request_quotation", return_value={"flagged": 1, "first": True}) as request:
+			self._send("create order")
+
+			request.assert_called_once_with(self.dealer, "INQ-Q")
+			self.assertIn("40 boxes of Nordic Oak", comms_api.last_message(self.dealer)["text"])
+
+	@patch("dms_erp.comms.api._issued_quotation", return_value=None)
+	@patch("dms_erp.comms.api._inquiry_for_reply", return_value={"id": "INQ-Q"})
+	@patch("dms_erp.comms.api._open_whatsapp_inquiry", return_value=None)
+	@patch("dms_erp.warehouse.utils.available_to_promise", return_value=40.0)
+	@patch("dms_erp.catalog.api.resolve_item_mention", return_value=REMEMBERED_ITEM)
+	@patch("dms_erp.comms.api._remembered_item", return_value=None)
+	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
+	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
+	def test_with_no_item_an_order_asks_the_item_then_the_quantity_then_raises_the_quotation(
+		self, _send_text, _affirm, _remembered, _resolve, _available, _open, _inquiry, _issued
+	):
+		with patch("dms_erp.sales.dealer_portal_api._request_quotation", return_value={"flagged": 1, "first": True}) as request:
+			with patch("dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None}):
+				self._send("place order")
+			self.assertIn("Which item would you like to order?", comms_api.last_message(self.dealer)["text"])
+
+			with patch(
+				"dms_erp.comms.api.classify_message", return_value={"intent": "availability_check", "item_mention": "GVT 6013"}
+			):
+				self._send("GVT 6013")
+			self.assertIn("For the order, how many boxes of Nordic Oak do you need?", comms_api.last_message(self.dealer)["text"])
+
+			with patch("dms_erp.comms.api._remembered_item", return_value=REMEMBERED_ITEM), patch(
+				"dms_erp.comms.api.classify_message", return_value={"intent": "other", "item_mention": None}
+			):
+				self._send("25 boxes")
+
+			request.assert_called_once_with(self.dealer, "INQ-Q")
+			self.assertIn("25 boxes of Nordic Oak", comms_api.last_message(self.dealer)["text"])
+
+	@patch("dms_erp.comms.api._inquiry_for_reply", return_value={"id": "INQ-Q"})
+	@patch("dms_erp.comms.api._open_whatsapp_inquiry", return_value=None)
+	@patch("dms_erp.warehouse.utils.available_to_promise", return_value=40.0)
+	@patch("dms_erp.catalog.api.resolve_item_mention", return_value=REMEMBERED_ITEM)
+	@patch("dms_erp.comms.api.classify_affirmation", return_value=None)
+	@patch("dms_erp.comms.whats91.send_text_message", return_value=True)
+	@patch("dms_erp.comms.api.classify_message", return_value={"intent": "availability_check", "item_mention": "GVT 6013"})
+	def test_an_item_named_later_is_not_taken_as_the_answer_to_an_old_which_item_question(
+		self, _classify, _send_text, _affirm, _resolve, _available, _open, _inquiry
+	):
+		comms_api._send_message(self.dealer, "Which item would you like to order? Send its name or code.", related_type="General")
+		comms_api._send_message(self.dealer, "Something else we said in between.", related_type="General")
+
+		self._send("GVT 6013")
+
+		self.assertEqual(comms_api.last_message(self.dealer)["text"], "Nordic Oak is available. How many boxes do you need?")
+
+	QUOTATION = SimpleNamespace(name="SAL-QTN-2027-00009", grand_total=11800.0, items=[])
+
+	def test_an_order_is_confirmed_with_a_po_number_once_a_quotation_has_been_issued(self):
+		patches = self._quotation_flow_patches(REMEMBERED_ITEM, inquiry_qty=40)
+		placed = "Order SAL-ORD-2027-00001 has been placed against your PO PO-4521 from quotation SAL-QTN-2027-00009."
+		with patches[0], patches[1], patches[2], patches[3], patches[5], patch(
+			"dms_erp.comms.api._issued_quotation", return_value=self.QUOTATION
+		), patch("dms_erp.comms.flow_api._accept_whatsapp_quotation", return_value={"message": placed}) as accept, patch(
+			"dms_erp.comms.api._whatsapp_auto_reply_send_enabled", return_value=True
+		), patch("dms_erp.comms.whats91.send_text_message", return_value=True) as send:
+			self._send("confirm order")
+			self.assertEqual(
+				comms_api.last_message(self.dealer)["text"],
+				"To confirm quotation SAL-QTN-2027-00009 (total ₹11,800), please send your PO number.",
+			)
+			accept.assert_not_called()
+
+			self._send("PO-4521")
+
+			# The Flow's own step places it (credit gate and safe messages included); here its reply is sent for real.
+			accept.assert_called_once_with(self.dealer, "SAL-QTN-2027-00009", "PO-4521")
+			send.assert_called_with("9900011125", placed)
+
+	def test_declining_or_a_reply_that_is_not_a_po_number_never_places_an_order(self):
+		patches = self._quotation_flow_patches(REMEMBERED_ITEM, inquiry_qty=40)
+		with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patch(
+			"dms_erp.comms.api._issued_quotation", return_value=self.QUOTATION
+		), patch("dms_erp.comms.flow_api._accept_whatsapp_quotation") as accept:
+			self._send("place order")
+			self._send("cancel")
+			self.assertIn("No problem", comms_api.last_message(self.dealer)["text"])
+
+			self._send("place order")
+			self._send("let me think about it")  # no digit: not a PO number
+
+			accept.assert_not_called()
+
+	def test_a_yes_after_the_quotation_is_shown_asks_for_the_po_number(self):
+		patches = self._quotation_flow_patches(REMEMBERED_ITEM, inquiry_qty=40)
+		comms_api._send_message(
+			self.dealer,
+			"📄 Quotation SAL-QTN-2027-00009\nTotal: ₹11,800\nReply *confirm order* to place the order against this quotation.",
+			related_type="General",
+		)
+		with patches[0], patches[1], patches[2], patches[4], patches[5], patch(
+			"dms_erp.comms.api._issued_quotation", return_value=self.QUOTATION
+		), patch("dms_erp.comms.api.classify_affirmation", return_value="yes"):
+			self._send("haan")
+
+		self.assertIn("please send your PO number", comms_api.last_message(self.dealer)["text"])
+
+	def test_an_item_named_by_its_own_code_is_not_written_twice_in_the_quotation(self):
+		quotation = SimpleNamespace(items=[SimpleNamespace(item_name="ARIDO-3056", item_code="ARIDO-3056")])
+		with patch(
+			"dms_erp.comms.flow_api._quotation_message", return_value="• ARIDO-3056 (ARIDO-3056) — 10 Box × ₹500 = ₹5,000"
+		):
+			text = comms_api._quotation_ready_text(quotation)
+
+		self.assertIn("• ARIDO-3056 — 10 Box", text)
+		self.assertNotIn("(ARIDO-3056)", text)
+
+	def test_an_issued_quotation_is_shown_with_how_to_confirm_it(self):
+		with patch("dms_erp.comms.flow_api._quotation_message", return_value="📄 Quotation SAL-QTN-2027-00009\nTotal: ₹11,800"):
+			text = comms_api._quotation_ready_text(self.QUOTATION)
+
+		self.assertIn("Total: ₹11,800", text)
+		self.assertTrue(text.endswith("Reply *confirm order* to place the order against this quotation."))
+
 
 class TestCommsInquiryReuse(FrappeTestCase):
 	"""One conversation about one item is one inquiry: a repeat question, or a quantity said after it,
@@ -1630,6 +1832,15 @@ class TestCommsInquiryReuse(FrappeTestCase):
 		frappe.conf.pop("dms_erp_whatsapp_webhook_secret", None)
 		super().tearDownClass()
 
+	def setUp(self):
+		# Each test starts a fresh chat: what we last asked a dealer is read back off the thread, and an inquiry
+		# an earlier test left is put outside the reuse window so it cannot be picked up.
+		frappe.db.delete("WhatsApp Message", {"dealer": self.dealer})
+		frappe.db.sql(
+			"update `tabInquiry` set creation = %s where dealer = %s",
+			(add_to_date(now_datetime(), hours=-5), self.dealer),
+		)
+
 	def tearDown(self):
 		frappe.set_user("Administrator")
 
@@ -1637,22 +1848,42 @@ class TestCommsInquiryReuse(FrappeTestCase):
 		return frappe.db.count("Inquiry Item", {"item": item, "parent": ["in", frappe.get_all("Inquiry", {"dealer": self.dealer}, pluck="name")]})
 
 	def test_a_repeat_question_reuses_the_open_inquiry(self):
-		first = comms_api._inquiry_for_reply(self.dealer, self.item, 1)
-		second = comms_api._inquiry_for_reply(self.dealer, self.item, 1)
+		first = comms_api._inquiry_for_reply(self.dealer, self.item, None)
+		second = comms_api._inquiry_for_reply(self.dealer, self.item, None)
 
 		self.assertEqual(first["id"], second["id"])
 		self.assertEqual(self._count(self.item), 1)
 
-	def test_a_bigger_quantity_raises_the_inquiry_but_a_smaller_one_never_lowers_it(self):
-		first = comms_api._inquiry_for_reply(self.dealer, self.item, 1)
-		again = comms_api._inquiry_for_reply(self.dealer, self.item, 50)
+	def test_the_first_quantity_fills_the_placeholder_and_a_different_one_is_a_new_inquiry(self):
+		asked = comms_api._inquiry_for_reply(self.dealer, self.item, None)
+		said = comms_api._inquiry_for_reply(self.dealer, self.item, 40)
+		again = comms_api._inquiry_for_reply(self.dealer, self.item, 40)
+		no_qty = comms_api._inquiry_for_reply(self.dealer, self.item, None)
+
+		# "is it there?", then "40", then either again: one inquiry, at 40.
+		self.assertEqual({asked["id"], said["id"], again["id"], no_qty["id"]}, {asked["id"]})
+		row = frappe.db.get_value("Inquiry Item", {"parent": asked["id"]}, ["qty", "availability_status"], as_dict=True)
+		self.assertEqual(row.qty, 40)
+		# No stock of this item: the quantity is missed demand, which reorder planning reads.
+		self.assertEqual(row.availability_status, "Out of Stock")
+
+		bigger = comms_api._inquiry_for_reply(self.dealer, self.item, 100)
 		smaller = comms_api._inquiry_for_reply(self.dealer, self.item, 5)
 
-		self.assertEqual({first["id"], again["id"], smaller["id"]}, {first["id"]})
-		row = frappe.db.get_value("Inquiry Item", {"parent": first["id"]}, ["qty", "availability_status"], as_dict=True)
-		self.assertEqual(row.qty, 50)
-		# No stock of this item: the raised quantity is missed demand, which reorder planning reads.
-		self.assertEqual(row.availability_status, "Out of Stock")
+		# A different quantity is a different request: its own inquiry, and the 40 is not overwritten.
+		self.assertEqual(len({asked["id"], bigger["id"], smaller["id"]}), 3)
+		self.assertEqual(frappe.db.get_value("Inquiry Item", {"parent": asked["id"]}, "qty"), 40)
+		self.assertEqual(frappe.db.get_value("Inquiry Item", {"parent": bigger["id"]}, "qty"), 100)
+
+	def test_an_inquiry_a_quotation_was_asked_for_is_never_changed(self):
+		first = comms_api._inquiry_for_reply(self.dealer, self.item, None)
+		frappe.db.set_value("Inquiry", first["id"], "dealer_requested_quote", 1)
+
+		second = comms_api._inquiry_for_reply(self.dealer, self.item, 60)
+
+		# Even the placeholder of a quoted inquiry is left as it was (the draft quotation was made from it).
+		self.assertNotEqual(first["id"], second["id"])
+		self.assertEqual(frappe.db.get_value("Inquiry Item", {"parent": first["id"]}, "qty"), 1)
 
 	def test_another_item_gets_its_own_inquiry(self):
 		a = comms_api._inquiry_for_reply(self.dealer, self.item, 1)
@@ -1671,6 +1902,21 @@ class TestCommsInquiryReuse(FrappeTestCase):
 		)
 
 		self.assertNotEqual(comms_api._inquiry_for_reply(self.dealer, self.item, 1)["id"], old["id"])
+
+	def test_the_dealers_inquiries_are_listed_with_where_each_has_got_to(self):
+		inquiry = comms_api._inquiry_for_reply(self.dealer, self.item, 30)
+
+		text = comms_api._inquiry_status_text(self.dealer)
+
+		self.assertIn("Here are your latest inquiries:", text)
+		self.assertIn(inquiry["id"], text)
+		self.assertIn("30 boxes", text)
+		self.assertIn("Open", text)
+		# Once the dealer has asked for a quotation it says so.
+		frappe.db.set_value("Inquiry", inquiry["id"], "dealer_requested_quote", 1)
+		self.assertIn("Quotation requested — with our team", comms_api._inquiry_status_text(self.dealer))
+		# And a dealer with none is told so.
+		self.assertIn("couldn't find any inquiries", comms_api._inquiry_status_text(make_dealer("Comms Reuse Empty Dealer")))
 
 	def test_an_inquiry_from_another_channel_is_not_touched(self):
 		phone = inquiry_api.create_inquiry(dealer=self.dealer, item=self.item, qty=10, source="Phone")
@@ -1706,18 +1952,14 @@ class TestCommsWordingCoverage(FrappeTestCase):
 	be mistaken for a request. These only read the wording rules; nothing is sent or stored."""
 
 	def _order_kind(self, text):
-		"""Whether the real _maybe_confirm_order_reply answers this as "place an order" (nothing else stubbed)."""
-		sent = []
-		with patch.object(comms_api, "_dispatch_auto_reply", lambda _dealer, reply, **_kw: sent.append(reply)), patch.object(
-			comms_api, "_previous_outbound_text", lambda _dealer: None
-		), patch.object(comms_api, "classify_affirmation", lambda _text: None):
-			comms_api._maybe_confirm_order_reply("X", text)
-		return "order" if sent else None
+		return "order" if comms_api._is_order_request(text) else None
 
 	@staticmethod
 	def _status_kind(text):
 		if comms_api._QUOTATION_WHERE_RE.search(text):
 			return "quotation status"
+		if comms_api._INQUIRY_WHERE_RE.search(text):
+			return "inquiry status"
 		return "order status" if comms_api._ORDER_WHERE_RE.search(text) else None
 
 	def test_details_are_recognised_in_many_wordings(self):
@@ -1765,19 +2007,26 @@ class TestCommsWordingCoverage(FrappeTestCase):
 		for text in (
 			"where is my order", "order status", "is my order confirmed?", "track my order", "has my order been dispatched",
 			"when will my order arrive", "has the order been received", "order kab aayega", "my order kahan hai", "delivery status",
+			"what happened to my order", "any news on my order",
 		):
 			with self.subTest(text=text):
 				self.assertEqual(self._status_kind(text), "order status")
 		for text in (
 			"where is my quotation", "quotation status", "send me the previous quotation pdf", "quote kab milega",
-			"has the quotation been sent", "quotation update",
+			"has the quotation been sent", "quotation update", "what happened to my quotation", "what append to quotations", "any news on the quote",
 		):
 			with self.subTest(text=text):
 				self.assertEqual(self._status_kind(text), "quotation status")
 				self.assertFalse(comms_api._is_quotation_request(text))
+		for text in (
+			"list my inquiries", "show my enquiries", "what happened to my inquiries", "inquiry status", "my enquiry",
+			"check my inquiry", "any update on my enquiries", "pending inquiries", "inquiries kahan hai",
+		):
+			with self.subTest(text=text):
+				self.assertEqual(self._status_kind(text), "inquiry status")
 		# Chat that is none of them.
 		for text in (
-			"hello", "thanks for the order", "i need 50 boxes", "order tomorrow", "cancel my order", "give me more discount",
+			"i want to enquire about tiles", "raise an inquiry", "new inquiry for 50 boxes", "hello", "thanks for the order", "i need 50 boxes", "order tomorrow", "cancel my order", "give me more discount",
 			"what is the price",
 		):
 			with self.subTest(text=text):
